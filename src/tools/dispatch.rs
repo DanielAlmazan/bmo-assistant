@@ -67,7 +67,7 @@ const MAX_RESPONSE_SCAN: usize = 8192;
 fn tool_marker_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"(?s)\[\[TOOL\s+name="(?P<name>[^"]+)"\s+args="(?P<args>.*?)"\]\]"#)
+        Regex::new(r#"(?s)\[\[TOOL\s+name="(?P<name>[^"]+)"\s+args="(?P<args>.*?)"(?:\]\]|\)\])"#)
             .expect("hard-coded regex must compile")
     })
 }
@@ -484,6 +484,25 @@ mod tests {
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
         assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn parses_marker_with_close_paren_variant() {
+        // Qwen 3B occasionally closes the marker with `)]` instead of `]]`
+        // (treats it like a function call and adds a closing paren). The
+        // regex must accept both shapes so the dispatch doesn't return
+        // the raw marker to the user. Real-world production case.
+        let (call, _cleaned) = extract_tool_call(
+            "[[TOOL name=\"get_time\" args=\"\")]"
+        )
+        .expect("matched with close-paren");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, "");
+
+        let (call, _) =
+            extract_tool_call("[[TOOL name=\"echo\" args=\"hola\")]").expect("matched");
+        assert_eq!(call.name, "echo");
+        assert_eq!(call.args, "hola");
     }
 
     #[test]
