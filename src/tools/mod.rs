@@ -80,6 +80,34 @@ pub trait Tool: Send + Sync {
     /// Run the tool. The `args` string is whatever the LLM wrote inside
     /// the marker; the tool parses it itself.
     async fn execute(&self, args: &str) -> Result<String, ToolError>;
+
+    /// Return the user-facing reply string if this tool's result already
+    /// IS the answer to the user, no LLM synthesis needed.
+    ///
+    /// The dispatcher calls this immediately after `execute`. If it
+    /// returns `Some(s)`, that `s` is the final chat response and the
+    /// usual synthesis round (`"Integra el resultado..."`) is skipped.
+    /// The default is `None` — every tool went through synthesis
+    /// before this method existed.
+    ///
+    /// ## Why this exists
+    ///
+    /// Qwen 3B's synthesis step routinely invents data instead of
+    /// using the tool result: it returns plausible-sounding time and
+    /// day phrases that don't match the structured payload. By
+    /// short-circuiting for tools whose payload already contains the
+    /// complete answer (e.g. `get_time` with a pre-baked Spanish
+    /// narration), we remove the failure mode at its source rather
+    /// than fight it with stronger prompts.
+    ///
+    /// ## Contract
+    /// - `result` is the exact string returned by `execute`.
+    /// - Implementations must be deterministic; no I/O, no randomness.
+    /// - The returned string should be ready to send verbatim (no
+    ///   marker syntax, no debug prefixes).
+    fn user_facing_summary(&self, _result: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Registry of tools available to the LLM.

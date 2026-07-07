@@ -156,6 +156,39 @@ pub fn narrate(hh: u32, mm: u32) -> String {
     body
 }
 
+/// Spanish weekday name — used by `get_time` to fill the `día:`
+/// field without leaving the calendar derivation to the LLM.
+pub fn weekday_narrate(wd: chrono::Weekday) -> &'static str {
+    match wd {
+        chrono::Weekday::Mon => "lunes",
+        chrono::Weekday::Tue => "martes",
+        chrono::Weekday::Wed => "miércoles",
+        chrono::Weekday::Thu => "jueves",
+        chrono::Weekday::Fri => "viernes",
+        chrono::Weekday::Sat => "sábado",
+        chrono::Weekday::Sun => "domingo",
+    }
+}
+
+/// Spanish month name — same reason as `weekday_narrate`.
+pub fn month_narrate(m: u32) -> &'static str {
+    match m {
+        1 => "enero",
+        2 => "febrero",
+        3 => "marzo",
+        4 => "abril",
+        5 => "mayo",
+        6 => "junio",
+        7 => "julio",
+        8 => "agosto",
+        9 => "septiembre",
+        10 => "octubre",
+        11 => "noviembre",
+        12 => "diciembre",
+        _ => "mes_desconocido",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::narrate;
@@ -247,5 +280,25 @@ mod tests {
     #[should_panic]
     fn panics_on_invalid_minute() {
         narrate(12, 60);
+}
+    #[test]
+    fn weekday_returns_spanish_name() {
+        use chrono::Weekday;
+        assert_eq!(super::weekday_narrate(Weekday::Mon), "lunes");
+        assert_eq!(super::weekday_narrate(Weekday::Tue), "martes");
+        assert_eq!(super::weekday_narrate(Weekday::Wed), "miércoles");
+        assert_eq!(super::weekday_narrate(Weekday::Thu), "jueves");
+        assert_eq!(super::weekday_narrate(Weekday::Fri), "viernes");
+        assert_eq!(super::weekday_narrate(Weekday::Sat), "sábado");
+        assert_eq!(super::weekday_narrate(Weekday::Sun), "domingo");
+    }
+
+    #[test]
+    fn month_returns_spanish_name() {
+        assert_eq!(super::month_narrate(1), "enero");
+        assert_eq!(super::month_narrate(7), "julio");
+        assert_eq!(super::month_narrate(12), "diciembre");
+        assert_eq!(super::month_narrate(13), "mes_desconocido");
+        assert_eq!(super::month_narrate(0), "mes_desconocido");
     }
 }

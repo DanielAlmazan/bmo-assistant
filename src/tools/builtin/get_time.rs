@@ -8,12 +8,26 @@
 //! (`get_weather`, `web_search`, `run_command`).
 
 use async_trait::async_trait;
-use chrono::Local;
+use chrono::{Datelike, Local};
 
-use super::time_narration::narrate;
+use super::time_narration::{month_narrate, narrate, weekday_narrate};
 use crate::tools::{Tool, ToolError};
 
 pub struct GetTime;
+
+/// Find the substring value of a `field:` segment in the payload.
+/// Returns the trimmed text after the colon, up to end-of-field.
+/// Used by `user_facing_summary` to compose day/date without
+/// duplicating string-scan logic.
+fn extract_field(payload: &str, field_name: &str) -> Option<String> {
+    let start = payload.find(field_name)? + field_name.len();
+    let rest = &payload[start..];
+    // field runs until the next ` — ` separator or end of string.
+    let end = rest.find(" — ").unwrap_or(rest.len());
+    let value = rest[..end].trim().to_string();
+    if value.is_empty() { None } else { Some(value) }
+}
+
 
 #[async_trait]
 impl Tool for GetTime {
@@ -25,7 +39,7 @@ impl Tool for GetTime {
         // Keep this in the LLM's voice register: WHEN to use, not WHAT
         // it does internally. Spanish so it slots into the BMO system
         // prompt naturally.
-        "Da la hora actual del sistema en formato HH:MM:SS con la fecha, y una narración en español lista para decir al usuario (ej: \"son las ocho menos diez de la noche\"). Úsala SOLO cuando el usuario pregunte la hora o el momento actual. No la uses para duraciones ni fechas pasadas/futuras."
+        "Da la hora actual del sistema en formato HH:MM:SS, la fecha completa, el día de la semana, y una narración en español lista para decir al usuario (ej: \"son las ocho menos diez de la noche, hoy es lunes\"). Úsala cuando el usuario pregunte la hora, el momento actual, la fecha, o el día de la semana. No la uses para duraciones ni fechas pasadas/futuras."
     }
 
     fn parameter_schema(&self) -> &'static str {
@@ -34,11 +48,10 @@ impl Tool for GetTime {
 
     async fn execute(&self, _args: &str) -> Result<String, ToolError> {
         let now = Local::now();
-        // Structured output: structured HH:MM:SS + date + zone (so any
-        // backend can parse), PLUS a ready-to-use Spanish narration.
-        // The narration lives in Rust instead of in the system prompt
-        // because Qwen 1.5B ignored the rules and Qwen 3B was
-        // inconsistent — pure-Rust gives us a deterministic phrase.
+        // Structured output: HH:MM:SS + date + zone + day-of-week + month
+        // name, plus a ready-to-use Spanish narration. Day-of-week and
+        // month are resolved in Rust because Qwen 3B hallucinates them
+        // from the ISO date ("viernes" when reality is "martes").
         let hh: u32 = now.format("%H").to_string().parse().unwrap_or(0);
         let mm: u32 = now.format("%M").to_string().parse().unwrap_or(0);
         let time = now.format("%H:%M:%S").to_string();
@@ -49,11 +62,32 @@ impl Tool for GetTime {
         } else {
             format!(" ({})", tz)
         };
+        let weekday = weekday_narrate(now.weekday());
+        let month = month_narrate(now.month());
         let narration = narrate(hh, mm);
         Ok(format!(
-            "Hora actual: {} — fecha {}{} — narración: \"{}\"",
-            time, date, tz_segment, narration
+            "Hora actual: {} — fecha {}{} — día: {} {} — narración: \"{}\"",
+            time, date, tz_segment, weekday, month, narration
         ))
+    }
+
+    fn user_facing_summary(&self, result: &str) -> Option<String> {
+        // Extract the narration field between the first `narración: "`
+        // marker and the next unescaped quote. Falling back to the
+        // whole result keeps us safe against future format changes.
+        let start = result.find("narración: \"")? + "narración: \"".len();
+        let rest = &result[start..];
+        let end = rest.find('\"')?;
+        let phrase = &rest[..end];
+        // If the payload also carries a weekday field, weave it in so
+        // questions like "qué día de la semana es" are answered in one
+        // shot without the LLM having to invent anything.
+        let weekday_segment = extract_field(result, "día:");
+        let combined = match weekday_segment {
+            Some(wd_phrase) => format!("{phrase}. Hoy es {wd_phrase}"),
+            None => phrase.to_string(),
+        };
+        Some(combined)
     }
 }
 
@@ -134,6 +168,14 @@ mod tests {
         assert!(
             block.contains("hora actual"),
             "block should contain the tool's description trigger phrase"
+        );
+
+        // The tool description's day-of-week trigger phrase is part
+        // of the rendered block, which is what makes the LLM reach
+        // for get_time on a "qué día de la semana es" question.
+        assert!(
+            block.contains("día de la semana") || block.contains("semana"),
+            "block should reference the day-of-week trigger phrase"
         );
     }
 }

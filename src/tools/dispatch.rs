@@ -296,6 +296,23 @@ async fn chat_with_tools_inner(
             }
         };
 
+        // Short-circuit when the tool already produced a user-ready
+        // reply. Skipping the LLM synthesis removes the most common
+        // Qwen 3B failure mode (it would otherwise paraphrase the
+        // tool result with made-up numbers — "once menos veinte" when
+        // the actual hh:mm is 23:38). No marker ever reaches the
+        // user, no extra round is wasted.
+        if let Some(reply) = tool.user_facing_summary(&tool_result) {
+            tracing::info!(
+                target: "bmo_ai::tools",
+                "Tool '{}' returned user_facing_summary ({} chars): {:?}",
+                call.name,
+                reply.len(),
+                &reply[..reply.len().min(120)]
+            );
+            return Ok(reply);
+        }
+
         // Append the cleaned assistant turn and the tool result to
         // history. Future iterations of the loop see them.
         history.push(ChatMessage {
@@ -484,6 +501,72 @@ mod tests {
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
         assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn tool_with_user_facing_summary_skips_synthesis() {
+        // get_time is the canonical example: its payload already
+        // contains the Spanish narration the user will hear, so we
+        // short-circuit the LLM synthesis step. Without this, Qwen 3B
+        // routinely paraphrases the payload with hallucinated numbers
+        // (production observed: returned "once menos veinte" at
+        // 23:38). Verify the short-circuit returns the direct reply
+        // and is observable through `chat_with_tools`.
+        use crate::tools::builtin::get_time::GetTime;
+        use std::sync::Arc;
+        let mut reg = ToolRegistry::new();
+        reg.register(Arc::new(GetTime));
+
+        // Use the existing ScriptedEngine helper from the same test
+        // module. First response is the LLM "marker call"; because
+        // user_facing_summary short-circuits, no second response is
+        // consumed (single round trip total).
+        let eng = engine_with(vec![
+            "[[TOOL name=\"get_time\" args=\"\"]]".to_string(),
+        ]);
+
+        let resp = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(crate::tools::dispatch::chat_with_tools(
+                eng,
+                Arc::new(reg),
+                "",
+                "qué hora es",
+                &[],
+            ))
+            .expect("must succeed");
+
+        // The response must come straight from user_facing_summary:
+        // no synthesis round-trip, no internal marker text.
+        assert!(
+            !resp.contains("Resultado de la herramienta"),
+            "user_facing_summary must skip history append + synthesis; got: {resp:?}"
+        );
+        assert!(
+            !resp.contains("[[TOOL"),
+            "no raw marker should leak into the visible response; got: {resp:?}"
+        );
+        // The response must be a user-ready Spanish narration starting
+        // with either "es ..." (medianoche/mediodía) or "son/las la ..."
+        // (the rest of the day). We don't pin the exact clock time
+        // because the test runs against Local::now() — assertions
+        // would flake across runs.
+        let lowered = resp.to_lowercase();
+        assert!(
+            lowered.contains("las ") || lowered.starts_with("es med"),
+            "expected a Spanish time-narration phrase, got: {resp:?}"
+        );
+        // And a weekday for combined queries: the tool's payload always
+        // includes "día: <weekday>" which user_facing_summary weaves
+        // in via extract_field. Verify any weekday noun is present.
+        let weekdays = [
+            "lunes", "martes", "miércoles", "jueves", "viernes",
+            "sábado", "domingo",
+        ];
+        assert!(
+            weekdays.iter().any(|wd| resp.contains(wd)),
+            "expected a weekday segment in the reply, got: {resp:?}"
+        );
     }
 
     #[test]
