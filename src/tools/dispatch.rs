@@ -67,7 +67,7 @@ const MAX_RESPONSE_SCAN: usize = 8192;
 fn tool_marker_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"(?s)\[\[TOOL\s+name="(?P<name>[^"]+)"\s+args="(?P<args>.*?)"(?:\]\]|\)\])"#)
+        Regex::new(r#"(?s)\[\[TOOL\s+name="(?P<name>[^"]+)"\s+args="(?P<args>.*?)"[\]\)]+"#)
             .expect("hard-coded regex must compile")
     })
 }
@@ -503,6 +503,25 @@ mod tests {
             extract_tool_call("[[TOOL name=\"echo\" args=\"hola\")]").expect("matched");
         assert_eq!(call.name, "echo");
         assert_eq!(call.args, "hola");
+    }
+
+    #[test]
+    fn parses_marker_with_close_bracket_paren_variant() {
+        // Second variant Qwen produced: `])` (close-bracket then
+        // close-paren) instead of `)]`. Same root cause — model
+        // thinks the marker is a function call. The regex accepts any
+        // mix of `]` and `)` at the end.
+        let (call, _) =
+            extract_tool_call("[[TOOL name=\"get_time\" args=\"\"])")
+                .expect("matched with ]) variant");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, "");
+
+        // Multiple brackets / parens should also work.
+        let (call, _) =
+            extract_tool_call("[[TOOL name=\"echo\" args=\"x\"]])]").expect("matched");
+        assert_eq!(call.name, "echo");
+        assert_eq!(call.args, "x");
     }
 
     #[test]
