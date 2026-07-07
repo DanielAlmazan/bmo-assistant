@@ -33,18 +33,20 @@ impl Tool for GetTime {
 
     async fn execute(&self, _args: &str) -> Result<String, ToolError> {
         let now = Local::now();
-        // ISO 8601-ish but readable. Don't rely on `%Z` being
-        // populated — it sometimes is empty in headless contexts.
+        // Structured output the LLM parses cleanly and narrates per
+        // the rules in BMO_SYSTEM_PROMPT. ISO-ish for HH:MM:SS and
+        // YYYY-MM-DD so any backend knows what to do; the LLM picks
+        // Spanish phrasing from the prompt.
         let time = now.format("%H:%M:%S").to_string();
         let date = now.format("%Y-%m-%d").to_string();
         let tz = now.format("%Z").to_string();
         let tz_segment = if tz.is_empty() {
             String::new()
         } else {
-            format!(" {}", tz)
+            format!(" ({})", tz)
         };
         Ok(format!(
-            "Hora local: {} ({}{}). El LLM debe narrarlo en español al usuario.",
+            "Hora actual: {} — fecha {}{}",
             time, date, tz_segment
         ))
     }
@@ -59,7 +61,7 @@ mod tests {
         let tool = GetTime;
         let out = tool.execute("").await.expect("execute must succeed");
         assert!(
-            out.starts_with("Hora local:"),
+            out.starts_with("Hora actual:"),
             "output should start with the documented marker, got: {out:?}"
         );
     }
@@ -74,7 +76,7 @@ mod tests {
             .execute("absolutely anything — we should ignore this")
             .await
             .expect("execute must succeed");
-        assert!(out.starts_with("Hora local:"));
+        assert!(out.starts_with("Hora actual:"));
     }
 
     #[tokio::test]
@@ -85,6 +87,28 @@ mod tests {
         let start = std::time::Instant::now();
         let _ = tool.execute("").await.unwrap();
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn output_is_structured_for_llm_narration() {
+        // We don't pin exact timestamps, but the result must carry
+        // HH:MM:SS and a date in a parseable shape so the LLM can
+        // narrate per the rules in BMO_SYSTEM_PROMPT.
+        let tool = GetTime;
+        let out = tool.execute("").await.unwrap();
+        assert!(out.starts_with("Hora actual: "));
+        // HH:MM:SS comes right after the prefix.
+        let after_prefix = &out["Hora actual: ".len()..];
+        let time_part = after_prefix.split(" — ").next().unwrap();
+        assert!(
+            time_part.len() >= 8 && time_part.as_bytes()[2] == b':'
+                && time_part.as_bytes()[5] == b':',
+            "expected HH:MM:SS shape, got {time_part:?}"
+        );
+        assert!(
+            out.contains("fecha"),
+            "output should include a date with 'fecha' marker"
+        );
     }
 
     #[test]
