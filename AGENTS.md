@@ -110,7 +110,7 @@ web/            — Static frontend (HTML/CSS/JS/WASM), BMO animated face, WebRT
 
 ```bash
 # On Raspberry Pi directly
-cargo build --release
+cargo build --release --features llama
 ./target/release/bmo-ai
 
 # Cross-compile from dev machine

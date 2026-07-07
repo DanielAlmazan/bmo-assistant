@@ -38,6 +38,19 @@ pub async fn resolve_message_text(
     } else if let Some(a) = msg.audio() {
         a.file.id.clone()
     } else {
+        // Diagnostic: this branch is reachable only when the message
+        // has no text, no caption, no voice and no audio. If we see
+        // it firing on what the user clearly sent as plain text, the
+        // bug is in teloxide's view of the update kind (or we missed
+        // a new variant) — that lets us localise it quickly next
+        // time instead of guessing from 'the bot said unsupported'.
+        tracing::warn!(
+            "resolve_message_text: no extractable content;              msg id={} chat={} from={:?} kind={:?}",
+            msg.id.0,
+            msg.chat.id,
+            msg.from().map(|u| u.id.0),
+            msg.kind,
+        );
         return Ok(None);
     };
 
