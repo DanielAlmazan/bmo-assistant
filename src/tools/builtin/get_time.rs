@@ -10,6 +10,7 @@
 use async_trait::async_trait;
 use chrono::Local;
 
+use super::time_narration::narrate;
 use crate::tools::{Tool, ToolError};
 
 pub struct GetTime;
@@ -24,7 +25,7 @@ impl Tool for GetTime {
         // Keep this in the LLM's voice register: WHEN to use, not WHAT
         // it does internally. Spanish so it slots into the BMO system
         // prompt naturally.
-        "Da la hora actual del sistema con la fecha. Úsala SOLO cuando el usuario pregunte la hora o el momento actual (ej: \"qué hora es\", \"qué día es hoy\"). No la uses para duraciones (\"cuánto tiempo\") ni para fechas pasadas o futuras."
+        "Da la hora actual del sistema en formato HH:MM:SS con la fecha, y una narración en español lista para decir al usuario (ej: \"son las ocho menos diez de la noche\"). Úsala SOLO cuando el usuario pregunte la hora o el momento actual. No la uses para duraciones ni fechas pasadas/futuras."
     }
 
     fn parameter_schema(&self) -> &'static str {
@@ -33,10 +34,13 @@ impl Tool for GetTime {
 
     async fn execute(&self, _args: &str) -> Result<String, ToolError> {
         let now = Local::now();
-        // Structured output the LLM parses cleanly and narrates per
-        // the rules in BMO_SYSTEM_PROMPT. ISO-ish for HH:MM:SS and
-        // YYYY-MM-DD so any backend knows what to do; the LLM picks
-        // Spanish phrasing from the prompt.
+        // Structured output: structured HH:MM:SS + date + zone (so any
+        // backend can parse), PLUS a ready-to-use Spanish narration.
+        // The narration lives in Rust instead of in the system prompt
+        // because Qwen 1.5B ignored the rules and Qwen 3B was
+        // inconsistent — pure-Rust gives us a deterministic phrase.
+        let hh: u32 = now.format("%H").to_string().parse().unwrap_or(0);
+        let mm: u32 = now.format("%M").to_string().parse().unwrap_or(0);
         let time = now.format("%H:%M:%S").to_string();
         let date = now.format("%Y-%m-%d").to_string();
         let tz = now.format("%Z").to_string();
@@ -45,9 +49,10 @@ impl Tool for GetTime {
         } else {
             format!(" ({})", tz)
         };
+        let narration = narrate(hh, mm);
         Ok(format!(
-            "Hora actual: {} — fecha {}{}",
-            time, date, tz_segment
+            "Hora actual: {} — fecha {}{} — narración: \"{}\"",
+            time, date, tz_segment, narration
         ))
     }
 }
