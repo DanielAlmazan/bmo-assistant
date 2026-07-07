@@ -1,5 +1,40 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-07-07 (continuación 6) — Accent & NFD normalization en telegram/commands
+
+### Cambios
+
+Dos commits consecutivos sobre `src/telegram/commands.rs`:
+
+- **Commit `34e59bc`**: introduce `fn normalize` privada al módulo y
+  reemplaza `text.to_lowercase()` / `d.name.to_lowercase()` con
+  `normalize()` en ambos lados del matching. Bug original: "enciende el
+  salón" no matcheaba el device `salon` y caía al LLM con mensaje opaco.
+  Política `ñ → "ny"` (preserva palatal argenta, tradeoff pin en
+  test `documented_quirk_ascii_device_with_enye_does_not_match_enye_input`).
+  8 tests nuevos. Suite: 56 → 64.
+
+- **Commit `00e5015`**: refinamientos tras code review.
+  - NFD: nueva entrada vía `<` + U+0301 (en vez de `á` precompuesto)
+    ahora se normaliza. Sin crate nueva: helper `is_combining_mark` con
+    los 4 bloques Unicode relevantes (~10 líneas).
+  - Valenciano/Catalán básico: `à è ò` añadidos a la tabla. Cubre el
+    caso "lengua ocasional".
+  - ñ NFD: antes caíamos a `"n"` si el IME emitía `n` + U+0303; ahora
+    vía `Peekable` emitimos `"ny"` también para esa forma.
+  - `let on = … ? Some : ?` → `if … { true } else { … return None }`
+    (sintaxis llana).
+  - Renombrada `normalize` → `normalize_for_match`.
+  5 tests nuevos (NFD accents, ñ NFD, Valencian, NFD input → ASCII device,
+  Valencian input → ASCII device). Suite: 64 → 69.
+
+### Despliegue
+
+Recompilado release: `cargo build --release --features llama` (2m 47s).
+Reiniciado `bmo-ai.service`. Confirma que el proceso en ejecución es el
+binario nuevo (md5 match entre `target/release/bmo-ai` y `/proc/<pid>/exe`).
+El bot sigue arrancando limpio: whisper, LLM, MQTT, server, Telegram.
+
 ## 2026-07-07 (continuación 5) — Initial import + housekeeping
 
 ### Importación inicial del repo en git
