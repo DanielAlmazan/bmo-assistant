@@ -1,5 +1,25 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-07-07 (continuación 5) — Initial import + housekeeping
+
+### Importación inicial del repo en git
+- Antes de hoy `master` daba `fatal: your current branch 'master' does not have any commits yet`. Toda la base vivía en el filesystem — riesgo real ante el reboot físico pendiente del BMO.
+- Commit `bca315a` "Importación inicial: BMO v0.1.0 estado funcional (2026-07-07)": 86 ficheros / 11.020 líneas. Superficie intencionadamente pequeña.
+- Commit `e35055d` "gitignore: regla /build-deps/_archive_*/": regla para que futuros scratch de sesión no se cuelen en commits.
+
+### Limpieza de `/tmp`
+- Antes: ~22 ficheros de scratch (`patch_*.py`, `tg_*.rs` stale, `llama_*.txt`, `bmo-ai.service` duplicado, `start_bmo.sh` superseded, etc.) en `/tmp` que se borra en cada reboot físico del BMO.
+- Ahora: movidos a `build-deps/_archive_2026-07-07/` (gitignored). 24 ficheros preservados como referencia histórica, incluyendo `telegram_mod.rs.pre-split-3c.bak` (277 líneas, mod.rs monolítico pre-refactor 3c) y `llama-arm64-b9897.tar.gz` (13 MB, superseded por el b4500 actual).
+- Hallazgo: dos `tg_*.rs` del archive tienen md5 distinto al `src/`. Diff verificado — son snapshots obsoletos (uno tenía tests con tildes que se quitaron después, otro carecía del `use tokio::io::AsyncWriteExt;`). Nada que recuperar.
+
+### TODO/AGENTS housekeeping
+- TODO.md: la tarea "Promover `scripts/start_bmo.sh` a `scripts/start-services.sh`" marcada `[x]` (el nuevo script existe desde 2026-07-07 18:04).
+- AGENTS.md: bloque "Naming conventions" duplicado (la versión antigua decía "Git commits in English") eliminado. Se conserva la versión canónica (Spanish) al final del fichero.
+
+### Limpieza de `build-deps/`
+- Antes: mezcla de tarballs (gitignored) + 5 scripts Python one-shot ya ejecutados (tracked). Sin README explicando la convención.
+- Ahora: los 5 scripts movidos a `build-deps/_archive_patches/` (gitignored por la regla `_archive_*/`). Nuevo tracked: `build-deps/README.md` con la convención.
+
 ## 2026-07-07 (continuación 4) — Piper path persistente (bug resuelto)
 
 ### Síntoma

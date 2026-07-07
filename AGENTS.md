@@ -130,13 +130,6 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
 - `secrets.env` — API keys, tokens. gitignored. Use `dotenvy` crate to load.
 - ESP32 firmware (check `firmware/respeaker/`) — separate PlatformIO/Arduino project.
 
-## Naming conventions
-
-- Code and comments in **English**.
-- Documentation (README, TODO, CHANGELOG) in **Spanish**.
-- Git commits in **English**.
-- Rust modules: snake_case. Types: CamelCase. Follow standard Rust conventions.
-
 ## Package manager
 
 - **Always use `pnpm`**. Never use `npm` or `yarn`.
