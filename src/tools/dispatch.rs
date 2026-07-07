@@ -72,6 +72,22 @@ fn tool_marker_regex() -> &'static Regex {
     })
 }
 
+/// Fallback for short responses that are JUST `[name]` or
+/// `[[name]]`, with optional whitespace inside the brackets.
+/// Observed in production: Qwen 1.5B occasionally emits a bare
+/// bracketed tool name when it tries to call a tool but misses
+/// the full marker format. We accept that as a call with empty
+/// arguments — strictly only when the WHOLE trimmed response
+/// matches the shape; mixed text like "hola [get_time] amigo"
+/// is left alone.
+fn bare_name_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"^\[+\s*(?P<name>[a-z_][a-z0-9_]*)\s*\]+$"#)
+            .expect("hard-coded regex must compile")
+    })
+}
+
 /// Find the first `[[TOOL name="..." args="..."]]` marker in `text`.
 ///
 /// Returns:
@@ -84,6 +100,34 @@ pub fn extract_tool_call(text: &str) -> Option<(ToolCall, String)> {
     if text.len() > MAX_RESPONSE_SCAN {
         return None;
     }
+
+    // 1. Primary: exact `[[TOOL name="X" args="Y"]]` format.
+    if let Some(call) = try_extract_primary(text) {
+        return Some(call);
+    }
+
+    // 2. Fallback: response is JUST `[name]` or `[[name]]` with no other
+    //    text. Caps short responses to avoid catching plain-text content
+    //    that happens to contain brackets. Observed with Qwen 1.5B.
+    let trimmed = text.trim();
+    if !trimmed.is_empty() && trimmed.len() <= 64 {
+        if let Some(cap) = bare_name_regex().captures(trimmed) {
+            if let Some(name) = cap.name("name") {
+                return Some((
+                    ToolCall {
+                        name: name.as_str().to_string(),
+                        args: String::new(),
+                    },
+                    String::new(),
+                ));
+            }
+        }
+    }
+
+    None
+}
+
+fn try_extract_primary(text: &str) -> Option<(ToolCall, String)> {
     let cap = tool_marker_regex().captures(text)?;
     let name = cap.name("name")?.as_str();
     let args = cap.name("args")?.as_str();
@@ -167,6 +211,16 @@ async fn chat_with_tools_inner(
         };
 
         let Some((call, cleaned)) = extract_tool_call(&raw_response) else {
+            // Surface the raw LLM response so we can diagnose
+            // directive-following failures from logs. At debug level
+            // because every chat produces one of these; operators
+            // flip RUST_LOG=bmo_ai::tools=debug when debugging.
+            tracing::debug!(
+                target: "bmo_ai::tools",
+                "no tool marker matched, LLM said (len={}): {:?}",
+                raw_response.len(),
+                &raw_response[..raw_response.len().min(200)]
+            );
             return Ok(raw_response);
         };
 
@@ -438,6 +492,57 @@ mod tests {
     }
 
     // ── chat_with_tools (integration) ──────────────────────────────────
+
+    #[test]
+    fn fallback_recognizes_bare_bracketed_name() {
+        // Qwen 1.5B occasionally emits just `[get_time]` trying to
+        // invoke a tool but missing the full marker format. We
+        // accept that as a tool call with empty args.
+        let (call, cleaned) =
+            extract_tool_call("[[get_time]]").expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, "");
+        assert_eq!(cleaned, "");
+
+        let (call, cleaned) = extract_tool_call("[get_time]").expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(cleaned, "");
+
+        let (call, _) =
+            extract_tool_call("[ get_time ]").expect("matched with whitespace");
+        assert_eq!(call.name, "get_time");
+    }
+
+    #[test]
+    fn fallback_does_not_match_embedded_brackets() {
+        // Mixed text containing brackets — should NOT trigger as a
+        // tool call. We only accept the bare-name shape when the
+        // WHOLE response is just the bracketed name.
+        assert!(extract_tool_call("hola [get_time] amigo").is_none());
+        assert!(extract_tool_call("Voy a usar [get_time] ahora").is_none());
+        assert!(extract_tool_call("[get_time] es mi tool").is_none());
+    }
+
+    #[test]
+    fn fallback_skips_non_identifier_names() {
+        // Names with hyphens or dots aren't valid tool identifiers
+        // per our regex (only [a-z_][a-z0-9_]*). Should be ignored.
+        assert!(extract_tool_call("[get-time]").is_none());
+        assert!(extract_tool_call("[get.time]").is_none());
+        assert!(extract_tool_call("[1g]").is_none());
+    }
+
+    #[test]
+    fn fallback_only_kicks_in_for_short_responses() {
+        // Bare-name fallback caps input length at 64 chars. A long
+        // response that happens to end with `[get_time]` shouldn't
+        // match; longer prompts are more reliable with the primary
+        // marker shape.
+        let long_with_bracket = format!("{}", "x".repeat(70));
+        assert!(extract_tool_call(&long_with_bracket).is_none());
+        let long_with_trailing = format!("{} [get_time]", "x".repeat(70));
+        assert!(extract_tool_call(&long_with_trailing).is_none());
+    }
 
     #[tokio::test]
     async fn no_marker_returns_raw_response() {

@@ -131,12 +131,16 @@ impl ToolRegistry {
         }
         let mut block = String::from(
             "\n\n## Herramientas\n\n\
-             Si la pregunta del usuario requiere una de las herramientas \
-             listadas abajo, responde con EXACTAMENTE una línea con este \
-             formato y nada más en esa línea:\n\n\
-             [[TOOL name=\"<nombre>\" args=\"<args>\"]]\n\n\
+             Si la pregunta del usuario requiere una herramienta, responde \
+             con EXACTAMENTE una línea con este formato y NADA MÁS:\n\n\
+             [[TOOL name=\"nombre\" args=\"argumentos\"]]\n\n\
+             Ejemplo — si el usuario pregunta \"qué hora es?\", tu respuesta \
+             debe ser SOLO la siguiente línea, sin texto alrededor:\n\n\
+             [[TOOL name=\"get_time\" args=\"\"]]\n\n\
              Si la pregunta se responde sin herramienta, NO emitas ningún \
-             marker; responde normalmente en español.\n\n",
+             marker; responde normalmente en español.\n\n\
+             IMPORTANTE: el marker DEBE ser la respuesta entera. NO escribas \
+             \"[get_time]\" (sin el formato completo) ni lo mezcles con otra frase.\n\n",
         );
         for name in self.names() {
             if let Some(t) = self.tools.get(name) {
@@ -226,7 +230,7 @@ mod tests {
         r.register(Arc::new(StubTool));
         let block = r.prompt_block();
         assert!(block.contains("## Herramientas"));
-        assert!(block.contains("[[TOOL name=\"<nombre>\" args=\"<args>\"]]"));
+        assert!(block.contains("[[TOOL name=\"nombre\" args=\"argumentos\"]]"));
         assert!(block.contains("- `stub`: always returns ok"));
         assert!(block.contains("Args: ninguno"));
     }
