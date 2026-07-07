@@ -1,0 +1,89 @@
+//! `get_time` tool — returns the system's local current time.
+//!
+//! This is the first concrete tool. It validates that Qwen 1.5B
+//! follows the `[[TOOL name="get_time" args=""]]` directive we
+//! embedded in the system prompt block. If the LLM doesn't emit the
+//! marker reliably, this tool won't get called and we'll know to
+//! re-engineer the prompt before adding the more complex tools
+//! (`get_weather`, `web_search`, `run_command`).
+
+use async_trait::async_trait;
+use chrono::Local;
+
+use crate::tools::{Tool, ToolError};
+
+pub struct GetTime;
+
+#[async_trait]
+impl Tool for GetTime {
+    fn name(&self) -> &'static str {
+        "get_time"
+    }
+
+    fn description(&self) -> &'static str {
+        // Keep this in the LLM's voice register: WHEN to use, not WHAT
+        // it does internally. Spanish so it slots into the BMO system
+        // prompt naturally.
+        "Da la hora actual del sistema con la fecha. Úsala SOLO cuando el usuario pregunte la hora o el momento actual (ej: \"qué hora es\", \"qué día es hoy\"). No la uses para duraciones (\"cuánto tiempo\") ni para fechas pasadas o futuras."
+    }
+
+    fn parameter_schema(&self) -> &'static str {
+        "ninguno — ignora los args"
+    }
+
+    async fn execute(&self, _args: &str) -> Result<String, ToolError> {
+        let now = Local::now();
+        // ISO 8601-ish but readable. Don't rely on `%Z` being
+        // populated — it sometimes is empty in headless contexts.
+        let time = now.format("%H:%M:%S").to_string();
+        let date = now.format("%Y-%m-%d").to_string();
+        let tz = now.format("%Z").to_string();
+        let tz_segment = if tz.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", tz)
+        };
+        Ok(format!(
+            "Hora local: {} ({}{}). El LLM debe narrarlo en español al usuario.",
+            time, date, tz_segment
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn execute_returns_a_string_with_time_prefix() {
+        let tool = GetTime;
+        let out = tool.execute("").await.expect("execute must succeed");
+        assert!(
+            out.starts_with("Hora local:"),
+            "output should start with the documented marker, got: {out:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_ignores_args() {
+        // Args are documented as "ninguno". Whatever the LLM sends,
+        // we just ignore. The smoke test confirms that even with
+        // arbitrary text the tool still returns the time string.
+        let tool = GetTime;
+        let out = tool
+            .execute("absolutely anything — we should ignore this")
+            .await
+            .expect("execute must succeed");
+        assert!(out.starts_with("Hora local:"));
+    }
+
+    #[tokio::test]
+    async fn execute_completes_quickly() {
+        // Sanity check: the tool is sync-ish (clock read + format) and
+        // should complete in well under the dispatcher's 5s timeout.
+        let tool = GetTime;
+        let start = std::time::Instant::now();
+        let _ = tool.execute("").await.unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+}

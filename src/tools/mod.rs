@@ -25,6 +25,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 pub mod dispatch;
+pub mod builtin;
 
 /// Errors a tool can return.
 ///

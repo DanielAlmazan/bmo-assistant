@@ -36,11 +36,14 @@ async fn main() -> anyhow::Result<()> {
     let config = AppConfig::load()?;
     tracing::info!("Configuration loaded");
 
-    // Build the tool registry once at startup. Tools are registered in
-// later commits (get_time, get_weather, …). With an empty registry the
-// dispatch path is identical to the pre-tools behaviour.
-let tools_registry: Arc<crate::tools::ToolRegistry> =
-    Arc::new(crate::tools::ToolRegistry::new());
+    // Build the tool registry at startup. Concrete tools (currently
+// `get_time`, more to follow in subsequent commits) are registered
+// here. With no tools registered the dispatch path is identical to
+// the pre-tools behaviour — so it's safe to register more tools
+// without touching call sites.
+let mut tools_builder = crate::tools::ToolRegistry::new();
+tools_builder.register(Arc::new(crate::tools::builtin::get_time::GetTime));
+let tools_registry: Arc<crate::tools::ToolRegistry> = Arc::new(tools_builder);
 
 let app_state = Arc::new(AppState::with_tools(tools_registry));
 
