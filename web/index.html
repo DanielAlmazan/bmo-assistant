@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BMO</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        html, body { width: 100%; height: 100%; overflow: hidden; background: #C9E4C3; }
+        #face { width: 100%; height: 100%; object-fit: contain; background: #C9E4C3; }
+        #chat-ui { display: none; position: fixed; bottom: 0; left: 0; right: 0; }
+        body.chat-open #chat-ui { display: block; }
+        #chat-bar { display: flex; gap: 8px; padding: 12px; background: rgba(0,0,0,0.6); }
+        #chat-input { flex: 1; padding: 10px; border: 2px solid #4a6a4a; border-radius: 8px; background: #1a1a1a; color: #4ADE80; font-family: monospace; font-size: 16px; outline: none; }
+        #chat-input:focus { border-color: #40E0D0; }
+        #chat-send { padding: 10px 20px; background: #2D6A2D; border: 2px solid #4ADE80; border-radius: 8px; color: #4ADE80; font-family: monospace; font-size: 16px; }
+        #chat-log { padding: 8px 12px; max-height: 25vh; overflow-y: auto; background: rgba(0,0,0,0.5); font-family: monospace; font-size: 14px; color: #c9d1d9; }
+        .user::before { content: 'Tú: '; color: #60A5FA; }
+        .bmo::before { content: 'BMO: '; color: #4ADE80; }
+        .user, .bmo { margin-bottom: 4px; }
+    </style>
+</head>
+<body>
+    <img id="face" src="faces/Rosto-01.svg" alt="BMO">
+
+    <div id="chat-ui">
+        <div id="chat-log"></div>
+        <div id="chat-bar">
+            <input type="text" id="chat-input" placeholder="Habla con BMO...">
+            <button id="chat-send">Enviar</button>
+        </div>
+    </div>
+
+    <script>
+        const WS_URL = `ws://${location.host}/ws`;
+        const FACES = { Idle: '01', Listening: '04', Thinking: '14', Speaking: '01' };
+        const SPEAK_FRAMES = ['01', '02'];
+        const face = document.getElementById('face');
+        const chatLog = document.getElementById('chat-log');
+        const chatInput = document.getElementById('chat-input');
+        const chatSend = document.getElementById('chat-send');
+        let ws;
+        let speakTimer = null;
+        let speakIdx = 0;
+
+        function setFace(state) {
+            if (speakTimer) { clearInterval(speakTimer); speakTimer = null; }
+            const num = FACES[state] || '01';
+            face.src = `faces/Rosto-${num}.svg`;
+        }
+
+        function startSpeaking(durationMs) {
+            if (speakTimer) clearInterval(speakTimer);
+            speakIdx = 0;
+            face.src = `faces/Rosto-${SPEAK_FRAMES[0]}.svg`;
+            speakTimer = setInterval(() => {
+                speakIdx = (speakIdx + 1) % SPEAK_FRAMES.length;
+                face.src = `faces/Rosto-${SPEAK_FRAMES[speakIdx]}.svg`;
+            }, 180);
+            setTimeout(() => {
+                if (speakTimer) { clearInterval(speakTimer); speakTimer = null; }
+                setFace('Idle');
+            }, durationMs);
+        }
+
+        function addLog(who, text) {
+            const d = document.createElement('div');
+            d.className = who; d.textContent = text;
+            chatLog.appendChild(d);
+            chatLog.scrollTop = chatLog.scrollHeight;
+        }
+
+        function sendChat() {
+            const t = chatInput.value.trim();
+            if (!t || !ws || ws.readyState !== WebSocket.OPEN) return;
+            addLog('user', t);
+            setFace('Thinking');
+            ws.send(JSON.stringify({ action: 'chat', message: t }));
+            chatInput.value = '';
+        }
+
+        chatSend.onclick = sendChat;
+        chatInput.onkeydown = (e) => { if (e.key === 'Enter') sendChat(); };
+
+        // Toggle chat with double-click/tap on screen
+        face.addEventListener('dblclick', () => {
+            document.body.classList.toggle('chat-open');
+            if (document.body.classList.contains('chat-open')) {
+                chatInput.focus();
+            }
+        });
+
+        // Toggle chat with C key
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'c' && !e.ctrlKey && !e.metaKey && document.activeElement === document.body) {
+                document.body.classList.toggle('chat-open');
+            }
+        });
+
+        function connect() {
+            ws = new WebSocket(WS_URL);
+            ws.onmessage = (e) => {
+                const d = JSON.parse(e.data);
+                if (d.type === 'state') {
+                    setFace(d.state);
+                } else if (d.type === 'chat') {
+                    addLog('bmo', d.message);
+                    const words = (d.message || '').split(' ').length;
+                    const duration = Math.max(1500, words * 200);
+                    startSpeaking(duration);
+                }
+            };
+            ws.onclose = () => {
+                setFace('Idle');
+                setTimeout(connect, 3000);
+            };
+        }
+        connect();
+    </script>
+</body>
+</html>

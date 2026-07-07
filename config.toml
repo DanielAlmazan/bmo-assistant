@@ -1,0 +1,34 @@
+wake_words = ["BMO", "Hey, BMO", "Oye, BMO"]
+
+[audio]
+input_device = ""          # vacío = dispositivo por defecto
+output_device = ""
+sample_rate = 16000
+channels = 1
+vad_threshold = 0.05
+
+[server]
+host = "0.0.0.0"
+port = 8080
+web_dir = "web"
+
+[mqtt]
+host = "localhost"
+port = 1883
+client_id = "bmo-assistant"
+
+[tts]
+sidecar_url = "http://127.0.0.1:5005"
+
+[vision]
+camera_device = "/dev/video0"
+model_dir = "models"
+object_model = "yolov8.hef"
+face_model = "face_detection.hef"
+
+[telegram]
+# bot_token se carga desde secrets.env
+
+[llm]
+model_path = "/tmp/bmo-ai/models/qwen2.5-1.5b-q4km.gguf"
+context_size = 4096

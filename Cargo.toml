@@ -1,0 +1,48 @@
+[package]
+name = "bmo-ai"
+version = "0.1.0"
+edition = "2024"
+description = "BMO — Home AI Assistant with voice, vision, and domotics"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["ws"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+dotenvy = "0.15"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+thiserror = "2"
+anyhow = "1"
+cpal = "0.15"
+reqwest = { version = "0.12", features = ["json", "stream"] }
+rumqttc = "0.24"
+teloxide = { version = "0.13", features = ["macros", "ctrlc_handler", "full"] }
+uuid = { version = "1", features = ["v4"] }
+futures = "0.3"
+hound = "3.5"
+chrono = { version = "0.4", features = ["serde"] }
+bytes = "1"
+directories = "5"
+# pv_porcupine = { version = "0.0.0", optional = true }  # requires PICOVOICE_ACCESS_KEY env var
+whisper-rs = { version = "0.16", optional = true }
+# llama_cpp crate removed: LlamaCppEngine now uses subprocess (llama-completion)
+# llama_cpp = { version = "0.3", optional = true, default-features = false, features = ["native"] }
+
+[features]
+porcupine = []
+whisper = ["dep:whisper-rs"]
+llama = ["dep:whisper-rs", "whisper"]
+hw-tests = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("porcupine", "whisper", "llama", "hw-tests"))'] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

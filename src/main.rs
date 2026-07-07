@@ -1,0 +1,182 @@
+mod audio;
+mod config;
+mod domotics;
+mod llm;
+mod orchestrator;
+mod server;
+mod stt;
+mod state;
+mod telegram;
+mod tts;
+mod vision;
+
+use config::AppConfig;
+use state::AppState;
+use std::sync::Arc;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    tracing::info!("Starting BMO Home AI Assistant");
+
+    // Load secrets from .env in the project directory
+    let env_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
+    if let Err(e) = dotenvy::from_filename(&env_path) {
+        tracing::warn!("Failed to load {}: {e}", env_path.display());
+    }
+
+    let config = AppConfig::load()?;
+    tracing::info!("Configuration loaded");
+
+    let app_state = Arc::new(AppState::new());
+
+    // ── STT engine ──────────────────────────────────────────────────────
+    let stt: Arc<dyn stt::SpeechToTextEngine> = {
+        #[cfg(feature = "whisper")]
+        {
+            let model_path = std::env::var("WHISPER_MODEL")
+                .unwrap_or_else(|_| "/home/bmo/bmo-ai/models/ggml-small.bin".to_string());
+            tracing::info!("Loading Whisper model: {}", model_path);
+            Arc::new(stt::whisper::WhisperStt::new(&model_path)?)
+        }
+        #[cfg(not(feature = "whisper"))]
+        {
+            tracing::warn!("Whisper not compiled — using noop STT");
+            Arc::new(stt::NoopSttEngine)
+        }
+    };
+
+    // ── LLM engine ──────────────────────────────────────────────────────
+    let llm: Arc<std::sync::Mutex<dyn llm::LlmEngine>> = {
+        #[cfg(feature = "llama")]
+        {
+            let model_path = std::env::var("LLM_MODEL")
+                .unwrap_or_else(|_| "/home/bmo/bmo-ai/models/qwen2.5-1.5b-q4km.gguf".to_string());
+            tracing::info!("Loading LLM: {}", model_path);
+            Arc::new(std::sync::Mutex::new(
+                llm::llama_cpp::LlamaCppEngine::new(
+                    &model_path,
+                    config.llm.system_prompt.clone(),
+                )?,
+            ))
+        }
+        #[cfg(not(feature = "llama"))]
+        {
+            tracing::warn!("llama.cpp not compiled — using noop LLM");
+            Arc::new(std::sync::Mutex::new(llm::NoopLlmEngine))
+        }
+    };
+
+    // Share LLM with web UI chat
+    let conv = llm::ConversationManager::new(config.llm.system_prompt.clone(), 20);
+    *app_state.llm.write().await = Some(state::LlmHandle {
+        engine: llm.clone(),
+        conv: std::sync::Mutex::new(conv),
+    });
+
+    // ── TTS client ──────────────────────────────────────────────────────
+    let tts = tts::TtsClient::new(config.tts.clone());
+    let tts_for_state = tts::TtsClient::new(config.tts.clone());
+    *app_state.tts.write().await = Some(tts_for_state);
+
+    // ── Domotics: Zigbee2MQTT (Dongle-E) + eWeLink (ZB Bridge-U) ─────
+    let _domotics = build_domotics(&config.mqtt).await;
+    if let Some(ref d) = _domotics {
+        *app_state.domotics.write().await = Some(std::sync::Arc::new(d.clone()));
+    }
+    let server = server::AppServer::new(config.server.clone(), app_state.clone());
+    let telegram = telegram::TelegramBot::new(app_state.clone());
+
+    // ── Orchestrator (main loop) ───────────────────────────────────────
+    let orchestrator = orchestrator::Orchestrator::new(
+        config.clone(),
+        app_state.clone(),
+        stt,
+        llm,
+        tts,
+    );
+
+    tracing::info!("All modules initialized. Starting orchestrator + server + telegram.");
+
+    // Run orchestrator in background (may fail without mic, that's fine)
+    let orchestrator_task = tokio::spawn(async move {
+        if let Err(e) = orchestrator.run().await {
+            tracing::error!("Orchestrator error: {e}");
+        }
+    });
+
+    // Run telegram bot in background
+    let telegram_task = tokio::spawn(async move {
+        if let Err(e) = telegram.run().await {
+            tracing::error!("Telegram bot error: {e}");
+        }
+    });
+
+    // Server blocks the main thread
+    server.run().await?;
+
+    // Cleanup on server exit
+    orchestrator_task.abort();
+    telegram_task.abort();
+
+    Ok(())
+}
+
+/// Build the domotics layer from the configured MQTT broker
+/// and the optional eWeLink credentials in env vars.
+async fn build_domotics(
+    mqtt_config: &crate::config::MqttConfig,
+) -> Option<domotics::Domotics> {
+    // ── Zigbee2MQTT (local) ────────────────────────────────────────
+    let mut zigbee = domotics::ZigbeeClient::new(&mqtt_config.host, mqtt_config.port);
+    if let Err(e) = zigbee.connect().await {
+        tracing::warn!("zigbee2mqtt: {e}");
+    } else {
+        tracing::info!("zigbee2mqtt: connected to {}:{}", mqtt_config.host, mqtt_config.port);
+    }
+    let zigbee = Arc::new(zigbee);
+
+    // ── eWeLink (cloud) ───────────────────────────────────────────
+    let ewelink = if let (Some(email), Some(pass)) = (
+        std::env::var("EWELINK_EMAIL").ok(),
+        std::env::var("EWELINK_PASSWORD").ok(),
+    ) {
+        let region = std::env::var("EWELINK_REGION").unwrap_or_else(|_| "eu".into());
+        tracing::info!("Initializing eWeLink client for {email}");
+        let mut client = domotics::EwelinkClient::new(email, pass, region);
+        if let Err(e) = client.login().await {
+            tracing::warn!("eWeLink login failed: {e}");
+            None
+        } else {
+            if let Ok(devices) = client.list_devices().await {
+                tracing::info!("eWeLink: {} devices found", devices.len());
+                for d in &devices {
+                    tracing::info!(
+                        "  • {} ({})",
+                        d.name,
+                        d.product_model.as_deref().unwrap_or("?"),
+                    );
+                }
+            }
+            Some(Arc::new(client))
+        }
+    } else {
+        None
+    };
+
+    domotics::Domotics::new(
+        if zigbee.devices.read().await.is_empty() {
+            None
+        } else {
+            Some((*zigbee).clone())
+        },
+        ewelink.map(|a| (*a).clone()),
+    )
+}

@@ -1,0 +1,16 @@
+//! Telegram bot — split per SOLID/Clean Architecture:
+//!
+//! | submodule   | responsibility                                            |
+//! |-------------|-----------------------------------------------------------|
+//! | `access`    | allowlist enforcement (pure)                              |
+//! | `commands`  | "enciende X" / "apaga X" parsing + matching (pure async) |
+//! | `transcribe`| voice/audio → text download, ffmpeg + whisper pipeline   |
+//! | `bot`       | long-polling loop + per-message orchestration            |
+
+pub mod access;
+pub mod commands;
+mod transcribe;
+
+pub mod bot;
+
+pub use bot::TelegramBot;

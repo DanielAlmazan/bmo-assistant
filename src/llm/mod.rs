@@ -1,0 +1,165 @@
+//! Local LLM inference engine and conversation management.
+//!
+//! ## Engines
+//! - **LlamaCpp**: inference via the upstream `llama-cli` binary
+//!   (built from llama.cpp b4500, dropped in `tools/llama-cli`).
+//!   Requires the `llama` feature so the engine type is wired in.
+//! - **Noop**: Dummy engine for testing.
+//!
+//! ## Internal structure of `llama_cpp`
+//! - `invocation` — pure argv builder for the subprocess
+//! - `parsing` — pure stdout extractor (with unit tests)
+//! - `prompt`   — BMO's persona / system prompt
+//! - `llama_cpp.rs` — the thin I/O orchestrator that ties them together
+
+pub mod prompt;
+
+#[cfg(feature = "llama")]
+mod invocation;
+#[cfg(feature = "llama")]
+mod parsing;
+
+#[cfg(feature = "llama")]
+pub mod llama_cpp;
+
+use crate::state::ChatMessage;
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum LlmError {
+    #[error("Model not loaded")]
+    ModelNotLoaded,
+    #[error("Inference failed: {0}")]
+    InferenceFailed(String),
+    #[error("Context overflow")]
+    ContextOverflow,
+}
+
+/// Trait for LLM inference engines.
+pub trait LlmEngine: Send + Sync {
+    /// Generate a response to a user message with conversation history.
+    fn chat(&mut self, user_message: &str, history: &[ChatMessage]) -> Result<String, LlmError>;
+
+    /// Generate a response without history (raw completion).
+    fn complete(&mut self, prompt: &str) -> Result<String, LlmError>;
+
+    /// Engine identifier.
+    fn name(&self) -> &str;
+}
+
+/// No-op engine for testing.
+pub struct NoopLlmEngine;
+
+impl LlmEngine for NoopLlmEngine {
+    fn chat(&mut self, _msg: &str, _history: &[ChatMessage]) -> Result<String, LlmError> {
+        Ok(String::new())
+    }
+
+    fn complete(&mut self, _prompt: &str) -> Result<String, LlmError> {
+        Ok(String::new())
+    }
+
+    fn name(&self) -> &str {
+        "noop"
+    }
+}
+
+/// Manages conversation context for BMO.
+///
+/// Keeps a sliding window of recent messages, injects the system prompt,
+/// and formats the conversation using the model's chat template.
+pub struct ConversationManager {
+    system_prompt: String,
+    history: Vec<ChatMessage>,
+    max_messages: usize,
+}
+
+impl ConversationManager {
+    /// Create a new conversation with the given system prompt.
+    pub fn new(system_prompt: String, max_messages: usize) -> Self {
+        Self {
+            system_prompt,
+            history: Vec::with_capacity(max_messages),
+            max_messages,
+        }
+    }
+
+    /// Add a user message to the chat history.
+    pub fn add_user_message(&mut self, content: String) {
+        self.history.push(ChatMessage {
+            role: crate::state::MessageRole::User,
+            content,
+        });
+        self.trim_history();
+    }
+
+    /// Add an assistant message to the chat history.
+    pub fn add_assistant_message(&mut self, content: String) {
+        self.history.push(ChatMessage {
+            role: crate::state::MessageRole::Assistant,
+            content,
+        });
+        self.trim_history();
+    }
+
+    /// Build a prompt string from the system prompt and history, leaving
+    /// the conversation open at the assistant turn.
+    /// Delegates to `prompt::build_chat_prompt` so we only have one
+    /// canonical ChatML template in the codebase.
+    pub fn build_prompt(&self) -> String {
+        prompt::build_chat_prompt(&self.system_prompt, &self.history, None)
+    }
+
+    /// Clear conversation history (keep system prompt).
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
+    /// Return a copy of the current history.
+    pub fn history(&self) -> &[ChatMessage] {
+        &self.history
+    }
+
+    fn trim_history(&mut self) {
+        while self.history.len() > self.max_messages {
+            self.history.remove(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_conversation_prompt_format() {
+        let manager = ConversationManager::new(
+            "Eres BMO, un robot divertido.".into(),
+            10,
+        );
+        let prompt = manager.build_prompt();
+        assert!(prompt.contains("<|im_start|>system\nEres BMO"));
+        assert!(prompt.ends_with("<|im_start|>assistant\n"));
+    }
+
+    #[test]
+    fn test_history_trimming() {
+        let mut manager = ConversationManager::new("test".into(), 2);
+        manager.add_user_message("1".into());
+        manager.add_assistant_message("a".into());
+        manager.add_user_message("2".into());
+        manager.add_assistant_message("b".into());
+        manager.add_user_message("3".into());
+
+        // Should only keep last 2 messages
+        assert_eq!(manager.history().len(), 2);
+    }
+
+    #[test]
+    fn test_noop_engine() {
+        let mut engine = NoopLlmEngine;
+        let result = engine.chat("hola", &[]).unwrap();
+        assert!(result.is_empty());
+        assert_eq!(engine.name(), "noop");
+    }
+}

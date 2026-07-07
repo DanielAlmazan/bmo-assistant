@@ -1,0 +1,44 @@
+# Build artifacts
+/target/
+
+# Models and large training data (regenerable per AGENTS.md)
+/models/
+# voice cloning samples, deferred per TODO Fase 6
+/bmo-samples/
+
+# Secrets and env
+/secrets.env
+.env
+
+# Python venvs
+/scripts/*_venv/
+
+# Node: pnpm only (per AGENTS.md)
+node_modules/
+/package-lock.json
+
+# Runtime artifacts under data/ (live but ephemeral)
+/data/run/
+/data/logs/
+/data/cache/
+# HA Supervised deprecated per TODO
+/data/homeassistant/
+# eWeLink cloud API closed per TODO
+/data/ewelink-test/
+
+# Throwaway debug recordings and logs
+*.wav
+*.log
+
+# External binaries (regenerable from build-deps)
+/tools/llama-cli
+/tools/piper/piper/
+
+# Build deps archives and extracted sources
+/build-deps/*.tar.gz
+/build-deps/llama.cpp-*/
+/build-deps/piper_linux_aarch64*/
+
+# OS and editor cruft
+.DS_Store
+*.swp

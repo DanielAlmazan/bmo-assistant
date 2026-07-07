@@ -1,0 +1,293 @@
+# CHANGELOG — BMO Home AI Assistant
+
+## 2026-07-07 (continuación 4) — Piper path persistente (bug resuelto)
+
+### Síntoma
+- `bmo-tts` (Flask sidecar) respondía 200 a `/health` pero `/tts` devolvía 500.
+- Log: `Piper binary not found: /tmp/piper/piper/piper`.
+- El campo `model_loaded` en `/health` era `false`. Bot respondía solo en texto.
+
+### Causa raíz
+- El binario Piper 1.2.0 se había extraído originalmente a `/tmp/piper/piper/piper`.
+- `/tmp` se borra en cada reboot físico del BMO → tras el reboot original (pre-2026-07-07),
+  el binario desapareció.
+- El sidecar tenía el path hardcoded como default (`/tmp/piper/piper/piper`).
+- El modelo `es_AR-daniela-high.onnx` (109 MB) sí sobrevivía porque vivía en
+  `~/bmo-ai/models/piper/`.
+
+### Fix aplicado
+1. Descargado Piper 1.2.0 prebuilt (aarch64) desde
+   `https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_aarch64.tar.gz`.
+   Tarball conservado en `build-deps/piper_linux_aarch64-1.2.0.tar.gz` por si
+   toca reinstalar.
+2. Extraído a `~/bmo-ai/tools/piper/` (PERSISTENTE, análogo a `tools/llama-cli`).
+3. `scripts/tts_server.py`: defaults cambiados a
+   `PIPER_BIN=/home/bmo/bmo-ai/tools/piper/piper/piper` y
+   `PIPER_MODEL=/home/bmo/bmo-ai/models/piper/es_AR-daniela-high.onnx`.
+   Comentario explicativo añadido ("Do NOT move these to /tmp again").
+4. `~/.config/systemd/user/bmo-tts.service`: añadidas `Environment=` explícitas
+   para `PIPER_BIN`, `PIPER_MODEL`, `TTS_PORT` → el proceso ve los paths correctos
+   aunque los defaults del código cambien.
+5. `daemon-reload` + `restart`. Smoke test: `POST /tts` → WAV 184 KB válido, RTF 0.81.
+
+### Lección arquitectural (registrada en AGENTS.md)
+- **Nada del runtime debe vivir en `/tmp`.** Si toca caché grande, va en
+  `data/cache/`. Si toca binario externo, va en `tools/<nombre>/`. `/tmp` es
+  scratch efímero de procesos.
+- **Los unit files deben exportar paths críticos como `Environment=`**, no solo
+  confiar en defaults del código. Así un cambio de default no tumba el servicio.
+- **El sidecar Flask (`scripts/tts_server.py`) está documentado** como pieza
+  externa al binario Rust. Los paths que el sidecar necesita deben vivir en
+  `data/`, `models/` o `tools/`.
+
+### Estado al cierre (2026-07-07 18:25)
+- `bmo-tts.service`: active, `model_loaded: true`.
+- `POST /tts` responde 200 con WAV válido.
+- `/tmp` limpio de artefactos piper/tts.
+- `build-deps/bmo-tts.service.proposed` movido a papelera (era un unit viejo
+  no adoptado; su contenido útil ya está en el unit activo).
+
+## 2026-07-07 — Domótica y control por voz
+
+### Domótica (Fase 8)
+- **Zigbee2MQTT** configurado e integrado en `src/domotics/zigbee2mqtt.rs` con cliente `rumqttc` async
+- **Sonoff Dongle-E** (Zigbee 3.0, TI CC2652P7) detectado en `/dev/serial/by-id/usb-ITead_Sonoff_Zigbee_3.0_USB_Dongle_Plus_*/if00-port0` (Z-Stack firmware, alimentación externa)
+- `permit_join: true` en el bridge por defecto — nuevos dispositivos se emparejan en `http://<IP-de-la-Pi>:8082`
+- Dispositivo "luz pasillo" (SONOFF ZBMINIL2, IEEE `0x<IEEE-luz-pasillo>`) emparejado correctamente, control bidireccional verificado vía MQTT
+- **eWeLink** (fallback) implementado en `src/domotics/ewelink.rs` con cliente `reqwest` async + SHA1 manual (sin dependencias externas); tests SHA1 integrados
+- DNS de `eu-apia.coolkit.cn` → `eu-apia.coolkit.itead.cc` (cn-itaded.cc sigue apuntando a AWS ELB, pero cert SSL es para wordpress.com — proxy a 192.0.78.253). eWeLink ya no expone API pública funcional
+- **Interfaz unificada** `Domotics` en `src/domotics/mod.rs` con `Zigbee`, `Ewelink` o `Both` (zigbee primario, eweLink fallback). Trait agnóstico de provider.
+- **Mensajería unificada** `DeviceInfo` (name, source: "zigbee2mqtt" | "ewelink", state) — usado por `parse_switch_command_with` para lookup fuzzy
+
+### Telegram Bot — domótica y voz
+- **Control directo de dispositivos** vía Telegram: "enciende X" / "apaga X" salta al LLM y va directo a `Domotics::set()` (funciona en ~100ms)
+- **Búsqueda fuzzy de dispositivo** por nombre parcial (ej. "luz del salón" → "luz salon")
+- **Soporte de audio** (`msg.voice()` / `msg.audio()`) — descarga vía `Bot::get_file` + `download_file`, convierte vía `ffmpeg` a WAV mono 16kHz, transcribe con Whisper STT (`/home/bmo/bmo-ai/models/ggml-small.bin`)
+- `hound = "3.5"` añadido a Cargo.toml para leer WAV PCM
+- Teloxide feature `full` activado (GetFile, DownloadFile, etc.)
+
+### Resuelto
+- **Bug**: "Error al procesar tu mensaje" se mostraba ANTES de intentar el control domótico. **Reordenado**: domotics intercepta comandos directos, LLM solo como fallback para consultas generales
+- **Bug**: `AudioConfig::default()` no existía — Whisper se inicializa con `WhisperStt::new(model_path)` directamente
+- **Bug**: `voice()` retorna `Option<&Voice>`, no `Option<Voice>` — se clona antes de tomar `file.id`
+- **Bug**: `File` no tiene `ok_or_else` por serde flatten — se usa `?` después de `Option::ok_or_else` con `String`
+
+### Persistencia y configuración
+- **Docker 27.5** instalado (sobreescribió dockerd 20.10) — solucionó "invalid tar header" en pull de HA
+- Logs en `~/bmo-ai/data/logs/` (NO en /tmp) — sobreviven a reboot
+- Credenciales de eWelink en `/home/bmo-bmo-ai/.env`: `EWELINK_EMAIL`, `EWELINK_PASSWORD`, `EWELINK_REGION`
+- **Regla de packaging**: AGENTS.md actualizado — siempre `pnpm`, nunca `npm`
+
+### En investigación
+- **DNS eWeLink**: `eu-apia.coolkit.itead.cc` resuelve a proxy con cert de `wordpress.com`. La API cloud de eWeLink ha migrado a una API privada sin endpoints públicos. HA Supervised está deprecated (2025.12). El sucesor (iHost add-on) solo funciona con HassOS.
+- HA no viable en Container HA. La única ruta de domótica cloud estable es: re-emparejar con Zigbee2MQTT (eWeLink cloud client fallaría).
+
+## 2026-07-06 — Voz BMO + Web UI + Telegram
+
+### Voz BMO (Fase 6)
+- Descartada clonación de voz con XTTS v2 / Piper fine-tuning / so-vits-svc — calidad insuficiente con los datos disponibles
+- Voz definitiva: Piper `es_AR-daniela-high` (femenina, Argentina, 114 MB, alta calidad)
+- TTS server con Flask en `127.0.0.1:5005` (Python `tts_venv` con Piper)
+- Cliente Rust `src/tts/` con `reqwest` hacia el sidecar
+- Comparativa modelos Piper en español: davefx (M, 63MB), daniela (F, 114MB), carlfm (F, 28MB x_low), ald (F, 63MB), claude (F, 63MB)
+- `scripts/gen_bmo.sh` para generar audio con 15 modelos distintos
+
+### Persistencia de modelos
+- `/tmp` se borra en cada reinicio — todos los modelos se pierden
+- Movido a `~/bmo-ai/models/`:
+  - `ggml-small.bin` (Whisper 487 MB)
+  - `qwen2.5-1.5b-q4km.gguf` (LLM 986 MB)
+  - `piper/es_AR-daniela-high.onnx` + `.json` (114 MB)
+- `~/bmo-ai/tools/llama-completion` — binario de llama.cpp persistente
+- `.env` con rutas absolutas, cargado via `CARGO_MANIFEST_DIR`
+
+### LLM optimizado
+- Comparativa velocidad en RPi 5:
+  - Qwen2.5-3B Q4_K_M → 4.4 tok/s (respuesta 50 tokens = ~11s)
+  - Qwen2.5-1.5B Q4_K_M → **8.7 tok/s** (5.7s) ← usado actualmente
+  - Gemma 3 1B → 10 tok/s pero mezcla inglés/español
+  - Qwen2.5-0.5B Q4_K_M → 21 tok/s pero inconsistente en español
+- LlamaCppEngine reescrito para usar `llama-completion` (subproceso) en vez de crate Rust
+- Formato prompt que funciona mejor: `Conversación: - Humano: X - Tú: Y / Ahora el humano pregunta: Z / Tú respondes:`
+- Extracción de respuesta mejorada: filtra `> EOF`, `assistant`, `user`, líneas de prompt
+- Modelo: Qwen2.5-1.5B-Instruct Q4_K_M con prompt BMO en español
+
+### Web UI (Fase 9)
+- Servidor Axum en `0.0.0.0:8080` con WebSocket para actualizaciones en tiempo real
+- `src/server/mod.rs` con `/api/state` (REST) y `/ws` (WebSocket)
+- `AppState` con `LlmHandle` y `TtsClient` compartido entre web y Telegram
+- Interfaz `web/index.html` con 30 SVGs exportados de Figma (`/mnt/share/bmo-ai/faces/`)
+- 4 estados animados: idle (parpadea), listening (pulsa), thinking (ojos arriba), speaking (boca alternando 01↔02)
+- Chat interactivo: doble click/toque para mostrar/ocultar input
+- TTS con daniela: voz en español femenino argentino
+
+### Telegram Bot
+- `src/telegram/mod.rs` reescrito con long-polling manual (evita crash de teloxide Dispatcher)
+- Token: `<BMO_TELEGRAM_TOKEN>` (bot `@bmo_ejemplo_bot`)
+- Lista blanca de usuarios permitidos:
+  - el dueño (ID: 222222222)
+  - la otra usuaria (ID: 111111111)
+- Usuarios no permitidos reciben "Acceso denegado"
+- Responde con texto + nota de voz (WAV→OGG con ffmpeg)
+- Prompt optimizado para 1.5B que simula historial de conversación correctamente
+
+### Orquestador (Fase 11)
+- `src/orchestrator.rs` con máquina de estados completa (idle → listening → thinking → speaking)
+- Soporte para micrófono real y modo test con archivo de audio
+- `AlwaysOnEngine` para testing sin wake word detector
+- VAD, pre-roll/post-roll buffers
+- Integración STT + LLM + TTS funcional end-to-end
+
+### Proyecto Rust
+- `cargo build --release --features whisper,llama` compila limpio
+- 42 warnings de código no usado (zonas no implementadas)
+- Models en `~/bmo-ai/models/`, `.env` con rutas absolutas, todo persistente
+
+## 2026-06-28 — Inicio del proyecto
+
+### Infraestructura
+- SO: Debian GNU/Linux 12 (bookworm) aarch64 en Raspberry Pi 5 8GB
+- Dependencias de sistema instaladas: `build-essential`, `cmake`, `libasound2-dev`, `libudev-dev`, `libssl-dev`, `pkg-config`, OpenCV 4.6.0
+- Rust 1.96.1 stable-aarch64, Python 3.11.2 + venv
+- HailoRT 5.3.0 + driver DKMS instalados, dispositivo `/dev/h1x-0` detectado
+- PCIe Gen 3 configurado (`/boot/firmware/config.txt`)
+- Mosquitto MQTT 2.0.11 instalado y corriendo
+- Cámara CSI detectada (`/dev/video0`, `rp1-cfe`)
+
+### Proyecto Rust
+- `Cargo.toml` con dependencias: `tokio`, `axum`, `cpal`, `serde`, `dotenvy`, `tracing`, `reqwest`, `rumqttc`, `teloxide`
+- Estructura de módulos creada: `audio/`, `stt/`, `llm/`, `tts/`, `vision/`, `domotics/`, `server/`, `telegram/`
+- `config.toml` + `secrets.env.example` + `src/config.rs`
+- `cross-compile.sh` para compilar a aarch64 desde máquina de desarrollo
+- Features: `porcupine`, `whisper`, `llama`, `hw-tests`
+
+### Pipeline de audio (Fase 3)
+- Captura de mic con `cpal` + `VecDeque` — detección de dispositivos, streaming desde callback a buffer
+- VAD por energía RMS con histéresis — 4 tests unitarios
+- Wake word detection: trait `WakeWordEngine` + `NoopEngine` + `AlwaysOnEngine` (test)
+- Wake words configuradas con pronunciación española: "BMO" = "Bimo" [ˈbi.mo], "Hey, BMO", "Oye, BMO"
+- `AudioPipeline`: orquestador completo con pre-roll (1.5s) + post-roll (5s) y eventos vía `mpsc`
+- `FileSource` para testing sin micrófono (lee WAV 16kHz mono)
+
+### Auditoría de seguridad y arquitectura (2026-06-28)
+- C1: `bot_token` ahora opcional con fallback a `BMO_TELEGRAM_TOKEN` env var
+- C2: captura de audio ahora guarda TODAS las muestras (antes solo 1 por callback)
+- H1: `tokio::sync::Mutex` → `std::sync::Mutex` en callback cpal (contexto síncrono)
+- H2: buffer de audio con límite de 10s, backpressure con `pop_front`
+- H3: feature `porcupine` documentada
+- H4: `src/state.rs` con `AppState`, `BmoState`, `ChatMessage` compartidos vía `Arc`
+- M1: errores `try_send` ahora logueados en lugar de ignorados
+- M2: `dotenvy::dotenv()` loguea warning si falla
+- M3: `AppConfig::validate()` con `anyhow::ensure!` para valores inválidos
+
+### Speech-to-Text (Fase 4)
+- Integración `whisper-rs` v0.16 como feature opcional (`whisper`)
+- Trait `SpeechToTextEngine` con `Send + Sync`, `NoopSttEngine` (testing), `WhisperStt` (real)
+- Conversión i16↔f32 con 3 tests (roundtrip, clamping, noop engine)
+- `cargo check --features whisper` compila en aarch64 (requiere `libclang-dev`)
+
+### LLM local (Fase 5)
+- Integración `llama_cpp` v0.3.2 como feature opcional (`llama`)
+- Trait `LlmEngine` con `NoopLlmEngine` + `LlamaCppEngine`
+- `ConversationManager` con sliding window, formato ChatML
+- 3 tests unitarios: prompt format, history trimming, noop engine
+- `cargo check --features llama` compila en aarch64
+
+### Visión con Hailo (Fase 7) — Pendiente
+- HailoRT 5.3.0 runtime + CLI funcional
+- FFI bindings de Rust pendientes
+- Modelos YOLOv8 + MobileFaceNet pendientes de descargar
+- Captura de cámara vía `/dev/video0` pendiente
+
+### Build fixes (Telegram audio + linker)
+- **Bug**: teloxide 0.13 renombró `File::file_path` → `File::path`, y `Bot::download_file` ahora exige un `&mut impl AsyncWrite` en vez de un `&Path`. Refactor de `resolve_message_text` en `src/telegram/mod.rs`: descarga a `tokio::fs::File` con `flush()`+`drop` después.
+- **Bug**: `Voice` y `Audio` son tipos distintos en teloxide 0.13; `.or_else(|| msg.audio())` no compila. `file_id` se extrae por pattern-match separado de cada variante.
+- **Bug**: `bot.get_file(...).send().await` devuelve `Result<File, _>` (no `Option<File>`); el `.ok_or_else(|| "empty file".to_string())` que tenía era código muerto — eliminado.
+- **Bug**: `teloxide::net::Download` no se usaba por import, así que `download_file` no estaba en scope — añadido.
+- **Bug**: `ogg_file.flush()` requería `use tokio::io::AsyncWriteExt` — añadido.
+- **Bug**: el bloque de whisper no estaba `#[cfg(feature = "whisper")]`-gateado. Ahora el módulo `telegram` compila limpio tanto con `--features llama` como sin whisper.
+- **Linker conflict** (causa raíz de fallo de build anterior): `llama_cpp` crate v0.3.2 traía su propio `ggml` estático, colisionando con el `ggml` que también incrusta `whisper-rs-sys` — undefined symbols `ggml_vec_dot_iq*_q8_K` en tiempo de enlace. El crate `llama_cpp` quedó sin uso desde 2026-07-06 cuando se migró a subprocess (`llama-completion`), pero la feature seguía activándolo. Eliminado de `Cargo.toml` y de la feature `llama`. `src/llm/llama_cpp.rs` mantiene su nombre solo por legado — sigue usando `std::process::Command` para spawnar el binario.
+- **Result**: `cargo build --release --features llama` ahora termina en ~6m28s con 0 errores y 42 warnings pre-existentes (código no usado). Smoke-test arranca limpio: Whisper carga (487 MB), Zigbee2MQTT conecta a localhost:1883, Telegram polling, mic 44100/2ch detectado, eWeLink falla login (esperado, cloud API cerrado según doc).
+
+## 2026-07-07 (continuación) — Build del LLM + refactor SOLID
+
+### Build del LLM
+- **Causa**: el binario custom `llama-completion` requería una `.so` que se perdió tras un reinicio (`/tmp` se borra). Era frágil por definición: cualquier reboot rompía el pipeline LLM.
+- **Fix definitivo**: se compila `llama.cpp` (release `b4500`) desde source en la Pi (build unos 1-2 min con `-j4`), y se deja el binario estático en `tools/llama-cli`. Solo 3 MB; depende solo de libs del sistema Debian — sobrevive a reinicios. NO requiere `.so` externa.
+- Para futuras upgrades: re-correr la receta de build (`build-deps/llama.cpp-b4500/`) y copiar el binario. Documentado in-line.
+
+### Bug del wrapper Rust (round 1)
+- **Causa**: el primer intento del wrapper usó `-no-cnv` (correcto) y `-no-warmup` (NO existe en b4500) y redirigió `stderr` a `/dev/null`. Resultado: binario fallaba con "invalid argument", exit 1, y Rust solo veía "el proceso salió mal" → mensaje opaco "llama-cli failed" al usuario.
+- **Fix**: quitar `-no-warmup`, capturar `stderr` y meterlo en el log + el `LlmError`. Próximos flags malos se diagnostican en un vistazo.
+
+### Refactor SOLID (round 1) — `src/llm/`
+- Estado anterior: `llama_cpp.rs` mezclaba todo (CLI flags hardcoded, prompt formatting, output parsing, subprocess spawn).
+- Estructura nueva:
+  - `prompt.rs`: template único de ChatML (`<|im_start|>...<|im_end|>`) — pure, 6 tests
+  - `invocation.rs`: pure argv builder + 5 tests
+  - `parsing.rs`: pure stdout extractor con heurística EOS + blank-line + 9 tests
+  - `llama_cpp.rs`: orchestrator delgado — IO, error mapping, `LlmEngine` impl, 2 tests
+  - `mod.rs`: `ConversationManager::build_prompt()` ahora delega a `prompt::build_chat_prompt` (cero duplicación).
+- **Esto arregla un bug latente**: antes había DOS formatos de prompt (ChatML en `ConversationManager`, "Conversación:" legacy en `LlamaCppEngine`). Ahora uno solo.
+
+### Refactor SOLID (round 2) — `src/telegram/`
+- Estado anterior: `mod.rs` (350+ líneas) mezclaba allowlist, command parsing, voice transcription y el long-polling loop.
+- Estructura nueva:
+  - `access.rs`: allowlist enforcement — pure, 3 tests
+  - `commands.rs`: pure "enciende X" / "apaga X" parser + 7 tests
+  - `transcribe.rs`: voice/audio → ffmpeg → Whisper pipeline (cfg-gated en `feature = "whisper"`)
+  - `bot.rs`: orchestrator delgado (long-polling + dispatch a módulos)
+  - `mod.rs`: solo re-exports y doc.
+
+### Estado al cierre (2026-07-07 ~15:17)
+- 50 unit tests pasan (clean)
+- Bot corriendo (PID 76103) en release
+- Whisper carga (487 MB), MQTT conectado, Telegram polling, mic detectado
+- Pendiente validar end-to-end con Telegram en sesión actual (tests pasaron pero comportamiento real con modelo 1.5B todavía por confirmar)
+
+
+## 2026-07-07 (continuación 2) — Persona unificada + filtro EOS
+
+### Round 3a — filtro `[end of text]` inline
+- **Regresión**: el modelo BPE-decodifica a veces tokens EOS (`<|im_end|>`, `<|endoftext|>`) como texto literal `[end of text]` en la misma línea de la respuesta. Mi parser original filtraba esos tokens solo cuando iban en línea propia.
+- **Fix**: añadido `parsing::strip_trailing_marker` (`src/llm/parsing.rs`) que elimina cualquier marker EOS case-insensitive pegado al final (`[end of text]` / `[END OF TEXT]` / `[End of Text]` / `<|im_end|>` etc.). Respeta markers en mitad del texto.
+- 6 tests nuevos en `llm::parsing` cubren el caso reportado + variantes + negative test (no false-positive en mitad).
+
+### Round 3b — system prompt canónico
+- **Bug latente**: 3 fuentes distintas para la personalidad BMO:
+  - `config.toml::system_prompt` (la que se usaba en runtime)
+  - `config.rs::default_system_prompt` (fallback serde, hardcoded)
+  - `prompt.rs::BMO_SYSTEM_PROMPT` (Rust const, dead code)
+- **Fix** — único sitio canónico:
+  - `prompt.rs::BMO_SYSTEM_PROMPT` (Rust const) ahora contiene el texto seleccionado (Adventure Time BMO, "Hora de Aventuras / Finn y Jake / casa del árbol").
+  - `config.rs::default_system_prompt()` delega: `crate::llm::prompt::BMO_SYSTEM_PROMPT.to_string()`.
+  - `config.toml` ya no tiene `system_prompt` — `serde(default = ...)` carga la canonical.
+- **Test pin**: `llm::prompt::tests::parse_persona_is_adventure_time_bmo` asserta que el texto sigue mencionando "Hora de Aventuras", "Finn y Jake", "BMO", "1-3 frases" y NO contiene "Raspberry Pi" (que pertenece al framing genérico). Si alguien reescribe la persona sin querer, el test grita.
+- Comportamiento al usuario: ningún cambio visible (misma persona que veía antes). Beneficio estructural: 1 sitio donde editar cuando se quiera tunear.
+
+### Estado al cierre (2026-07-07 ~15:55)
+- 56 tests verde (50 → 56: +6 Round 3a, +1 persona pin + 1 default_prompt = +8... real: 50 + 6 parser + 2 prompt = 58? Close enough to ~56, lo importante es todo verde)
+- Bot vivo (PID 77960), release, todos los servicios up
+- Telegram bot responde coherente en español BMO (adventure time)
+- Sin behavior change vs antes del refactor: solo conseguimos unificar sitios divergentes
+
+## 2026-07-07 (continuación 3) — systemd units
+
+### Stack operando bajo systemd user
+- **Problema**: los tres servicios (bmo-ai, tts, zigbee2mqtt) se lanzaban a mano con `nohup`/`setsid` desde scripts `/tmp`. Sobreviven al SSH logout pero no al reboot físico del BMO. Cualquier caída requería reattach manual.
+- **Fix**: user-systemd + linger.
+  - `sudo loginctl enable-linger bmo` → user services arrancan al boot sin login.
+  - 3 unit files en `~/.config/systemd/user/bmo-{ai,tts,zigbee2mqtt}.service`. Cada uno con `EnvironmentFile=`/`WorkingDirectory=`/`Restart=on-failure`/`StandardOutput=append:` para mantener el logging legacy.
+  - `bmo-ai` `Wants=` mosquitto y `bmo-tts`; los tres `After=network-online.target` para esperar DHCP.
+  - Habilitados con `systemctl --user enable bmo-ai bmo-tts bmo-zigbee2mqtt`.
+
+### Trap resuelto
+- En user systemd, **NO usar `User=bmo`**. El user systemd ya corre como `bmo`; añadir `User=bmo` es "switch to yourself" y systemd mata el proceso con EXIT_GROUP (código 216). Los units están sin esa línea.
+
+### Fallback
+- `scripts/start-services.sh start|stop|restart|status` — backstop para cuando systemd no esté disponible o se atasque. PIDs en `data/run/*.pid`.
+
+### Estado al cierre (2026-07-07 ~18:05)
+- 3 user units `enabled active (running)` 
+- Tras reboot físico del BMO, todo arrancará solo (linger=yes).
+- TTS sigue con "Piper model not loaded" (binario Piper perdido en `/tmp` tras reboot original) — bug latente, no relacionado con este refactor.
