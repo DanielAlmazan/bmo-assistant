@@ -211,11 +211,12 @@ async fn chat_with_tools_inner(
         };
 
         let Some((call, cleaned)) = extract_tool_call(&raw_response) else {
-            // Surface the raw LLM response so we can diagnose
-            // directive-following failures from logs. At debug level
-            // because every chat produces one of these; operators
-            // flip RUST_LOG=bmo_ai::tools=debug when debugging.
-            tracing::debug!(
+            // At info level (not debug) so we see the raw LLM output
+            // in production logs. With Qwen 3B still inconsistent
+            // about emitting markers, visibility is more valuable than
+            // log quietness — every chat produces one of these when the
+            // model doesn't follow the directive.
+            tracing::info!(
                 target: "bmo_ai::tools",
                 "no tool marker matched, LLM said (len={}): {:?}",
                 raw_response.len(),
@@ -470,6 +471,18 @@ mod tests {
     fn parses_marker_without_text_around_it() {
         let (call, cleaned) = extract_tool_call("[[TOOL name=\"x\" args=\"y\"]]").unwrap();
         assert_eq!(call.name, "x");
+        assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn parses_marker_with_empty_args() {
+        // Real-world case observed: Qwen emits exactly this string and
+        // the user sees it verbatim in chat. Make sure the regex
+        // catches args="" (the empty-args case).
+        let (call, cleaned) =
+            extract_tool_call("[[TOOL name=\"get_time\" args=\"\"]]").expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, "");
         assert_eq!(cleaned, "");
     }
 
