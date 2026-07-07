@@ -1,5 +1,6 @@
 use crate::domotics::Domotics;
 use crate::llm::{ConversationManager, LlmEngine};
+use crate::tools::ToolRegistry;
 use crate::tts::TtsClient;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, RwLock};
@@ -17,6 +18,13 @@ pub struct AppState {
 
     /// Optional domotics layer (zigbee2mqtt + ewelink).
     pub domotics: RwLock<Option<Arc<Domotics>>>,
+
+    /// Tool registry shared across integrations (Telegram bot,
+    /// orchestrator, web UI). Read-only access at runtime; tools get
+    /// registered in `main.rs` at startup before any user-facing code
+    /// runs. Stored as `Arc` (not `RwLock`) because registration is
+    /// a startup-time event, not a per-message one.
+    pub tools: Arc<ToolRegistry>,
 }
 
 pub struct LlmHandle {
@@ -26,6 +34,14 @@ pub struct LlmHandle {
 
 impl AppState {
     pub fn new() -> Self {
+        Self::with_tools(Arc::new(ToolRegistry::new()))
+    }
+
+    /// Construct with a pre-built tool registry. Tools are typically
+    /// registered in `main.rs` before this is called; the default
+    /// `new()` uses an empty registry (chat path is unchanged until
+    /// tools are added).
+    pub fn with_tools(tools: Arc<ToolRegistry>) -> Self {
         let (state_tx, _) = broadcast::channel(32);
         Self {
             bmo_state: RwLock::new(BmoState::Idle),
@@ -34,6 +50,7 @@ impl AppState {
             llm: RwLock::new(None),
             tts: RwLock::new(None),
             domotics: RwLock::new(None),
+            tools,
         }
     }
 

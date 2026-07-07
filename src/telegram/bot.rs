@@ -162,13 +162,26 @@ impl TelegramBot {
             }
         }
 
-        // 2. Fall back to the LLM.
+        // 2. Fall back to the LLM (with optional tool dispatch).
+        //
+        // We use `tools::dispatch::chat_with_tools` instead of the
+        // direct `engine.chat(...)` so any tools the LLM asks for
+        // (get_time, web_search, etc.) get executed. With an empty
+        // tool registry this is identical to `engine.chat`.
         let response = if let Some(handle) = self.state.llm.read().await.as_ref() {
             let history = handle.conv.lock().unwrap().history().to_vec();
-            let mut engine = handle.engine.lock().unwrap();
-            match engine.chat(&text, &history) {
+            let system_prompt = handle.conv.lock().unwrap().system_prompt().to_string();
+            let user_msg = text.clone();
+            match crate::tools::dispatch::chat_with_tools(
+                handle.engine.clone(),
+                self.state.tools.clone(),
+                &system_prompt,
+                &user_msg,
+                &history,
+            )
+            .await
+            {
                 Ok(r) => {
-                    drop(engine);
                     let mut conv = handle.conv.lock().unwrap();
                     conv.add_user_message(text.clone());
                     conv.add_assistant_message(r.clone());

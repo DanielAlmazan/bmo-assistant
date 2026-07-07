@@ -36,7 +36,13 @@ async fn main() -> anyhow::Result<()> {
     let config = AppConfig::load()?;
     tracing::info!("Configuration loaded");
 
-    let app_state = Arc::new(AppState::new());
+    // Build the tool registry once at startup. Tools are registered in
+// later commits (get_time, get_weather, …). With an empty registry the
+// dispatch path is identical to the pre-tools behaviour.
+let tools_registry: Arc<crate::tools::ToolRegistry> =
+    Arc::new(crate::tools::ToolRegistry::new());
+
+let app_state = Arc::new(AppState::with_tools(tools_registry));
 
     // ── STT engine ──────────────────────────────────────────────────────
     let stt: Arc<dyn stt::SpeechToTextEngine> = {

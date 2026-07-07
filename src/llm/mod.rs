@@ -120,6 +120,14 @@ impl ConversationManager {
         &self.history
     }
 
+    /// Return a reference to the system prompt. Used by
+    /// `tools::dispatch::chat_with_tools` so the dispatch can rebuild
+    /// the prompt with tool descriptions appended without needing to
+    /// store a separate copy of the prompt.
+    pub fn system_prompt(&self) -> &str {
+        &self.system_prompt
+    }
+
     fn trim_history(&mut self) {
         while self.history.len() > self.max_messages {
             self.history.remove(0);

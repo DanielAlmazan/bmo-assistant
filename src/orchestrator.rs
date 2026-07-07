@@ -121,14 +121,25 @@ impl Orchestrator {
 
                     self.conversation.add_user_message(text.clone());
 
-                    // 2. LLM: generate response
+                    // 2. LLM: generate response (with optional tool dispatch).
+                    //
+                    // Same path as the Telegram bot: a registry-aware
+                    // dispatch that runs any tools the LLM emits a
+                    // marker for. Empty registry = identical to the
+                    // pre-tools behaviour.
                     let response = {
                         let history = self.conversation.history().to_vec();
-                        let mut engine = self
-                            .llm
-                            .lock()
-                            .map_err(|e| anyhow::anyhow!("LLM lock poisoned: {e}"))?;
-                        match engine.chat(&text, &history) {
+                        let system_prompt =
+                            self.conversation.system_prompt().to_string();
+                        match crate::tools::dispatch::chat_with_tools(
+                            self.llm.clone(),
+                            self.state.tools.clone(),
+                            &system_prompt,
+                            &text,
+                            &history,
+                        )
+                        .await
+                        {
                             Ok(r) if r.is_empty() => {
                                 tracing::warn!("LLM returned empty response");
                                 "Lo siento, no he podido procesar eso.".to_string()
