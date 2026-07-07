@@ -199,9 +199,20 @@ async fn chat_with_tools_inner(
 
         // Execute with a timeout. Failures degrade the chat rather
         // than propagate as errors.
+        let execution_start = std::time::Instant::now();
         let execution = tokio::time::timeout(TOOL_TIMEOUT, tool.execute(&call.args)).await;
         let tool_result = match execution {
-            Ok(Ok(r)) => r,
+            Ok(Ok(r)) => {
+                tracing::info!(
+                    target: "bmo_ai::tools",
+                    "Tool '{}' executed in {:?}, result {} chars: {:?}",
+                    call.name,
+                    execution_start.elapsed(),
+                    r.len(),
+                    &r[..r.len().min(120)]
+                );
+                r
+            }
             Ok(Err(e)) => {
                 tracing::warn!(
                     target: "bmo_ai::tools",
