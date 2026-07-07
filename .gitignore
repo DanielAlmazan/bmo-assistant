@@ -42,3 +42,6 @@ node_modules/
 # OS and editor cruft
 .DS_Store
 *.swp
+
+# Throwaway archives (per-session scratch kept for reference)
+/build-deps/_archive_*/
