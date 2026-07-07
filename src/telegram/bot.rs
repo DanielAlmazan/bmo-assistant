@@ -12,13 +12,49 @@
 
 use std::sync::Arc;
 
-use teloxide::{prelude::*, types::InputFile};
+use teloxide::{prelude::*, types::{InputFile, ReplyParameters}};
 
 use crate::state::AppState;
 
 use super::access::is_allowed;
 use super::commands::parse_switch_command;
 use super::transcribe::resolve_message_text;
+
+/// Send `text` as a reply that Telegram renders cited on `msg`.
+///
+/// Centralises the `reply_parameters(...)` plumbing so every bot reply
+/// appears as a quote of the user's message — easier to follow in a
+/// busy chat, and the Telegram client groups the conversation pair
+/// visually. Without this, replies show up as plain standalone
+/// messages and the user has to scroll up to see what BMO is
+/// answering.
+///
+/// `allow_sending_without_reply` defaults to true at the Telegram
+/// level: if the original message is somehow unknown (race with
+/// delete, very long polling delay), we still want the reply to
+/// reach the user.
+async fn reply_text(
+    bot: &Bot,
+    msg: &Message,
+    text: impl Into<String>,
+) -> ResponseResult<Message> {
+    bot.send_message(msg.chat.id, text)
+        .reply_parameters(ReplyParameters::new(msg.id))
+        .await
+}
+
+/// Same as [`reply_text`] but for voice notes — the reply-quote also
+/// applies to the audio clip, so the conversational pair stays
+/// visually grouped.
+async fn reply_voice(
+    bot: &Bot,
+    msg: &Message,
+    ogg_path: &std::path::Path,
+) -> ResponseResult<Message> {
+    bot.send_voice(msg.chat.id, InputFile::file(ogg_path))
+        .reply_parameters(ReplyParameters::new(msg.id))
+        .await
+}
 
 /// Allowed Telegram user IDs. Users not in this list get rejected.
 pub struct TelegramBot {
@@ -97,9 +133,7 @@ impl TelegramBot {
                 user,
                 chat_id.0
             );
-            let _ = bot
-                .send_message(chat_id, "Acceso denegado. Este bot es privado.")
-                .await;
+            let _ = reply_text(bot, &msg, "Acceso denegado. Este bot es privado.").await;
             return Ok(());
         }
 
@@ -107,16 +141,12 @@ impl TelegramBot {
         let text = match resolve_message_text(bot, &msg, &self.whisper_model).await {
             Ok(Some(t)) => t,
             Ok(None) => {
-                let _ = bot
-                    .send_message(chat_id, "Tipo de mensaje no soportado.")
-                    .await;
+                let _ = reply_text(bot, &msg, "Tipo de mensaje no soportado.").await;
                 return Ok(());
             }
             Err(e) => {
                 tracing::warn!("Telegram: resolve_text error: {e}");
-                let _ = bot
-                    .send_message(chat_id, "Error procesando el audio. Intenta de nuevo.")
-                    .await;
+                let _ = reply_text(bot, &msg, "Error procesando el audio. Intenta de nuevo.").await;
                 return Ok(());
             }
         };
@@ -129,9 +159,7 @@ impl TelegramBot {
 
         // Quick-help command.
         if text == "/start" {
-            let _ = bot
-                .send_message(chat_id, "¡Hola! Soy BMO. Pregúntame lo que quieras.")
-                .await;
+            let _ = reply_text(bot, &msg, "¡Hola! Soy BMO. Pregúntame lo que quieras.").await;
             return Ok(());
         }
 
@@ -152,9 +180,7 @@ impl TelegramBot {
                 match domotics.set(&name, on).await {
                     Ok(_) => {
                         let verb = if on { "Encendido" } else { "Apagado" };
-                        let _ = bot
-                            .send_message(chat_id, format!("✓ {verb}: {name}"))
-                            .await;
+                        let _ = reply_text(bot, &msg, format!("✓ {verb}: {name}")).await;
                         return Ok(());
                     }
                     Err(e) => tracing::warn!("device control failed: {e}"),
@@ -196,7 +222,7 @@ impl TelegramBot {
             "LLM no disponible.".to_string()
         };
 
-        let _ = bot.send_message(chat_id, &response).await;
+        let _ = reply_text(bot, &msg, &response).await;
 
         // 3. Optional voice note.
         if let Some(tts) = self.state.tts.read().await.as_ref() {
@@ -220,7 +246,7 @@ impl TelegramBot {
                     ])
                     .output();
                 if ogg_path.exists() {
-                    let _ = bot.send_voice(chat_id, InputFile::file(&ogg_path)).await;
+                    let _ = reply_voice(bot, &msg, &ogg_path).await;
                     let _ = std::fs::remove_file(&ogg_path);
                 }
                 let _ = std::fs::remove_file(&wav_path);

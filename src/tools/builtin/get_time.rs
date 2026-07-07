@@ -327,13 +327,15 @@ mod tests {
         assert!(!s.date_full);
 
         let rendered = render("BMO, qué hora es?");
-        // Must contain a "son las ..." or "es med..." narration.
         let lower = rendered.to_lowercase();
+        // Use the universal narration suffix as detector: every
+        // Spanish time phrase produced by `narrate()` ends with one
+        // of these (no matter whether the hour is "la una" or "las
+        // dos" or "es medianoche").
         assert!(
-            lower.contains("las ") || lower.starts_with("es med"),
-            "rendered must include the time narration, got: {rendered:?}"
+            is_time_narration(&lower),
+            "rendered must be a Spanish time narration, got: {rendered:?}"
         );
-        // Must NOT mention weekday (no "hoy es martes" etc.).
         let weekdays = [
             "lunes", "martes", "miércoles", "jueves", "viernes",
             "sábado", "domingo",
@@ -360,7 +362,7 @@ mod tests {
         // No narration phrase should appear.
         let lower = rendered.to_lowercase();
         assert!(
-            !lower.contains("las ") && !lower.starts_with("es med"),
+            !is_time_narration(&lower),
             "weekday-only reply leaked time narration: {rendered:?}"
         );
     }
@@ -388,8 +390,7 @@ mod tests {
 
         let rendered = render("qué hora es? dime también el día de la semana");
         let lower = rendered.to_lowercase();
-        // Should have BOTH pieces joined.
-        assert!(lower.contains("las ") || lower.starts_with("es med"));
+        assert!(is_time_narration(&lower));
         let weekdays = [
             "lunes", "martes", "miércoles", "jueves", "viernes",
             "sábado", "domingo",
@@ -398,7 +399,6 @@ mod tests {
             weekdays.iter().any(|w| lower.contains(w)),
             "expected weekday in combined reply, got: {rendered:?}"
         );
-        // Joined with ", " (Spanish list separator).
         assert!(
             rendered.contains(", "),
             "combined reply should join pieces with ', ', got: {rendered:?}"
@@ -415,11 +415,9 @@ mod tests {
         assert!(s.date_full);
 
         let rendered = render("qué fecha es hoy?");
-        // Should mention a Spanish month name and a day number,
-        // but should NOT start with "son las ..." / "es med".
         let lower = rendered.to_lowercase();
         assert!(
-            !lower.contains("las ") && !lower.starts_with("es med"),
+            !is_time_narration(&lower),
             "date_full reply leaked time narration: {rendered:?}"
         );
         let months = [
@@ -434,19 +432,16 @@ mod tests {
 
     #[test]
     fn default_scope_falls_back_to_time() {
-        // A truly ambiguous message ("hola, qué tal?") doesn't
-        // trigger any specific scope — but our contract for tool
-        // implementations is to never return None when we have
-        // relevant data. Confirm we fall back to the time narration
-        // instead of leaking all five fields.
-        //
-        // The user-facing reply should contain ONLY a time phrase.
-        // If the weekday/día-del-mes leaked here, the test would
-        // catch it just like for the time-only scope.
+        // Truly ambiguous message ("hola, qué tal?") doesn't trigger
+        // any specific scope. Our contract for tool implementations
+        // is to never return None when we have relevant data, so we
+        // fall back to the time narration — confirming only that
+        // piece is present and weekday/day-of-month/month didn't
+        // leak into the fallback.
         let rendered = render("hola, qué tal?");
-        let lowered = rendered.to_lowercase();
+        let lower = rendered.to_lowercase();
         assert!(
-            lowered.contains("las ") || lowered.starts_with("es med"),
+            is_time_narration(&lower),
             "ambiguous message should fall back to time narration, got: {rendered:?}"
         );
         let weekdays = [
@@ -455,13 +450,13 @@ mod tests {
         ];
         for wd in weekdays {
             assert!(
-                !lowered.contains(wd),
+                !lower.contains(wd),
                 "default-fallback reply leaked weekday {wd}: {rendered:?}"
             );
         }
         assert!(
-            !lowered.contains("estamos a ")
-                && !lowered.contains("mes de"),
+            !lower.contains("estamos a ")
+                && !lower.contains("mes de"),
             "default-fallback reply leaked day/month: {rendered:?}"
         );
     }
@@ -504,4 +499,21 @@ mod tokio_test {
             .expect("test runtime must build");
         rt.block_on(future)
     }
+}
+
+/// True if `s` contains a Spanish time narration produced by
+/// `narrate()`. Uses substring (not ends_with) matching because
+/// the user's reply for combined queries like "qué hora y día"
+/// looks like `"la una menos once de la noche, hoy es miércoles"`
+/// — narration in the middle, weekday after a comma.
+/// Substring matching is robust enough here: these six suffixes
+/// don't appear in normal conversational Spanish outside of a
+/// time narration, so false positives are negligible.
+fn is_time_narration(s: &str) -> bool {
+    s.contains("de la mañana")
+        || s.contains("de la tarde")
+        || s.contains("de la noche")
+        || s.contains("del mediodía")
+        || s.contains("es medianoche")
+        || s.contains("es mediodía")
 }

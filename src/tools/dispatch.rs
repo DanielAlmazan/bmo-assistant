@@ -603,8 +603,18 @@ mod tests {
         );
 
         let lowered = resp.to_lowercase();
+        // Use the same narration-suffix detector as `get_time`'s
+        // own tests — narration for hour 1 is "la una" (singular)
+        // which would slip past any "las " / "es med" prefix check.
+        // Substring match (not ends_with) because combined replies
+        // continue with ", hoy es <weekday>" after the narration.
         assert!(
-            lowered.contains("las ") || lowered.starts_with("es med"),
+            lowered.contains("de la mañana")
+                || lowered.contains("de la tarde")
+                || lowered.contains("de la noche")
+                || lowered.contains("del mediodía")
+                || lowered.contains("es medianoche")
+                || lowered.contains("es mediodía"),
             "expected a Spanish time-narration phrase, got: {resp:?}"
         );
         let weekdays = [
