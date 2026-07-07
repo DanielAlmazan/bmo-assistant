@@ -86,4 +86,25 @@ mod tests {
         let _ = tool.execute("").await.unwrap();
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
+
+    #[test]
+    fn prompt_block_mentions_get_time_when_registered() {
+        // Integration smoke for the wire step: register the real
+        // GetTime in a fresh ToolRegistry, render the block the LLM
+        // sees, and check the description / schema are present. If
+        // the tool description drifts in a future commit and the LLM
+        // fails to invoke get_time, this test still passes — it only
+        // asserts the description is rendered.
+        use crate::tools::ToolRegistry;
+        use std::sync::Arc;
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(GetTime));
+        let block = r.prompt_block();
+        assert!(block.contains("get_time"), "block should name the tool");
+        assert!(block.contains("ninguno"), "block should show the parameter schema");
+        assert!(
+            block.contains("hora actual"),
+            "block should contain the tool's description trigger phrase"
+        );
+    }
 }

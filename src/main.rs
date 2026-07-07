@@ -44,6 +44,13 @@ async fn main() -> anyhow::Result<()> {
 let mut tools_builder = crate::tools::ToolRegistry::new();
 tools_builder.register(Arc::new(crate::tools::builtin::get_time::GetTime));
 let tools_registry: Arc<crate::tools::ToolRegistry> = Arc::new(tools_builder);
+// Surface the active tool set at boot so it's obvious from logs which
+// capabilities are wired. Updated every time a tool is registered.
+tracing::info!(
+    "Tool registry: {} tool(s) registered: [{}]",
+    tools_registry.len(),
+    tools_registry.names().join(", ")
+);
 
 let app_state = Arc::new(AppState::with_tools(tools_registry));
 
