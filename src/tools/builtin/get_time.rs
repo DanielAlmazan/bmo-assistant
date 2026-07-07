@@ -1,11 +1,39 @@
-//! `get_time` tool — returns the system's local current time.
+//! `get_time` tool — returns the system's local current time and
+//! rescopes its user-facing reply to whatever the user actually
+//! asked for.
 //!
-//! This is the first concrete tool. It validates that Qwen 1.5B
-//! follows the `[[TOOL name="get_time" args=""]]` directive we
-//! embedded in the system prompt block. If the LLM doesn't emit the
-//! marker reliably, this tool won't get called and we'll know to
-//! re-engineer the prompt before adding the more complex tools
-//! (`get_weather`, `web_search`, `run_command`).
+//! ## Execution
+//!
+//! `execute()` returns a structured payload with five fields:
+//!
+//! - `hora`        (HH:MM:SS technical)
+//! - `fecha`       (YYYY-MM-DD ISO + TZ)
+//! - `día`         (Spanish weekday, e.g. "miércoles")
+//! - `mes`         (Spanish month name, e.g. "julio")
+//! - `día del mes` (numeric day-of-month, e.g. "8")
+//! - `narración`   (pre-baked Spanish time phrase, e.g.
+//!   "son las doce y tres de la noche")
+//!
+//! All weekday/month/day-of-month derivations are made in Rust
+//! (chrono + weekday_narrate) so the LLM never invents them. The
+//! payload is structured line-by-line (separated by ` — `) so
+//! `extract_field` can pull any sub-field by name.
+//!
+//! ## User-facing summary
+//!
+//! `user_facing_summary(user_message, result)` inspects the user's
+//! question and includes ONLY the fields that were asked for. A
+//! "qué hora es?" request gets just the time narration. A
+//! "qué día de la semana es?" gets just the weekday. A combined
+//! question gets both, joined cleanly. Multi-tool questions stay
+//! in scope: there is no "trailing weekday" the user didn't ask
+//! for.
+//!
+//! Scope detection is plain keyword matching against the
+//! lower-cased user message. The vocabulary deliberately includes
+//! the colloquial variants ("qué día es", "qué hora tienes",
+//! "en qué mes estamos", etc.) so the LLM doesn't have to phrase
+//! the question in a specific way for the right data to come back.
 
 use async_trait::async_trait;
 use chrono::{Datelike, Local};
@@ -15,17 +43,104 @@ use crate::tools::{Tool, ToolError};
 
 pub struct GetTime;
 
-/// Find the substring value of a `field:` segment in the payload.
-/// Returns the trimmed text after the colon, up to end-of-field.
-/// Used by `user_facing_summary` to compose day/date without
-/// duplicating string-scan logic.
+/// Pull the trimmed value out of a `field: value — ...` segment.
+/// All payload separators are the same ` — ` so the same routine
+/// works for every field. Returns `None` if the field label is
+/// not present or its value is empty.
 fn extract_field(payload: &str, field_name: &str) -> Option<String> {
     let start = payload.find(field_name)? + field_name.len();
     let rest = &payload[start..];
-    // field runs until the next ` — ` separator or end of string.
     let end = rest.find(" — ").unwrap_or(rest.len());
     let value = rest[..end].trim().to_string();
     if value.is_empty() { None } else { Some(value) }
+}
+
+/// Which sub-fields of a get_time reply the user actually asked for.
+/// Detected by matching keywords in the user message (case-insensitive,
+/// accent-insensitive at the byte level only — Spanish accents keep
+/// their UTF-8 bytes and the comparison compares whole substrings,
+/// which is good enough for these short phrases).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Scope {
+    time: bool,
+    weekday: bool,
+    day_of_month: bool,
+    month: bool,
+    date_full: bool,
+}
+
+impl Scope {
+    fn is_empty(self) -> bool {
+        !self.time && !self.weekday && !self.day_of_month && !self.month && !self.date_full
+    }
+
+    /// Inspect the user message and turn on whichever fields the user
+    /// mentioned. Multi-word keywords are matched as substrings
+    /// because the user phrasings vary ("qué hora es", "qué hora
+    /// tienes", "dame la hora"). Each branch is a logical OR of the
+    /// common Spanish variants; order doesn't matter.
+    fn from_user_text(text: &str) -> Self {
+        let t = text.to_lowercase();
+        let mut s = Self::default();
+
+        // Time — "hora", "qué hora ...", "qué hora es/tienes", etc.
+        if contains_any(&t, &["hora", "qué hora", "horas"]) {
+            s.time = true;
+        }
+        // Day of week — "día de la semana", "qué día es", or just
+        // "qué día" without "del mes". The "del mes" branch below
+        // overrides this for day-of-month queries.
+        if contains_any(&t, &[
+            "día de la semana",
+            "qué día de la semana",
+            "qué día es",
+            "qué día estamos",
+        ]) {
+            s.weekday = true;
+        }
+        // Day of month — explicit "día del mes" or "qué número".
+        // Most natural in "en qué día del mes estamos" / "qué día
+        // del mes es hoy".
+        if contains_any(&t, &["día del mes", "día del mes es", "qué número del mes"]) {
+            s.day_of_month = true;
+        }
+        // Month name — "en qué mes", "qué mes es", "mes actual".
+        if contains_any(&t, &["qué mes", "en qué mes", "mes actual", "mes es hoy"]) {
+            s.month = true;
+        }
+        // Full date — "qué fecha" / "fecha de hoy" is the unambiguous
+        // trigger that the user wants the full date.
+        if contains_any(&t, &["fecha de hoy", "qué fecha", "fecha actual"]) {
+            s.date_full = true;
+        }
+
+        // Resolve overlaps explicitly: if the user said "qué día del mes"
+        // they want the number, not the weekday. Likewise "qué fecha"
+        // implies the full date, not just weekday or just day-of-month.
+        if s.day_of_month {
+            s.weekday = false;
+        }
+        if s.date_full {
+            s.weekday = false;
+            s.day_of_month = false;
+        }
+
+        // Default: if nothing matched, surface only the time — the
+        // most common fallback. We never return `None` from the
+        // surrounding user_facing_summary unless our scope is empty
+        // AND the tool has nothing useful to say, which never
+        // happens for get_time.
+        if s.is_empty() {
+            s.time = true;
+        }
+        s
+    }
+}
+
+/// True if `haystack` contains ANY of the needles. Naive substring
+/// search is fine here — the needles are short, fixed phrases.
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| haystack.contains(n))
 }
 
 
@@ -36,10 +151,10 @@ impl Tool for GetTime {
     }
 
     fn description(&self) -> &'static str {
-        // Keep this in the LLM's voice register: WHEN to use, not WHAT
-        // it does internally. Spanish so it slots into the BMO system
-        // prompt naturally.
-        "Da la hora actual del sistema en formato HH:MM:SS, la fecha completa, el día de la semana, y una narración en español lista para decir al usuario (ej: \"son las ocho menos diez de la noche, hoy es lunes\"). Úsala cuando el usuario pregunte la hora, el momento actual, la fecha, o el día de la semana. No la uses para duraciones ni fechas pasadas/futuras."
+        // Spanish; trigger phrases the LLM looks for. Includes time,
+        // day of week, day of month, month, full date — five trigger
+        // phrasings the user can use.
+        "Da la hora actual del sistema, el día de la semana, el día del mes, el mes, la fecha completa, y una narración lista en español (ej: \"son las ocho menos diez de la noche\"). Úsala cuando el usuario pregunte por la hora, el día de la semana, el día del mes, el mes, o la fecha actual. NO la uses para duraciones, fechas pasadas/futuras ni chitchat. Reconoce frases tipo \"qué hora es\", \"qué día de la semana\", \"qué día del mes\", \"qué mes\", \"qué fecha\"."
     }
 
     fn parameter_schema(&self) -> &'static str {
@@ -48,10 +163,6 @@ impl Tool for GetTime {
 
     async fn execute(&self, _args: &str) -> Result<String, ToolError> {
         let now = Local::now();
-        // Structured output: HH:MM:SS + date + zone + day-of-week + month
-        // name, plus a ready-to-use Spanish narration. Day-of-week and
-        // month are resolved in Rust because Qwen 3B hallucinates them
-        // from the ISO date ("viernes" when reality is "martes").
         let hh: u32 = now.format("%H").to_string().parse().unwrap_or(0);
         let mm: u32 = now.format("%M").to_string().parse().unwrap_or(0);
         let time = now.format("%H:%M:%S").to_string();
@@ -64,36 +175,94 @@ impl Tool for GetTime {
         };
         let weekday = weekday_narrate(now.weekday());
         let month = month_narrate(now.month());
+        let day_of_month = now.day();
         let narration = narrate(hh, mm);
         Ok(format!(
-            "Hora actual: {} — fecha {}{} — día: {} {} — narración: \"{}\"",
-            time, date, tz_segment, weekday, month, narration
+            "Hora actual: {}{} — fecha {} — día: {} — mes: {} — día del mes: {} — narración: \"{}\"",
+            time, tz_segment, date, weekday, month, day_of_month, narration
         ))
     }
 
-    fn user_facing_summary(&self, result: &str) -> Option<String> {
-        // Extract the narration field between the first `narración: "`
-        // marker and the next unescaped quote. Falling back to the
-        // whole result keeps us safe against future format changes.
-        let start = result.find("narración: \"")? + "narración: \"".len();
-        let rest = &result[start..];
-        let end = rest.find('\"')?;
-        let phrase = &rest[..end];
-        // If the payload also carries a weekday field, weave it in so
-        // questions like "qué día de la semana es" are answered in one
-        // shot without the LLM having to invent anything.
-        let weekday_segment = extract_field(result, "día:");
-        let combined = match weekday_segment {
-            Some(wd_phrase) => format!("{phrase}. Hoy es {wd_phrase}"),
-            None => phrase.to_string(),
-        };
-        Some(combined)
+    fn user_facing_summary(&self, user_message: &str, result: &str) -> Option<String> {
+        // Step 1: figure out which fields the user asked for.
+        let scope = Scope::from_user_text(user_message);
+
+        // Step 2: pull the field values out of the structured payload.
+        // Borrow-checker-friendly: keep them as `Option<String>`
+        // and clone/copy into the parts instead of moving, since
+        // the same value might be referenced from multiple branches
+        // (e.g. scope.date_full peeks at weekday+day_of_month+month).
+        let mut parts: Vec<String> = Vec::new();
+        let narration = extract_field(result, "narración:")
+            .map(|s| s.trim_matches('"').trim().to_string());
+        let weekday = extract_field(result, "día:");
+        let month = extract_field(result, "mes:");
+        let day_of_month = extract_field(result, "día del mes:");
+
+        // Step 3: assemble exactly the requested pieces, in a
+        // natural Spanish order. Combined sentences use ", "
+        // (Spanish list separator in conversational replies).
+        if scope.time {
+            if let Some(n) = narration.as_ref() {
+                parts.push(n.clone());
+            }
+        }
+        if scope.weekday {
+            if let Some(wd) = weekday.as_ref() {
+                parts.push(format!("hoy es {wd}"));
+            }
+        }
+        if scope.day_of_month {
+            if let Some(dm) = day_of_month.as_ref() {
+                parts.push(format!("estamos a {dm}"));
+            }
+        }
+        if scope.month {
+            if let Some(m) = month.as_ref() {
+                parts.push(format!("es el mes de {m}"));
+            }
+        }
+        if scope.date_full {
+            // "miércoles, 8 de julio" (no year; user rarely cares
+            // about year for "qué fecha es"). Combine the three
+            // bits when all available; otherwise leave parts empty
+            // for this branch — we don't fake partial dates.
+            match (
+                weekday.as_deref(),
+                day_of_month.as_deref(),
+                month.as_deref(),
+            ) {
+                (Some(wd), Some(dm), Some(m)) => {
+                    parts.push(format!("{wd}, {dm} de {m}"));
+                }
+                _ => {}
+            }
+        }
+
+        if parts.is_empty() {
+            // Scope default ensures we always ask for at least one
+            // field, but if a future scope field yields nothing
+            // usable, fall back to the narration alone.
+            return narration;
+        }
+        Some(parts.join(", "))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Helper that simulates `user_facing_summary` against an
+    /// arbitrary user message and the structured payload get_time
+    /// produces today. Returns the rendered reply or panics on
+    /// `None`.
+    fn render(user_message: &str) -> String {
+        let tool = GetTime;
+        let payload = tokio_test::block_on(async { tool.execute("").await.unwrap() });
+        tool.user_facing_summary(user_message, &payload)
+            .expect("must produce a reply")
+    }
 
     #[tokio::test]
     async fn execute_returns_a_string_with_time_prefix() {
@@ -107,9 +276,6 @@ mod tests {
 
     #[tokio::test]
     async fn execute_ignores_args() {
-        // Args are documented as "ninguno". Whatever the LLM sends,
-        // we just ignore. The smoke test confirms that even with
-        // arbitrary text the tool still returns the time string.
         let tool = GetTime;
         let out = tool
             .execute("absolutely anything — we should ignore this")
@@ -120,8 +286,6 @@ mod tests {
 
     #[tokio::test]
     async fn execute_completes_quickly() {
-        // Sanity check: the tool is sync-ish (clock read + format) and
-        // should complete in well under the dispatcher's 5s timeout.
         let tool = GetTime;
         let start = std::time::Instant::now();
         let _ = tool.execute("").await.unwrap();
@@ -130,13 +294,9 @@ mod tests {
 
     #[tokio::test]
     async fn output_is_structured_for_llm_narration() {
-        // We don't pin exact timestamps, but the result must carry
-        // HH:MM:SS and a date in a parseable shape so the LLM can
-        // narrate per the rules in BMO_SYSTEM_PROMPT.
         let tool = GetTime;
         let out = tool.execute("").await.unwrap();
         assert!(out.starts_with("Hora actual: "));
-        // HH:MM:SS comes right after the prefix.
         let after_prefix = &out["Hora actual: ".len()..];
         let time_part = after_prefix.split(" — ").next().unwrap();
         assert!(
@@ -144,38 +304,204 @@ mod tests {
                 && time_part.as_bytes()[5] == b':',
             "expected HH:MM:SS shape, got {time_part:?}"
         );
+        assert!(out.contains("fecha"), "output missing date");
+        assert!(out.contains("día:"), "output missing weekday label");
+        assert!(out.contains("mes:"), "output missing month label");
         assert!(
-            out.contains("fecha"),
-            "output should include a date with 'fecha' marker"
+            out.contains("día del mes:"),
+            "output missing day-of-month label"
+        );
+        assert!(out.contains("narración:"), "output missing narration");
+    }
+
+    #[test]
+    fn scope_time_only_does_not_leak_weekday() {
+        // Production feedback: previously the reply always included
+        // weekday even when the user only asked for the hour. Guard
+        // against regressing into that mode.
+        let s = Scope::from_user_text("BMO, qué hora es?");
+        assert!(s.time);
+        assert!(!s.weekday);
+        assert!(!s.day_of_month);
+        assert!(!s.month);
+        assert!(!s.date_full);
+
+        let rendered = render("BMO, qué hora es?");
+        // Must contain a "son las ..." or "es med..." narration.
+        let lower = rendered.to_lowercase();
+        assert!(
+            lower.contains("las ") || lower.starts_with("es med"),
+            "rendered must include the time narration, got: {rendered:?}"
+        );
+        // Must NOT mention weekday (no "hoy es martes" etc.).
+        let weekdays = [
+            "lunes", "martes", "miércoles", "jueves", "viernes",
+            "sábado", "domingo",
+        ];
+        for wd in weekdays {
+            assert!(
+                !lower.contains(wd),
+                "time-only reply leaked weekday {wd}: {rendered:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scope_weekday_only_does_not_leak_time() {
+        let s = Scope::from_user_text("qué día de la semana es hoy?");
+        assert!(!s.time);
+        assert!(s.weekday);
+
+        let rendered = render("qué día de la semana es hoy?");
+        assert!(
+            rendered.starts_with("hoy es "),
+            "weekday-only reply should start with 'hoy es', got: {rendered:?}"
+        );
+        // No narration phrase should appear.
+        let lower = rendered.to_lowercase();
+        assert!(
+            !lower.contains("las ") && !lower.starts_with("es med"),
+            "weekday-only reply leaked time narration: {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn scope_day_of_month_includes_only_day_number() {
+        let s = Scope::from_user_text("qué día del mes es hoy?");
+        assert!(!s.time);
+        assert!(!s.weekday);
+        assert!(s.day_of_month);
+
+        let rendered = render("qué día del mes es hoy?");
+        assert!(
+            rendered.starts_with("estamos a "),
+            "day-of-month-only reply should start with 'estamos a', got: {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn scope_combined_time_and_weekday() {
+        let s = Scope::from_user_text("qué hora es? dime también el día de la semana");
+        assert!(s.time);
+        assert!(s.weekday);
+        assert!(!s.day_of_month);
+
+        let rendered = render("qué hora es? dime también el día de la semana");
+        let lower = rendered.to_lowercase();
+        // Should have BOTH pieces joined.
+        assert!(lower.contains("las ") || lower.starts_with("es med"));
+        let weekdays = [
+            "lunes", "martes", "miércoles", "jueves", "viernes",
+            "sábado", "domingo",
+        ];
+        assert!(
+            weekdays.iter().any(|w| lower.contains(w)),
+            "expected weekday in combined reply, got: {rendered:?}"
+        );
+        // Joined with ", " (Spanish list separator).
+        assert!(
+            rendered.contains(", "),
+            "combined reply should join pieces with ', ', got: {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn scope_full_date_includes_only_full_date() {
+        let s = Scope::from_user_text("qué fecha es hoy?");
+        assert!(!s.time);
+        assert!(!s.weekday);
+        assert!(!s.day_of_month);
+        assert!(!s.month);
+        assert!(s.date_full);
+
+        let rendered = render("qué fecha es hoy?");
+        // Should mention a Spanish month name and a day number,
+        // but should NOT start with "son las ..." / "es med".
+        let lower = rendered.to_lowercase();
+        assert!(
+            !lower.contains("las ") && !lower.starts_with("es med"),
+            "date_full reply leaked time narration: {rendered:?}"
+        );
+        let months = [
+            "enero", "febrero", "marzo", "abril", "mayo", "junio",
+            "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+        ];
+        assert!(
+            months.iter().any(|m| lower.contains(m)),
+            "expected a month name in date_full reply, got: {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn default_scope_falls_back_to_time() {
+        // A truly ambiguous message ("hola, qué tal?") doesn't
+        // trigger any specific scope — but our contract for tool
+        // implementations is to never return None when we have
+        // relevant data. Confirm we fall back to the time narration
+        // instead of leaking all five fields.
+        //
+        // The user-facing reply should contain ONLY a time phrase.
+        // If the weekday/día-del-mes leaked here, the test would
+        // catch it just like for the time-only scope.
+        let rendered = render("hola, qué tal?");
+        let lowered = rendered.to_lowercase();
+        assert!(
+            lowered.contains("las ") || lowered.starts_with("es med"),
+            "ambiguous message should fall back to time narration, got: {rendered:?}"
+        );
+        let weekdays = [
+            "lunes", "martes", "miércoles", "jueves", "viernes",
+            "sábado", "domingo",
+        ];
+        for wd in weekdays {
+            assert!(
+                !lowered.contains(wd),
+                "default-fallback reply leaked weekday {wd}: {rendered:?}"
+            );
+        }
+        assert!(
+            !lowered.contains("estamos a ")
+                && !lowered.contains("mes de"),
+            "default-fallback reply leaked day/month: {rendered:?}"
         );
     }
 
     #[test]
     fn prompt_block_mentions_get_time_when_registered() {
-        // Integration smoke for the wire step: register the real
-        // GetTime in a fresh ToolRegistry, render the block the LLM
-        // sees, and check the description / schema are present. If
-        // the tool description drifts in a future commit and the LLM
-        // fails to invoke get_time, this test still passes — it only
-        // asserts the description is rendered.
         use crate::tools::ToolRegistry;
         use std::sync::Arc;
         let mut r = ToolRegistry::new();
         r.register(Arc::new(GetTime));
         let block = r.prompt_block();
-        assert!(block.contains("get_time"), "block should name the tool");
-        assert!(block.contains("ninguno"), "block should show the parameter schema");
-        assert!(
-            block.contains("hora actual"),
-            "block should contain the tool's description trigger phrase"
-        );
+        assert!(block.contains("get_time"));
+        assert!(block.contains("ninguno"));
+        let triggers = [
+            "hora",
+            "día de la semana",
+            "día del mes",
+            "qué mes",
+            "qué fecha",
+        ];
+        for t in triggers {
+            assert!(
+                block.contains(t),
+                "prompt block is missing trigger phrase {t:?}; \
+                 the LLM needs it to know when to call get_time"
+            );
+        }
+    }
+}
 
-        // The tool description's day-of-week trigger phrase is part
-        // of the rendered block, which is what makes the LLM reach
-        // for get_time on a "qué día de la semana es" question.
-        assert!(
-            block.contains("día de la semana") || block.contains("semana"),
-            "block should reference the day-of-week trigger phrase"
-        );
+/// Minimal `tokio_test::block_on`-style local helper so tests can
+/// run synchronously without pulling `tokio-test` as a dependency.
+/// `execute()` is async but never blocks; running it on a fresh
+/// current-thread runtime is plenty.
+mod tokio_test {
+    pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime must build");
+        rt.block_on(future)
     }
 }

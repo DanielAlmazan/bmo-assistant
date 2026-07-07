@@ -302,7 +302,11 @@ async fn chat_with_tools_inner(
         // tool result with made-up numbers — "once menos veinte" when
         // the actual hh:mm is 23:38). No marker ever reaches the
         // user, no extra round is wasted.
-        if let Some(reply) = tool.user_facing_summary(&tool_result) {
+        //
+        // The tool gets both `user_message` (so it can decide which
+        // sub-fields to surface — see `get_time`'s scope detector)
+        // and the raw `tool_result` payload.
+        if let Some(reply) = tool.user_facing_summary(&current_user_message, &tool_result) {
             tracing::info!(
                 target: "bmo_ai::tools",
                 "Tool '{}' returned user_facing_summary ({} chars): {:?}",
@@ -517,14 +521,14 @@ mod tests {
         let mut reg = ToolRegistry::new();
         reg.register(Arc::new(GetTime));
 
-        // Use the existing ScriptedEngine helper from the same test
-        // module. First response is the LLM "marker call"; because
-        // user_facing_summary short-circuits, no second response is
-        // consumed (single round trip total).
         let eng = engine_with(vec![
             "[[TOOL name=\"get_time\" args=\"\"]]".to_string(),
         ]);
 
+        // "qué hora es" with no other keywords → scope = { time }.
+        // Reply MUST be only the time narration — no weekday, no
+        // day-of-month, no month. This guards against the previous
+        // bug where the reply always included the weekday.
         let resp = tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(crate::tools::dispatch::chat_with_tools(
@@ -536,8 +540,6 @@ mod tests {
             ))
             .expect("must succeed");
 
-        // The response must come straight from user_facing_summary:
-        // no synthesis round-trip, no internal marker text.
         assert!(
             !resp.contains("Resultado de la herramienta"),
             "user_facing_summary must skip history append + synthesis; got: {resp:?}"
@@ -546,26 +548,25 @@ mod tests {
             !resp.contains("[[TOOL"),
             "no raw marker should leak into the visible response; got: {resp:?}"
         );
-        // The response must be a user-ready Spanish narration starting
-        // with either "es ..." (medianoche/mediodía) or "son/las la ..."
-        // (the rest of the day). We don't pin the exact clock time
-        // because the test runs against Local::now() — assertions
-        // would flake across runs.
+
         let lowered = resp.to_lowercase();
         assert!(
             lowered.contains("las ") || lowered.starts_with("es med"),
             "expected a Spanish time-narration phrase, got: {resp:?}"
         );
-        // And a weekday for combined queries: the tool's payload always
-        // includes "día: <weekday>" which user_facing_summary weaves
-        // in via extract_field. Verify any weekday noun is present.
         let weekdays = [
             "lunes", "martes", "miércoles", "jueves", "viernes",
             "sábado", "domingo",
         ];
+        for wd in weekdays {
+            assert!(
+                !lowered.contains(wd),
+                "time-only reply leaked weekday {wd}: {resp:?}"
+            );
+        }
         assert!(
-            weekdays.iter().any(|wd| resp.contains(wd)),
-            "expected a weekday segment in the reply, got: {resp:?}"
+            !lowered.contains("estamos a ") && !lowered.contains("mes de"),
+            "time-only reply leaked day-of-month or month: {resp:?}"
         );
     }
 

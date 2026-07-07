@@ -101,11 +101,23 @@ pub trait Tool: Send + Sync {
     /// than fight it with stronger prompts.
     ///
     /// ## Contract
+    /// - `user_message` is the original text from the user that
+    ///   triggered this tool call. Implementations may use it to
+    ///   decide which sub-fields of their payload to surface (e.g.
+    ///   only "hora" if the user asked only for the time, not the
+    ///   weekday). The raw user text is passed verbatim, including
+    ///   any accents or casing the LLM-or-transcription preserved.
     /// - `result` is the exact string returned by `execute`.
     /// - Implementations must be deterministic; no I/O, no randomness.
     /// - The returned string should be ready to send verbatim (no
     ///   marker syntax, no debug prefixes).
-    fn user_facing_summary(&self, _result: &str) -> Option<String> {
+    /// - Return `None` when the user's intent is unclear (no specific
+    ///   trigger matched). The dispatcher will then fall through to
+    ///   the synthesis round-trip with the LLM, which is fine for
+    ///   chitchat but unreliable for data fields — so concrete tools
+    ///   that *could* match a scope should err on returning `Some`
+    ///   with at least the most relevant field, not `None`.
+    fn user_facing_summary(&self, _user_message: &str, _result: &str) -> Option<String> {
         None
     }
 }
