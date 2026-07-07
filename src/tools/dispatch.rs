@@ -59,6 +59,34 @@ const MAX_ARGS_LEN: usize = 4096;
 /// work.
 const MAX_RESPONSE_SCAN: usize = 8192;
 
+/// Take at most `max_chars` CHARACTERS (not bytes) from the start of
+/// `s` and return as an owned String. Used in `tracing::info!` lines
+/// that want to preview a tool's result or the LLM's reply without
+/// panicking on a UTF-8 byte boundary.
+///
+/// Indexing `&s[..n]` where `n` falls inside a multi-byte UTF-8
+/// sequence is a panic (`assertion failed: end of string at ... is
+/// not a char boundary`). Spanish narration is full of `á`, `é`,
+/// `í`, `ó`, `ú`, `ñ` — two bytes each — so any preview cut at a
+/// fixed byte count is one or two characters away from a panic. By
+/// walking `char_indices` and counting characters we always stop on
+/// a real boundary.
+fn preview_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut out = String::with_capacity(s.len().min(max_chars * 4));
+    let mut count = 0;
+    for ch in s.chars() {
+        if count == max_chars {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
+
 /// Lazily-compiled regex for the tool-call marker.
 ///
 /// Format we accept: `[[TOOL name="<name>" args="<args>"]]`
@@ -219,8 +247,8 @@ async fn chat_with_tools_inner(
             tracing::info!(
                 target: "bmo_ai::tools",
                 "no tool marker matched, LLM said (len={}): {:?}",
-                raw_response.len(),
-                &raw_response[..raw_response.len().min(200)]
+                raw_response.chars().count(),
+                preview_chars(&raw_response, 200),
             );
             return Ok(raw_response);
         };
@@ -263,8 +291,8 @@ async fn chat_with_tools_inner(
                     "Tool '{}' executed in {:?}, result {} chars: {:?}",
                     call.name,
                     execution_start.elapsed(),
-                    r.len(),
-                    &r[..r.len().min(120)]
+                    r.chars().count(),
+                    preview_chars(&r, 120),
                 );
                 r
             }
@@ -349,6 +377,31 @@ mod tests {
     use crate::tools::{Tool, ToolError};
     use std::sync::Arc;
     use tokio::sync::Mutex as AsyncMutex;
+
+    #[test]
+    fn preview_chars_does_not_panic_on_multibyte_strings() {
+        // Production regression: the old log lines sliced strings
+        // at a fixed byte count, which panicked when byte 120 fell
+        // inside a multi-byte UTF-8 character (e.g. "ó"). Spanish
+        // narration is full of á/é/í/ó/ú/ñ — every cut was one
+        // character away from a panic.
+        let s = "las doce y tres de la noche con acentuación: áéíóúñ";
+        for max in 0..=s.chars().count() {
+            let p = preview_chars(s, max);
+            // The result must round-trip: every byte in p is a
+            // complete UTF-8 char taken from the head of s.
+            assert!(
+                s.chars().take(max).collect::<String>() == p,
+                "preview_chars({max}) mismatch: got {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn preview_chars_handles_empty_input() {
+        assert_eq!(preview_chars("", 50), "");
+        assert_eq!(preview_chars("", 0), "");
+    }
 
     fn registry_with(tool: Arc<dyn Tool>) -> Arc<ToolRegistry> {
         let mut r = ToolRegistry::new();
