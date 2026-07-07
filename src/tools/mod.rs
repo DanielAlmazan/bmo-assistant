@@ -1,0 +1,272 @@
+//! Tool calling abstraction for BMO.
+//!
+//! A [`Tool`] is a unit of work the LLM can ask BMO to perform on the
+//! user's behalf: current time, weather, web search, controlled shell
+//! commands, etc. Tools live independently of any specific integration
+//! (Telegram, orchestrator, web UI) so adding a new capability doesn't
+//! ripple through call sites — they go through [`chat_with_tools`].
+//!
+//! ## Layout
+//! - `mod.rs` (this file): the [`Tool`] trait, [`ToolRegistry`], and
+//!   the [`ToolError`] taxonomy.
+//! - `dispatch.rs`: parsing the `[[TOOL name="..." args="..."]]`
+//!   marker the LLM emits, executing the tool, feeding the result back
+//!   so the LLM can produce a final natural-language answer.
+//!
+//! Concrete tools (`get_time`, `get_weather`, `web_search`,
+//! `run_command`) live under `src/tools/builtin/` and get registered in
+//! `main.rs` once this framework lands.
+//!
+//! [`chat_with_tools`]: crate::tools::dispatch::chat_with_tools
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use thiserror::Error;
+
+pub mod dispatch;
+
+/// Errors a tool can return.
+///
+/// The dispatcher maps these into log messages and degraded responses
+/// rather than propagating them to the caller — a tool failure should
+/// never break the chat loop. So this type is exhaustive for tests but
+/// in production you mostly see [`ToolError::ExecutionFailed`] and
+/// [`ToolError::NotPermitted`].
+#[derive(Error, Debug)]
+pub enum ToolError {
+    #[error("Unknown tool: {0}")]
+    UnknownTool(String),
+
+    #[error("Tool '{name}' rejected the arguments: {reason}")]
+    InvalidArgs { name: String, reason: String },
+
+    #[error("Tool '{name}' execution failed: {source}")]
+    ExecutionFailed {
+        name: String,
+        source: anyhow::Error,
+    },
+
+    #[error("Tool '{name}' timed out after {seconds}s")]
+    Timeout { name: String, seconds: u64 },
+
+    #[error("Tool '{name}' not allowed by current policy")]
+    NotPermitted { name: String },
+}
+
+/// A unit of work the LLM can invoke.
+///
+/// Tools are async because most of them do I/O (HTTP for weather/web,
+/// process spawn for `run_command`, clock reads in `tokio` time).
+/// `dyn Tool` is dispatched through `Arc<dyn Tool>` so the registry
+/// can hold heterogeneous implementations.
+#[async_trait::async_trait]
+pub trait Tool: Send + Sync {
+    /// Identifier the LLM uses in `[[TOOL name="<this>" args="..."]]`.
+    fn name(&self) -> &'static str;
+
+    /// One-line description the LLM sees in the system prompt. Should
+    /// say WHEN to invoke the tool, not what the tool does internally
+    /// (the LLM doesn't care about internals, only the trigger
+    /// conditions).
+    fn description(&self) -> &'static str;
+
+    /// Description of the arguments the tool accepts. Free-form string
+    /// the LLM is expected to encode inside `args="..."`. The framework
+    /// does not validate the format — each tool parses its own.
+    fn parameter_schema(&self) -> &'static str;
+
+    /// Run the tool. The `args` string is whatever the LLM wrote inside
+    /// the marker; the tool parses it itself.
+    async fn execute(&self, args: &str) -> Result<String, ToolError>;
+}
+
+/// Registry of tools available to the LLM.
+///
+/// The dispatcher consults this when it encounters a marker. Lookup is
+/// by `Tool::name()`. Registration is last-write-wins on duplicate
+/// names (silent replace; in main.rs we want a single ownership site).
+#[derive(Default)]
+pub struct ToolRegistry {
+    tools: HashMap<&'static str, Arc<dyn Tool>>,
+}
+
+impl ToolRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a tool under its [`Tool::name`].
+    pub fn register(&mut self, tool: Arc<dyn Tool>) {
+        self.tools.insert(tool.name(), tool);
+    }
+
+    /// Look up a tool by name.
+    pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.get(name).cloned()
+    }
+
+    /// Number of registered tools. Useful for tests.
+    pub fn len(&self) -> usize {
+        self.tools.len()
+    }
+
+    /// Sorted list of tool names. We sort so the rendered prompt block
+    /// doesn't drift between runs.
+    pub fn names(&self) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = self.tools.keys().copied().collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Render the tool descriptions block to embed in the system prompt.
+    ///
+    /// Returns the empty string when no tools are registered — that
+    /// way the bot behaves exactly like the LLM-without-tools path
+    /// until tools are wired in.
+    pub fn prompt_block(&self) -> String {
+        if self.tools.is_empty() {
+            return String::new();
+        }
+        let mut block = String::from(
+            "\n\n## Herramientas\n\n\
+             Si la pregunta del usuario requiere una de las herramientas \
+             listadas abajo, responde con EXACTAMENTE una línea con este \
+             formato y nada más en esa línea:\n\n\
+             [[TOOL name=\"<nombre>\" args=\"<args>\"]]\n\n\
+             Si la pregunta se responde sin herramienta, NO emitas ningún \
+             marker; responde normalmente en español.\n\n",
+        );
+        for name in self.names() {
+            if let Some(t) = self.tools.get(name) {
+                block.push_str(&format!(
+                    "- `{}`: {}\n  Args: {}\n",
+                    t.name(),
+                    t.description(),
+                    t.parameter_schema(),
+                ));
+            }
+        }
+        block
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct StubTool;
+
+    #[async_trait::async_trait]
+    impl Tool for StubTool {
+        fn name(&self) -> &'static str {
+            "stub"
+        }
+        fn description(&self) -> &'static str {
+            "always returns ok"
+        }
+        fn parameter_schema(&self) -> &'static str {
+            "ninguno"
+        }
+        async fn execute(&self, _args: &str) -> Result<String, ToolError> {
+            Ok("ok".to_string())
+        }
+    }
+
+    struct OtherStub;
+
+    #[async_trait::async_trait]
+    impl Tool for OtherStub {
+        fn name(&self) -> &'static str {
+            "other"
+        }
+        fn description(&self) -> &'static str {
+            "second stub for sorting test"
+        }
+        fn parameter_schema(&self) -> &'static str {
+            "ninguno"
+        }
+        async fn execute(&self, _args: &str) -> Result<String, ToolError> {
+            Ok("ok".to_string())
+        }
+    }
+
+    #[test]
+    fn registry_register_get_len() {
+        let mut r = ToolRegistry::new();
+        assert_eq!(r.len(), 0);
+        assert!(r.get("stub").is_none());
+        r.register(Arc::new(StubTool));
+        r.register(Arc::new(OtherStub));
+        assert_eq!(r.len(), 2);
+        assert!(r.get("stub").is_some());
+        assert!(r.get("other").is_some());
+        assert!(r.get("missing").is_none());
+    }
+
+    #[test]
+    fn names_are_sorted() {
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(OtherStub));
+        r.register(Arc::new(StubTool));
+        assert_eq!(r.names(), vec!["other", "stub"]);
+    }
+
+    #[test]
+    fn prompt_block_empty_when_no_tools() {
+        let r = ToolRegistry::new();
+        assert_eq!(r.prompt_block(), "");
+    }
+
+    #[test]
+    fn prompt_block_contains_each_tool() {
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(StubTool));
+        let block = r.prompt_block();
+        assert!(block.contains("## Herramientas"));
+        assert!(block.contains("[[TOOL name=\"<nombre>\" args=\"<args>\"]]"));
+        assert!(block.contains("- `stub`: always returns ok"));
+        assert!(block.contains("Args: ninguno"));
+    }
+
+    #[test]
+    fn last_register_wins_on_duplicate_name() {
+        struct A;
+        struct B;
+        #[async_trait::async_trait]
+        impl Tool for A {
+            fn name(&self) -> &'static str {
+                "dup"
+            }
+            fn description(&self) -> &'static str {
+                "a"
+            }
+            fn parameter_schema(&self) -> &'static str {
+                ""
+            }
+            async fn execute(&self, _: &str) -> Result<String, ToolError> {
+                Ok("A".into())
+            }
+        }
+        #[async_trait::async_trait]
+        impl Tool for B {
+            fn name(&self) -> &'static str {
+                "dup"
+            }
+            fn description(&self) -> &'static str {
+                "b"
+            }
+            fn parameter_schema(&self) -> &'static str {
+                ""
+            }
+            async fn execute(&self, _: &str) -> Result<String, ToolError> {
+                Ok("B".into())
+            }
+        }
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(A));
+        r.register(Arc::new(B));
+        assert!(r.prompt_block().contains("`dup`: b"));
+    }
+}

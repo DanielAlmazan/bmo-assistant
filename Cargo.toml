@@ -17,8 +17,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 thiserror = "2"
 anyhow = "1"
+async-trait = "0.1"
 cpal = "0.15"
 reqwest = { version = "0.12", features = ["json", "stream"] }
+regex = "1"
 rumqttc = "0.24"
 teloxide = { version = "0.13", features = ["macros", "ctrlc_handler", "full"] }
 uuid = { version = "1", features = ["v4"] }

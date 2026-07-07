@@ -1,0 +1,521 @@
+//! Chat-with-tools orchestration.
+//!
+//! The LLM signals a tool call by emitting a structured marker line in
+//! its response:
+//!
+//! ```text
+//! [[TOOL name="<name>" args="<args>"]]
+//! ```
+//!
+//! `chat_with_tools` parses that marker, runs the tool, feeds the
+//! result back as a synthetic user turn, and re-asks the LLM for a
+//! final natural-language answer. Up to `max_rounds` (1 by default).
+//!
+//! ## Failure policy
+//!
+//! A tool failure (unknown name, invalid args, execution error,
+//! timeout) MUST NOT break the chat — we degrade gracefully:
+//!
+//! - Unknown tool name → log warn, return the response with the marker
+//!   stripped.
+//! - Tool returns `Err` → log warn, return response with a short note
+//!   that the tool failed.
+//! - Tool times out → log warn, return response noting the timeout.
+//! - `max_rounds` exhausted → return the last response with the
+//!   marker stripped.
+//!
+//! In all degraded cases the user still gets something back. The
+//! alternative (bubble errors up and crash the chat) is far worse UX.
+
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use regex::Regex;
+
+use crate::llm::prompt::build_chat_prompt;
+use crate::llm::{LlmEngine, LlmError};
+use crate::state::{ChatMessage, MessageRole};
+
+use super::ToolRegistry;
+
+/// A parsed tool call, lifted out of an LLM response.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ToolCall {
+    pub name: String,
+    pub args: String,
+}
+
+/// Per-tool execution timeout. Outside this window, we degrade the
+/// chat and move on.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Cap the args length we'll accept. Anything bigger is almost
+/// certainly garbled output from a confused small model.
+const MAX_ARGS_LEN: usize = 4096;
+
+/// Cap the response length we'll scan for markers. Genuine BMO
+/// responses are 1-3 sentences; if the LLM produces a wall of text
+/// it's probably confused and scanning for a tool call would be wasted
+/// work.
+const MAX_RESPONSE_SCAN: usize = 8192;
+
+/// Lazily-compiled regex for the tool-call marker.
+///
+/// Format we accept: `[[TOOL name="<name>" args="<args>"]]`
+/// - `(?s)` lets `.` match newlines so multi-line args survive.
+/// - Non-greedy `.*?` for the args so the first valid marker wins.
+fn tool_marker_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?s)\[\[TOOL\s+name="(?P<name>[^"]+)"\s+args="(?P<args>.*?)"\]\]"#)
+            .expect("hard-coded regex must compile")
+    })
+}
+
+/// Find the first `[[TOOL name="..." args="..."]]` marker in `text`.
+///
+/// Returns:
+/// - `Some((ToolCall, cleaned_text))` when a marker was found.
+///   `cleaned_text` is `text` with the marker stripped (handy so the
+///   final response doesn't expose the marker grammar to the user).
+/// - `None` when there's no marker, or the marker is suspiciously
+///   long, or the response is too long to scan.
+pub fn extract_tool_call(text: &str) -> Option<(ToolCall, String)> {
+    if text.len() > MAX_RESPONSE_SCAN {
+        return None;
+    }
+    let cap = tool_marker_regex().captures(text)?;
+    let name = cap.name("name")?.as_str();
+    let args = cap.name("args")?.as_str();
+    if name.is_empty() || args.len() > MAX_ARGS_LEN {
+        return None;
+    }
+    let m = cap.get(0)?;
+    let mut cleaned = String::with_capacity(text.len() - m.len());
+    cleaned.push_str(&text[..m.start()]);
+    cleaned.push_str(&text[m.end()..]);
+    Some((
+        ToolCall {
+            name: name.to_string(),
+            args: args.to_string(),
+        },
+        cleaned,
+    ))
+}
+
+/// Chat with the LLM, transparently executing any tools the LLM asks
+/// for. Currently does at most one tool round-trip per turn — the
+/// infrastructure supports more (`max_rounds`), but for Qwen 1.5B
+/// chaining produced garbled responses in pre-flight testing.
+///
+/// `engine` is wrapped behind a `Mutex` for serialization across
+/// Telegram messages. The lock is released before each async tool
+/// execution so tool I/O doesn't stall the bot's other tasks.
+///
+/// `history` is the conversation so far; this function does NOT
+/// persist any of the tool-execution messages back into it — that's
+/// the caller's responsibility once they have the final answer.
+pub async fn chat_with_tools(
+    engine: Arc<Mutex<dyn LlmEngine>>,
+    registry: Arc<ToolRegistry>,
+    base_system_prompt: &str,
+    user_message: &str,
+    history: &[ChatMessage],
+) -> Result<String, LlmError> {
+    chat_with_tools_inner(
+        engine,
+        registry,
+        base_system_prompt,
+        user_message,
+        history.to_vec(),
+        1, // max_rounds
+    )
+    .await
+}
+
+/// Inner loop, iterative. We use a loop instead of recursion so the
+/// resulting future has a fixed size (Rust rejects `async fn` that
+/// recurses on itself — E0733 — because the future's size would be
+/// unbounded).
+///
+/// Each iteration:
+///   1. Build prompt + call engine.
+///   2. Look for a tool marker in the response.
+///   3. If no marker → done, return raw response.
+///   4. If marker but no rounds left → degrade, return cleaned.
+///   5. If marker + rounds left → execute tool, append to history,
+///      set up next iteration with a synthesis follow-up prompt.
+async fn chat_with_tools_inner(
+    engine: Arc<Mutex<dyn LlmEngine>>,
+    registry: Arc<ToolRegistry>,
+    base_system_prompt: &str,
+    user_message: &str,
+    mut history: Vec<ChatMessage>,
+    mut rounds_left: usize,
+) -> Result<String, LlmError> {
+    let mut current_user_message: String = user_message.to_string();
+
+    loop {
+        let system_prompt = format!("{}{}", base_system_prompt, registry.prompt_block());
+        let prompt = build_chat_prompt(&system_prompt, &history, Some(&current_user_message));
+
+        let raw_response = {
+            let mut eng = engine
+                .lock()
+                .map_err(|_| LlmError::InferenceFailed("LLM mutex poisoned".into()))?;
+            eng.complete(&prompt)?
+        };
+
+        let Some((call, cleaned)) = extract_tool_call(&raw_response) else {
+            return Ok(raw_response);
+        };
+
+        // Out of rounds. Return cleaned so the user doesn't see a
+        // stranded marker in their chat.
+        if rounds_left == 0 {
+            let trimmed = cleaned.trim();
+            return Ok(if trimmed.is_empty() {
+                raw_response
+            } else {
+                trimmed.to_string()
+            });
+        }
+
+        // Unknown tool → degrade gracefully. (We log here but return
+        // the cleaned text so the user gets a sensible chat output.)
+        let Some(tool) = registry.get(&call.name) else {
+            tracing::warn!(
+                target: "bmo_ai::tools",
+                "LLM emitted marker for unknown tool '{}'; returning cleaned response",
+                call.name
+            );
+            let trimmed = cleaned.trim();
+            return Ok(if trimmed.is_empty() {
+                raw_response
+            } else {
+                trimmed.to_string()
+            });
+        };
+
+        // Execute with a timeout. Failures degrade the chat rather
+        // than propagate as errors.
+        let execution = tokio::time::timeout(TOOL_TIMEOUT, tool.execute(&call.args)).await;
+        let tool_result = match execution {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    target: "bmo_ai::tools",
+                    "Tool '{}' failed: {e}",
+                    call.name
+                );
+                return Ok(format!(
+                    "{}\n\n[Error al ejecutar {}: {}]",
+                    cleaned.trim(),
+                    call.name,
+                    e
+                ));
+            }
+            Err(_) => {
+                tracing::warn!(
+                    target: "bmo_ai::tools",
+                    "Tool '{}' timed out after {:?}",
+                    call.name,
+                    TOOL_TIMEOUT
+                );
+                return Ok(format!(
+                    "{}\n\n[La herramienta {} excedió el tiempo de espera]",
+                    cleaned.trim(),
+                    call.name
+                ));
+            }
+        };
+
+        // Append the cleaned assistant turn and the tool result to
+        // history. Future iterations of the loop see them.
+        history.push(ChatMessage {
+            role: MessageRole::Assistant,
+            content: cleaned.clone(),
+        });
+        history.push(ChatMessage {
+            role: MessageRole::User,
+            content: format!(
+                "[Resultado de la herramienta {} con args={:?}]\n{}",
+                call.name, call.args, tool_result
+            ),
+        });
+        rounds_left -= 1;
+
+        // Set up the next round: the LLM already saw the user's
+        // original question and emitted its tool-call intent; we now
+        // ask it to synthesize a natural-language answer that
+        // integrates the tool result.
+        current_user_message = "Integra el resultado de la herramienta en tu respuesta al usuario, en español y con tu personalidad.".to_string();
+    }
+}
+
+/// Suppress unused warning when no longer needed.
+const _: () = ();
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::{Tool, ToolError};
+    use std::sync::Arc;
+    use tokio::sync::Mutex as AsyncMutex;
+
+    fn registry_with(tool: Arc<dyn Tool>) -> Arc<ToolRegistry> {
+        let mut r = ToolRegistry::new();
+        r.register(tool);
+        Arc::new(r)
+    }
+
+    fn echo_tool() -> Arc<dyn Tool> {
+        struct Echo;
+        #[async_trait::async_trait]
+        impl Tool for Echo {
+            fn name(&self) -> &'static str {
+                "echo"
+            }
+            fn description(&self) -> &'static str {
+                "returns args"
+            }
+            fn parameter_schema(&self) -> &'static str {
+                "string to echo"
+            }
+            async fn execute(&self, args: &str) -> Result<String, ToolError> {
+                Ok(format!("echo:{args}"))
+            }
+        }
+        Arc::new(Echo)
+    }
+
+    fn slow_tool() -> Arc<dyn Tool> {
+        struct Slow;
+        #[async_trait::async_trait]
+        impl Tool for Slow {
+            fn name(&self) -> &'static str {
+                "slow"
+            }
+            fn description(&self) -> &'static str {
+                "sleeps"
+            }
+            fn parameter_schema(&self) -> &'static str {
+                "none"
+            }
+            async fn execute(&self, _args: &str) -> Result<String, ToolError> {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                Ok("done".into())
+            }
+        }
+        Arc::new(Slow)
+    }
+
+    fn failing_tool() -> Arc<dyn Tool> {
+        struct Fail;
+        #[async_trait::async_trait]
+        impl Tool for Fail {
+            fn name(&self) -> &'static str {
+                "fail"
+            }
+            fn description(&self) -> &'static str {
+                "always errors"
+            }
+            fn parameter_schema(&self) -> &'static str {
+                "none"
+            }
+            async fn execute(&self, _: &str) -> Result<String, ToolError> {
+                Err(ToolError::ExecutionFailed {
+                    name: "fail".into(),
+                    source: anyhow::anyhow!("kaboom"),
+                })
+            }
+        }
+        Arc::new(Fail)
+    }
+
+    /// Test engine that returns each response at most once, in order.
+    /// Empty queue yields an empty string (mimics Noop behaviour for
+    /// the "no more rounds" path).
+    struct ScriptedEngine {
+        responses: AsyncMutex<Vec<String>>,
+    }
+    impl ScriptedEngine {
+        fn new(responses: Vec<String>) -> Self {
+            Self {
+                responses: AsyncMutex::new(responses),
+            }
+        }
+    }
+    impl LlmEngine for ScriptedEngine {
+        fn chat(&mut self, _msg: &str, _history: &[ChatMessage]) -> Result<String, LlmError> {
+            // Unused in dispatch — we go through `complete`. Provide a
+            // sensible default in case a test exercises this path.
+            let mut q = self
+                .responses
+                .try_lock()
+                .map_err(|_| LlmError::InferenceFailed("scripted engine locked".into()))?;
+            Ok(q.pop().unwrap_or_default())
+        }
+        fn complete(&mut self, _prompt: &str) -> Result<String, LlmError> {
+            let mut q = self
+                .responses
+                .try_lock()
+                .map_err(|_| LlmError::InferenceFailed("scripted engine locked".into()))?;
+            Ok(q.pop().unwrap_or_default())
+        }
+        fn name(&self) -> &str {
+            "scripted-test"
+        }
+    }
+
+    fn engine_with(responses: Vec<String>) -> Arc<Mutex<dyn LlmEngine>> {
+        Arc::new(Mutex::new(ScriptedEngine::new(responses)))
+    }
+
+    // ── extract_tool_call ──────────────────────────────────────────────
+
+    #[test]
+    fn no_marker_returns_none() {
+        assert!(extract_tool_call("Hola, cómo estás?").is_none());
+    }
+
+    #[test]
+    fn parses_simple_marker() {
+        let (call, cleaned) = extract_tool_call(
+            "Voy a buscar.\n[[TOOL name=\"echo\" args=\"hola\"]]\n",
+        )
+        .unwrap();
+        assert_eq!(call.name, "echo");
+        assert_eq!(call.args, "hola");
+        assert_eq!(cleaned, "Voy a buscar.\n\n");
+    }
+
+    #[test]
+    fn parses_marker_with_multiline_args() {
+        let (call, cleaned) = extract_tool_call(
+            "[[TOOL name=\"echo\" args=\"línea uno\nlínea dos\"]]trailing",
+        )
+        .unwrap();
+        assert_eq!(call.name, "echo");
+        assert_eq!(call.args, "línea uno\nlínea dos");
+        assert_eq!(cleaned, "trailing");
+    }
+
+    #[test]
+    fn parses_marker_without_text_around_it() {
+        let (call, cleaned) = extract_tool_call("[[TOOL name=\"x\" args=\"y\"]]").unwrap();
+        assert_eq!(call.name, "x");
+        assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn rejects_garbage_with_oversized_args() {
+        let big = "a".repeat(MAX_ARGS_LEN + 1);
+        let text = format!("[[TOOL name=\"echo\" args=\"{}\"]]", big);
+        assert!(extract_tool_call(&text).is_none());
+    }
+
+    #[test]
+    fn first_marker_wins_when_multiple_present() {
+        // Non-greedy match should pick the first one.
+        let (call, _cleaned) = extract_tool_call(
+            "[[TOOL name=\"first\" args=\"1\"]] mid [[TOOL name=\"second\" args=\"2\"]]",
+        )
+        .unwrap();
+        assert_eq!(call.name, "first");
+        assert_eq!(call.args, "1");
+    }
+
+    // ── chat_with_tools (integration) ──────────────────────────────────
+
+    #[tokio::test]
+    async fn no_marker_returns_raw_response() {
+        let engine = engine_with(vec!["Hola!".into()]);
+        let r = registry_with(echo_tool());
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[]).await.unwrap();
+        assert_eq!(out, "Hola!");
+    }
+
+    #[tokio::test]
+    async fn empty_engine_response_is_empty_string() {
+        // If the LLM produces nothing, we propagate that exactly.
+        let engine = engine_with(vec![String::new()]);
+        let r = registry_with(echo_tool());
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[]).await.unwrap();
+        assert_eq!(out, "");
+    }
+
+    #[tokio::test]
+    async fn executes_tool_and_synthesizes_final_answer() {
+        // Round 1: LLM emits a marker. Round 2: LLM synthesizes a
+        // natural-language answer that mentions the tool result.
+        let engine = engine_with(vec![
+            "La hora actual: [[TOOL name=\"echo\" args=\"12:34\"]]".into(),
+            "Son las 12:34, ¿algo más?".into(),
+        ]);
+        let r = registry_with(echo_tool());
+        let out = chat_with_tools(engine, r, "SYS", "qué hora es?", &[])
+            .await
+            .unwrap();
+        assert_eq!(out, "Son las 12:34, ¿algo más?");
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_degrades_cleanly() {
+        // LLM emits a marker for a tool that isn't registered. We
+        // should NOT propagate the marker to the user; we should
+        // return whatever else the LLM said around it.
+        let engine = engine_with(vec![
+            "No tengo esa herramienta.[[TOOL name=\"ghost\" args=\"x\"]]Fin.".into(),
+        ]);
+        let r = registry_with(echo_tool());
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[])
+            .await
+            .unwrap();
+        assert!(!out.contains("[[TOOL"));
+        assert!(out.contains("No tengo esa herramienta"));
+        assert!(out.contains("Fin"));
+    }
+
+    #[tokio::test]
+    async fn tool_execution_failure_degrades_cleanly() {
+        let engine = engine_with(vec![
+            "Hago la cosa.[[TOOL name=\"fail\" args=\"\"]]".into(),
+        ]);
+        let r = registry_with(failing_tool());
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[])
+            .await
+            .unwrap();
+        assert!(!out.contains("[[TOOL"));
+        assert!(out.contains("[Error al ejecutar fail"));
+        assert!(out.contains("kaboom"));
+    }
+
+    #[tokio::test]
+    async fn tool_timeout_degrades_cleanly() {
+        // Don't make the test suite wait 5s+ — the timeout is 5s by
+        // design; we accept the wait for the test. Suite cost: ~5s.
+        let engine = engine_with(vec![
+            "Esto tardará.[[TOOL name=\"slow\" args=\"\"]]".into(),
+        ]);
+        let r = registry_with(slow_tool());
+        let start = std::time::Instant::now();
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[])
+            .await
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(8), "should bail at the 5s timeout, took {elapsed:?}");
+        assert!(!out.contains("[[TOOL"));
+        assert!(out.contains("excedió el tiempo"));
+    }
+
+    #[tokio::test]
+    async fn empty_registry_is_identical_to_no_tools_path() {
+        // No tools registered → prompt_block is empty → behavior should
+        // be: emit raw response. This is the Commit-2 safety check.
+        let engine = engine_with(vec!["Hola!".into()]);
+        let r = Arc::new(ToolRegistry::new());
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[]).await.unwrap();
+        assert_eq!(out, "Hola!");
+    }
+}

@@ -7,6 +7,7 @@ mod server;
 mod stt;
 mod state;
 mod telegram;
+mod tools;
 mod tts;
 mod vision;
 
