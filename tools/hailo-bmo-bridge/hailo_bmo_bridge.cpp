@@ -247,6 +247,26 @@ int main(int argc, char **argv)
         // per request — `params` carries the same defaults across all
         // calls. ~5 s of warm-up per generation, paid once per BMO
         // reply. See notes at the top.
+        //
+        // Before each write we also call `LLM::clear_context()` to
+        // wipe the Hailo LLM's internal KV cache. The chat history
+        // is already baked into the prompt we send, so the LLM
+        // doesn't need its own rolling context — and without this
+        // reset HailoRT emits
+        //   [warning] Conversation context is full. It is
+        //   adivsable to clear context as cache size was reached
+        // after a few turns, after which the model produces
+        // garbage (observed in production 2026-07-08). Clearing
+        // before each request costs essentially nothing (it's a
+        // device-side op, no reload) and keeps the LLM stateless
+        // from BMO's perspective, which is exactly what we want
+        // since BMO manages history itself.
+        auto clear_status = llm.clear_context();
+        if (clear_status != HAILO_SUCCESS) {
+            std::cerr << "[hailo-bmo-bridge] clear_context failed: "
+                      << clear_status << " (continuing anyway)\n";
+        }
+
         auto write_status = generator->write(prompt);
         if (write_status != HAILO_SUCCESS) {
             std::cerr << "[hailo-bmo-bridge] generator.write failed: "
