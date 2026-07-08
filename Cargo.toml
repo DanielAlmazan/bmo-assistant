@@ -38,6 +38,12 @@ whisper-rs = { version = "0.16", optional = true }
 porcupine = []
 whisper = ["dep:whisper-rs"]
 llama = ["dep:whisper-rs", "whisper"]
+# Hailo LLM: gates `src/llm/hailo.rs` (Rust wrapper around the
+# `hailo_bmo_bridge` C++ subprocess). OFF by default — opt-in via
+# `--features hailo-llm`. Combines cleanly with `llama` so the
+# binary can compile both engines and pick at runtime via
+# `LLM_ENGINE=hailo|cpu`.
+hailo-llm = []
 hw-tests = []
 
 [lints.rust]

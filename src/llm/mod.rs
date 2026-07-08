@@ -4,6 +4,10 @@
 //! - **LlamaCpp**: inference via the upstream `llama-cli` binary
 //!   (built from llama.cpp b4500, dropped in `tools/llama-cli`).
 //!   Requires the `llama` feature so the engine type is wired in.
+//! - **Hailo**: inference via `libhailort-genai` on a Hailo AI HAT.
+//!   Implemented as a thin Rust wrapper around a C++ shim
+//!   (`tools/hailo-bmo-bridge`) so the C++ ABI never crosses into
+//!   Rust. Requires the `hailo-llm` feature.
 //! - **Noop**: Dummy engine for testing.
 //!
 //! ## Internal structure of `llama_cpp`
@@ -21,6 +25,9 @@ mod parsing;
 
 #[cfg(feature = "llama")]
 pub mod llama_cpp;
+
+#[cfg(feature = "hailo-llm")]
+pub mod hailo;
 
 use crate::state::ChatMessage;
 use thiserror::Error;

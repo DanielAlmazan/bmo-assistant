@@ -71,23 +71,72 @@ let app_state = Arc::new(AppState::with_tools(tools_registry));
     };
 
     // ── LLM engine ──────────────────────────────────────────────────────
+    //
+    // Engine selection at runtime via `LLM_ENGINE` env var. Build-time
+    // feature gates decide which engines are even compiled in:
+    //
+    //   `--features llama`       → LlamaCppEngine available
+    //   `--features hailo-llm`  → HailoLlmEngine available
+    //   `--features llama,hailo-llm` → both, selectable at boot
+    //
+    //   LLM_ENGINE=hailo  → HailoLlmEngine (requires hailo-llm feature)
+    //   LLM_ENGINE=cpu    → LlamaCppEngine (requires llama feature)
+    //   unset / other     → LlamaCppEngine (CPU default)
+    //
+    // This indirection keeps the CPU path as the default in every
+    // shipped binary: the hailo path is opt-in on both axes.
     let llm: Arc<std::sync::Mutex<dyn llm::LlmEngine>> = {
-        #[cfg(feature = "llama")]
-        {
-            let model_path = std::env::var("LLM_MODEL")
-                .unwrap_or_else(|_| "/home/bmo/bmo-ai/models/qwen2.5-1.5b-q4km.gguf".to_string());
-            tracing::info!("Loading LLM: {}", model_path);
-            Arc::new(std::sync::Mutex::new(
-                llm::llama_cpp::LlamaCppEngine::new(
-                    &model_path,
-                    config.llm.system_prompt.clone(),
-                )?,
-            ))
-        }
-        #[cfg(not(feature = "llama"))]
-        {
-            tracing::warn!("llama.cpp not compiled — using noop LLM");
-            Arc::new(std::sync::Mutex::new(llm::NoopLlmEngine))
+        let engine_choice =
+            std::env::var("LLM_ENGINE").unwrap_or_else(|_| "cpu".to_string());
+
+        // Build every "engine candidate" at compile time, pick at
+        // runtime. Each branch is a separate typed expression so the
+        // concrete `LlmEngine` type is visible to the compiler inside
+        // its `#[cfg]` block.
+        #[allow(clippy::collapsible_if)]
+        if engine_choice == "hailo" {
+            #[cfg(feature = "hailo-llm")]
+            {
+                let hef_path = std::env::var("HAILO_LLM_HEF")
+                    .unwrap_or_else(|_| {
+                        "/home/bmo/bmo-ai/models/hailo/Qwen2.5-1.5B-Instruct.hef"
+                            .to_string()
+                    });
+                tracing::info!("Loading Hailo LLM: {}", hef_path);
+                Arc::new(std::sync::Mutex::new(
+                    llm::hailo::HailoLlmEngine::new(
+                        &hef_path,
+                        config.llm.system_prompt.clone(),
+                    )?,
+                ))
+            }
+            #[cfg(not(feature = "hailo-llm"))]
+            {
+                tracing::error!(
+                    "LLM_ENGINE=hailo requested but binary was built \
+                     without `--features hailo-llm`; falling back to noop"
+                );
+                Arc::new(std::sync::Mutex::new(llm::NoopLlmEngine))
+            }
+        } else {
+            #[cfg(feature = "llama")]
+            {
+                let model_path = std::env::var("LLM_MODEL").unwrap_or_else(|_| {
+                    "/home/bmo/bmo-ai/models/qwen2.5-3b-q4km.gguf".to_string()
+                });
+                tracing::info!("Loading CPU LLM ({}): {}", engine_choice, model_path);
+                Arc::new(std::sync::Mutex::new(
+                    llm::llama_cpp::LlamaCppEngine::new(
+                        &model_path,
+                        config.llm.system_prompt.clone(),
+                    )?,
+                ))
+            }
+            #[cfg(not(feature = "llama"))]
+            {
+                tracing::warn!("llama.cpp not compiled — using noop LLM");
+                Arc::new(std::sync::Mutex::new(llm::NoopLlmEngine))
+            }
         }
     };
 
