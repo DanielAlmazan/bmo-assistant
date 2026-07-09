@@ -115,4 +115,89 @@ Si confirmas, paso a **Fase 1**: descargar el HEF de Qwen2.5-1.5B-Instruct desde
 5. Escribir un mini-test C++ o Python que use `libhailort-genai` para generar 30 tokens de `"Dime la hora actual"`, medir tokens/s.
 6. Comparar con el Qwen 2.5-3B CPU (~10-15 tok/s) — **el criterio de salida es "Hailo genera la respuesta en ≤4 s y el contenido es coherente"**.
 
-Si la prueba falla (latencia >4 s, contenido incoherente, errores de carga), documentamos y abortamos.
+Si la prueba falla (latencia >4 s, contenido incoherente, errores de carga), documentamos y abortamos.---
+
+## 9. Update 2026-07-09 — Lo que aprendimos en las Fases 1-5
+
+Esta sección registra los hallazgos nuevos que **invalidan o matizan** el plan original, surgidos en la sesión 2026-07-09. La decisión concreta de producción queda en `docs/hailo-llm-session-2026-07-09.md` § "Decisión recomendada".
+
+### 9.1 El plan original asumía Qwen2.5-1.5B-Instruct; pasamos a `Qwen2-1.5B-Instruct-Function-Calling-v1`
+
+El plan inicial (`sec. 5`) proponía Qwen2.5-1.5B-Instruct como modelo primario. En la práctica tuvimos que cambiar a `Qwen2-1.5B-Instruct-Function-Calling-v1` (FC-v1) porque el Qwen 2.5 1.5B alucinaba los argumentos JSON y los nombres de tools (visto en logs del 2026-07-08 con la otra usuaria). El FC-v1 está específicamente fine-tuneado para `tool_call` y emite limpio.
+
+### 9.2 DFC 5.3.0 NO compila Qwen 2.5-3B para Hailo (confirmado upstream)
+
+Hailo staff en community forum (2026-03/05) confirmó que *"at the moment, it is not possible to compile your own LLM for Hailo"*. Verificado por nosotros en el `arch`: el parser de DFC falla con Qwen-class ONNX (input_ids + attention_mask + position_ids, 8951 nodos). **No hay plan B que no sea esperar a que Hailo actualice su DFC** o compre hardware diferente. Decisión: aceptamos el catálogo fijo.
+
+### 9.3 El catálogo NO incluye Qwen 2.5-3B+
+
+Modelos Hailo 10H con HEF público confirmado:
+- Qwen2-1.5B-Instruct (1.64 GB)
+- Qwen2.5-1.5B-Instruct (1.64 GB)
+- Qwen2.5-1.5B-Instruct-Audio
+- Qwen2.5-Coder-1.5B-Instruct (1.6 GB)
+- Qwen3-1.7B-Instruct (1.6 GB)
+- DeepSeek-R1-Distill-Qwen-1.5B (2.29 GB)
+- Llama3.2-1B-Instruct (1.3 GB)
+- **Qwen2-1.5B-Instruct-Function-Calling-v1** (3.4 GB) ← el nuestro
+
+**Ningún 3B+**. Eso significa que **el path Hailo está limitado a modelos ≤1.7B**, cuyo chitchat coherente es estructuralmente peor que el de Qwen 2.5-3B CPU. Trade-off inevitable: latencia vs calidad narrativa.
+
+### 9.4 Latencia real medida vs teórica
+
+Plan original (sec. 5): "**~4.4 s para 30 tokens**". Medido en producción (post-fixes, commit 06cbe95):
+- **tool_call corto (12 tokens): 4,18 s / turno**
+- chitchat corto (12 tokens): 3,50 s / turno
+- chitchat medio (37 tokens): 10,0 s / turno (con max_tokens=128 habría cortado)
+
+El plan optimista se cumplió SÓLO gracias a reuso del `LLMGenerator` (commit `a895f98`). Sin ese fix, eran 7,3 s / turno. **El win real fue ingenieril, no del modelo**.
+
+### 9.5 Overhead de decode (2-3 s sobre cómputo puro)
+
+Trace típico con `HAILO_BMO_TRACE=1`:
+```
+clear=8ms write=0ms gen_call=0ms decode=4174ms total=4183ms resp_bytes=81
+```
+
+Para 12 tokens a 6.7 tok/s = **1,79 s** esperados vs **4,17 s** medidos. Sobran **~2,4 s de overhead** dentro del bloque `decode`. Sospecha: `LLMGeneratorCompletion::read()` por token tiene un poll/timeout de ~200-300 ms. Si cada uno de los 12 tokens paga ese poll: 12 × 250 ms ≈ 3 s. Coincide con el gap.
+
+**No resuelto en esta sesión**. Camino futuro: investigar si la API soporta `read_batch()` o `wait_for_completion()`, o cambiar a `completion.generation_status() == IDLE` con lectura única al final.
+
+### 9.6 FC-v1 1.5B no sirve para chitchat (decisión arquitectónica)
+
+Confirmado en producción con una hora de testing (la otra usuaria @bmo_ejemplo_bot, `data/logs/bmo-ai.log` 2026-07-09 14:01-14:05):
+```
+"Ey!"                              -> "Las ocho y diez de la noche"     (alucinación)
+"vomitando sangre"                  -> "¡Por supuesto! ¿Has probado..."   (cheerful ignoring input)
+"Pareces entusiasmada con desgracias" -> "¡Estoy todo a punto!..."          (incoherente)
+```
+
+El modelo técnicamente emite tool_calls correctos, pero su capacidad cognitiva para empatía, contexto o narrativa es **estructuralmente insuficiente**. Sospecha: el fine-tune de FC-v1 sacrifica capacidades de conversación a cambio de precisión en tool-call.
+
+**Recomendación**: BMO-conversacional usa CPU 3B; Hailo FC-v1 queda como sidecar para tool-call puro (un modo en el que no hay que generar narrativa).
+
+### 9.7 Powertop NO calibra en desktops sin batería
+
+Medición de consumo eléctrico del `arch` se quedó en estimación (70-90 W idle wall) porque `powertop --time=N` queda colgado mostrando `-nan` en desktops. Mensaje clave del upstream: *"File will be loaded after taking minimum number of measurement(s) with battery only"*. Workarounds reales: Kill-A-Watt o smart plug con API (Tapo P110, Shelly Plug S).
+
+RAPL Domain Mask 5 (visto en `intel-rapl/intel-rapl:0/...`) significa que en este sistema (MSI X470 + Ryzen 3600 + kernel 6.18 LTS) **RAPL expone sólo PP0 + DRAM, no el package completo**, así que tampoco podemos cerrar el presupuesto CPU-wall sin sensor externo.
+
+Para medir watt en desktops → no tiene buen camino sin hardware adicional. Estimar está bien cuando documentas el método y los rangos.
+
+### 9.8 Filesystem policy actualizada
+
+A partir de hoy, scratch del agente va a `/home/bmo/bmo-ai/.dev-scratch/<topic>-YYYY-MM-DD/`. **Nada del runtime en `/tmp`** (ver `AGENTS.md` § "Filesystem layout"). Hoy movimos `/tmp/bmo-bench/*` y `/tmp/cmsg.txt` al árbol persistente.
+
+### 9.9 Resumen decisiones tomadas / pendientes
+
+| Decisión | Estado |
+|---|---|
+| ¿LLM en Hailo? | Sí, experimentalmente. Production default sigue siendo CPU. |
+| ¿Qué modelo Hailo? | `Qwen2-1.5B-Instruct-Function-Calling-v1` (no Qwen 2.5 1.5B como decía el plan original). |
+| ¿max_tokens default? | 128 (era 256). Safety vs run-away genera respuestas largas sin EOS. |
+| ¿Generator reuse? | Sí, `HAILO_BMO_REBUILD_PER_TURN=0` por defecto. |
+| ¿Historia cap? | `BMO_MAX_HISTORY=8` en código, `=6` en producción. |
+| ¿System prompt para Hailo? | Mínimo (catálogo tool) por defecto. Verbose disponible como legacy via unset. |
+| **¿Producción final?** | **Pendiente decisión del dueño**: CPU 3B legacy (recomendado) vs Hailo FC-v1 con disclaimers. |
+| ¿Compra AI server dedicado? | Recomendado NO. Si compra, Beelink N100 o Mac Mini M2 > arch. |
+

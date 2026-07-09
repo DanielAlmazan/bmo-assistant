@@ -1,5 +1,88 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-07-09 — Hailo LLM: integración, fixes de producción y caracterización
+
+### Resumen ejecutivo
+
+Sesión larga de integración Hailo LLM en BMO (ruta FC-v1). Resultado:
+
+- **Latencia mejorada de 7,3 s a 4,2 s por turno** mediante reuso del `LLMGenerator` (commit `a895f98`) y `max_tokens` 256 → 128.
+- **Tres bugs de producción cerrados**: tool_call envuelto en ` ```json ` fence, `<|im_end|>` filtrado al usuario, FC-v1 invocando `get_time` para "Hola!" con prompt verbose.
+- **Degeneración por contexto largo**: cap configurable `BMO_MAX_HISTORY=6`.
+- **144 tests pasando** (era 136).
+- **Bot desplegado en producción con la rama `feature/hailo-fc-v1-toolformat`** (`bmo-ai.service` PID 461282 al cierre). Atiende a `@bmo_ejemplo_bot`.
+
+### Cambios técnicos
+
+- **`a895f98 perf(hailo-bmo-bridge): reuse LLMGenerator + tighter max_tokens + per-call trace`** (herramienta)
+  - `tools/hailo-bmo-bridge/hailo_bmo_bridge.cpp`: nuevo flag `HAILO_BMO_REBUILD_PER_TURN` (default `false`). Cuando está en `false`, el `LLMGenerator` se reutiliza entre requests con `clear_context()` en lugar de destruirse y recrearse cada turno. Ahorra 3-5 s por turno.
+  - Default `HAILO_BMO_MAX_TOKENS` 256 → 128.
+  - Nuevo flag `HAILO_BMO_TRACE=1` muestra breakdown por turno en stderr (`clear=8 write=0 gen_call=0 decode=4174 total=4180 ms` típico).
+
+- **`ab995cb fix(tools): extract tool calls wrapped in markdown XXXjson fences`** (banda)
+  - Producción: la otra usuaria a las 12:57:35Z respondió con ` ```json\n{"name":"get_time",...} ``` ` y el dispatcher fallaba (texto no empezaba por `{`) → user veía JSON crudo.
+  - Nuevo helper `strip_markdown_fence()` en `src/tools/dispatch.rs` que desenvuelve ` ```json `, ` ```JSON ` y ` ``` ` (sin language hint) cuando el body empieza por `{` o `[`. Respeta chitchat (no falsos positivos) y bloques no-JSON. 5 tests, incluido el payload exacto de producción.
+
+- **`06cbe95 fix(bmo): clean user-visible output + minimal Hailo prompt + history cap`** (commit al cierre del día)
+  - **`clean_user_visible()`** en `src/telegram/bot.rs` y `src/orchestrator.rs`: strip `<|im_end|>`, `<|endoftext|>`, `<|im_start|>` antes de enviar a Telegram. Centralizado para no perderlo en cada call-site.
+  - **`prompt_block_hailo_minimal()`** + flag `HAILO_LLM_MINIMAL_PROMPT=1`: cuando se activa, el system prompt sólo lista las tools por nombre+descripción, sin instrucciones verbose de formato. El verbose hacía que el FC-v1 invocase `get_time` hasta en "Hola!". 6 tests nuevos.
+  - **`ConversationManager::from_env()`** + env `BMO_MAX_HISTORY=6` (default 8 en código, 6 en producción): ConversationManager ahora configurable por env var. Soluciona la degeneración por prefill largo: con 14+ msgs acumulados el FC-v1 repetía la misma frase turno tras turno. Ver `docs/hailo-llm-session-2026-07-09.md` para los logs reales.
+  - `src/main.rs` y `src/orchestrator.rs` actualizados para usar `from_env()`.
+
+### Bench números reales (Pi 5 + Hailo-10H + FC-v1 HEF)
+
+| Escenario | Latencia | Notas |
+|---|---|---|
+| **tool_call** (~12 tokens) | **4,18 s / turno** | 30 muestras, std ≈ 5 ms |
+| **chitchat corto** (~12 tokens) | **3,50 s / turno** | misma curva |
+| **chitchat medio** (~37 tokens) | **10,0 s / turno** | con max_tokens=256; con 128 habría cortado |
+
+Breakdown típico (TRACE=1):
+
+```
+clear=8ms write=0ms gen_call=0ms decode=4174ms total=4183ms
+```
+
+El `decode` está saturado por overhead interno del Hailo runtime — sospecho `LLMGeneratorCompletion::read()` con poll de ~250 ms por token (12 reads × 250 ms = 3 s extra que no aparecen en tok/s teóricos).
+
+### Decisión pendiente de cabecera fría
+
+- **Recomendación técnica (voto Mavis)**: volver a CPU Pi + Qwen 2.5-3B Q4_K_M (legacy `[[TOOL]]` prompt) para producción. Chitchat coherente, tool-call robusto, 7-10 s/turno, ~6 €/año luz. Hailo FC-v1 queda como bonus experimental / QA.
+- **Razón**: FC-v1 1.5B no tiene capacidad cognitiva para chitchat multi-turno. "vomitando sangre" → "¡Por supuesto! ¿Has probado algún medicamento?" Lo confirmó una hora de testing con la otra usuaria (logs en `data/logs/bmo-ai.log`).
+- **Próxima sesión**: 15-30 min para decidir y cerrar el experimento. Merge `feature/hailo-fc-v1-toolformat` o rechazo formal.
+
+### Medición de consumo eléctrico del arch (`bmo@arch`, Ryzen 5 3600 + RTX 3070 Ti + X470)
+
+- **GPU idle: 22,4 W medidos** (`nvidia-smi` 30 muestras, máx 22,76 W). Dato verificado.
+- **CPU 98,7 % en C2** durante captura — idle profundo confirmado (Zen 2 efficiency excelente).
+- **Sin watt-meter wall real** (no Kill-A-Watt ni smart plug). powertop requiere batería para calibrar; en desktop siempre falla (`-nan`). Estimación documentada: 70-90 W idle wall, ~290 W bajo carga LLM, ~95 W promedio AI server 24/7, ~125 €/año.
+- **Recomendación**: arch como AI server dedicado NO compensa. Si ya está encendido por otros usos, añadir BMO cuesta marginalmente. Para compra nueva: Beelink N100 (~22 €/año) o Mac Mini M2 (~8 €/año).
+
+### Filesystem & scratch policy
+
+- Regla nueva aplicada a partir de hoy: **nada del runtime en `/tmp`**, scratch efímero del agente va a `/home/bmo/bmo-ai/.dev-scratch/<topic>-YYYY-MM-DD/`. Eso sobrevive reboots y deja rastro de qué se hizo cada sesión.
+- Lo que estaba en `/tmp/bmo-bench/*` se movió a `.dev-scratch/bench-2026-07-09/`. `/tmp/cmsg.txt` (commit message viejo) también.
+
+### Docs nuevos
+
+- `docs/hailo-llm-session-2026-07-09.md` — resumen comprehensivo (TL;DR, fallos, fixes, bench, decisiones, riesgos abiertos).
+- `docs/hailo-llm-plan.md` — actualizado a estado real: Fases 0-3 completadas; Fase 4 (latencia) aplicada; Fase 5 (estabilización) aplicada; decisión de cabecera fría pendiente para producción.
+- `AGENTS.md` — sección Hailo NPU refleja el path LLM experimental con FC-v1 (commit ref `a895f98`).
+
+### Riesgos abiertos (no bloqueantes)
+
+- Telegram getUpdates timeouts intermitentes desde el Pi hacia `api.telegram.org` — problema de red conocido, no de código.
+- eWeLink login rotó (cloud cerró API). Ya no se usa (sólo Zigbee). No bloqueante.
+- DFC 5.3.0 no soporta compilar Qwen 2.5-3B para Hailo — hard-bloqueado por el fabricante. Documentado.
+
+---
+
+## 2026-07-08 — Configuración DFC + modelos de Hailo
+
+Sesión de descubrimiento del entorno Hailo: descarga del HEF catálogo (Qwen2-1.5B-Instruct 1.64 GB, Qwen2-1.5B-Instruct-Function-Calling-v1 3.4 GB, Qwen2.5-1.5B-Instruct 1.64 GB, DeepSeek-R1-Distill-Qwen-1.5B 2.29 GB), descubrimiento de la limitación DFC (Hailo staff confirmó 2026-03/05 en community forum que custom LLM compile no es posible), setup de `hailo-bmo-bridge` (commit `8382d95`) con LLM API 5.3.0, commits de tool marker format (`caf1e2b`, `2fdc97f`), structured-prompt para FC-v1 (`9b7b8cb`).
+
+---
+
 ## 2026-07-07 (continuación 6) — Accent & NFD normalization en telegram/commands
 
 ### Cambios

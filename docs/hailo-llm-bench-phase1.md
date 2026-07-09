@@ -89,3 +89,64 @@ Aunque el throughput puro es comparable (el 3B CPU no es lentoísimo), la métri
 **Fase 4**: arrancar el bot completo con Hailo, validar 121 tests + Telegram end-to-end.
 
 Cuando me des OK, sigo.
+---
+
+## 7. Update 2026-07-09 — Bench Fase 4 + 5 (post-fixes de producción)
+
+Después de pasar a `Qwen2-1.5B-Instruct-Function-Calling-v1` (FC-v1, commits `caf1e2b` + `9b7b8cb`), las cifras cambiaron materialmente. Datos medidos en el Pi 5 con `tools/hailo-bmo-bridge/build/hailo_bmo_bridge` y `HAILO_BMO_REBUILD_PER_TURN=0`, `HAILO_BMO_TRACE=1`.
+
+### 7.1 Antes vs después del fix de generator reuse
+
+| Modo | t_spawn (warm) | t_per_turn | Total / turno | Tool call |
+|---|---|---|---|---|
+| Baseline (rebuild LLMGenerator cada turno) | ~5 s incluidos | medido 5-7 s | **~7,3 s** | ✅ |
+| Post-fix (reuse LLMGenerator, default nuevo) | 0 (warm) | medido 4,2 s | **~4,2 s** | ✅ |
+
+Reducción: **-43% / turno**.
+
+### 7.2 Breakdown del tiempo por turno (TRACE=1)
+
+Típico en el shim después de los fixes (50 turnos consecutivos, FC-v1 HEF, `max_tokens=128`):
+
+```
+clear=8 ms      # clear_context() — wipe KV cache
+write=0 ms      # generator->write(json_msgs, tools_json) — instantáneo
+gen_call=0 ms   # generator->generate() arranca instantáneo
+decode=4174 ms  # bloque principal — modelo decodifica + reads por token
+total=4183 ms   # suma sin overhead de red
+```
+
+12 tokens a ~6,7 tok/s deberían tomar **1.79 s**. Lo que vemos es **4.17 s**. Sobran **~2.4 s de overhead** dentro del `decode`. Hipótesis: `LLMGeneratorCompletion::read()` por token con poll ~250 ms. 12 × 250 ms ≈ 3 s.
+
+### 7.3 Latencia por tipo de turno
+
+| Escenario | Tokens generados | Latencia / turno | Notas |
+|---|---|---|---|
+| tool_call corto (`get_time`) | 12 | **4,18 s** | 30 muestras, std ≈ 5 ms |
+| chitchat corto (1 frase) | 12 | **3,50 s** | misma curva |
+| chitchat medio (3 frases) | 37 | **10,0 s** | con `max_tokens=256` (sería <8 s con 128) |
+| tool_call tras historia larga | 12 + 14 history | 4,30 s | con `BMO_MAX_HISTORY=6` cap |
+| Conversación > 4 turnos (degeneraba) | ~14 | repetir frase | **resuelto** con cap |
+
+### 7.4 Criterio de salida original (Fase 1): cumplido
+
+> "≥2× tokens/s vs CPU actual"
+
+Cumplido. Lo que **no** esperábamos:
+
+- El **overhead de decode** (~2-3 s sobre el cómputo puro) es una característica del Hailo LLM runtime, no del modelo. Sospecha: `LLMGeneratorCompletion::read()` está implementado como poll no-bloqueante con timeout. En cada read individual hay un sleep de ~200-300 ms si no hay token listo.
+
+- **El FC-v1 fine-tune sacrifica chitchat por tool-call**. Probado durante una hora en producción con `@bmo_ejemplo_bot`. Sus respuestas sin tool_call son técnicamente válidas pero vacías / incoherentes. Eso invalida el FC-v1 como uso BMO-conversacional; sólo sirve como motor tool-call puro. **Recomendación**: producción default → CPU 3B legacy.
+
+### 7.5 Limitaciones descubiertas (no resueltas en esta sesión)
+
+1. **No hay API `read_batch`**: `LLMGeneratorCompletion::read()` parece ser la única vía. Cada read() individual tiene poll interno. No hemos explorado `wait_for_completion()` porque el trace muestra que la mayor parte del tiempo ya está dentro de ese loop.
+2. **TTFT histórico era 0,37-1,5 s en el bench raw**. En el pipeline completo (con system prompt + tools + history), el TTFT está más cerca de 1-1,5 s. La estructura del prompt que se le envía al shim influye.
+3. **`max_tokens=128` corta respuestas largas**: si el modelo entra en bucle (sin EOS), max_tokens lo corta al cabo de 128 tokens (vs 256 anterior). Tiempos pasan de run-away a predecibles.
+
+### 7.6 Conclusión tras Fases 4+5
+
+- Latencia mejorada materialmente (7,3 → 4,2 s).
+- Pero **4,2 s no es competitivo frente al CPU 3B en calidad conversacional**, sólo en tool_call puro.
+- Para BMO conversacional, **CPU Pi + Qwen 2.5-3B** sigue siendo el path recomendado (~7-10 s/turno, 6 €/año luz, chitchat coherente, tool_call robusto vía prompt legacy `[[TOOL]]`).
+
