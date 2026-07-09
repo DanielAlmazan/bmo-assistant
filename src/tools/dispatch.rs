@@ -211,6 +211,100 @@ fn re_is_identifier(s: &str) -> bool {
 /// arguments — strictly only when the WHOLE trimmed response
 /// matches the shape; mixed text like "hola [get_time] amigo"
 /// is left alone.
+/// Bare-JSON detector for the Hailo FC-v1 structured path.
+///
+/// When the shim sends `msg_type=1` (structured JSON prompts with
+/// tool definitions), Hailo's Qwen2-1.5B-Function-Calling-v1 HEF
+/// emits a raw JSON object with no surrounding XML markers:
+///   `{"name": "get_time", "arguments": {}}`
+/// Hailo's runtime applies the model template internally, so the
+/// model "just speaks" its tool-call grammar. We catch this case
+/// by trimming the response and requiring it to parse as a single
+/// JSON object that has a string `name` field. Anything more
+/// complex (prose that mentions JSON, multiple JSON objects, etc.)
+/// is left alone and falls through to the existing fallback chain.
+fn try_extract_bare_json(text: &str) -> Option<(ToolCall, String)> {
+    // Strip Qwen / Hailo end-of-turn markers that trail the JSON
+    // body (the model emits the tool call and then `<|im_end|>`).
+    // The marker shows up when BMO sends structured messages with
+    // tools_json and Hailo's runtime applies the Qwen template.
+    let stripped = text
+        .replace("<|im_end|>", "")
+        .replace("<|endoftext|>", "");
+    let trimmed = stripped.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    // Find the matching closing brace so trailing junk (commas,
+    // stray tokens, whitespace) doesn't break the parse.
+    let close_idx = find_matching_close(trimmed)?;
+    let json_sub = &trimmed[..close_idx];
+    let value: serde_json::Value = match serde_json::from_str(json_sub) {
+        Ok(v) => v,
+        Err(_) => return None,
+    };
+    let obj = value.as_object()?;
+    let name = obj.get("name").and_then(|v| v.as_str())?;
+    if name.is_empty() {
+        return None;
+    }
+    let args_val = obj.get("arguments").cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let args = if args_val.is_null() || args_val.as_object()
+        .map_or(false, |o| o.is_empty()) {
+        String::new()
+    } else {
+        serde_json::to_string(&args_val).ok()?
+    };
+    Some((
+        ToolCall {
+            name: name.to_string(),
+            args,
+        },
+        String::new(),
+    ))
+}
+
+/// Walk a string starting at index 0 (the opening `{` has already
+/// been verified by the caller) and return the byte index just past
+/// the matching closing `}`. Handles nested braces and strings
+/// (escaped quotes only — Hailo FC-v1 emits compact JSON without
+/// embedded newlines in tool calls in our observed workload).
+fn find_matching_close(s: &str) -> Option<usize> {
+    if !s.starts_with('{') {
+        return None;
+    }
+    let mut depth: usize = 0;
+    let mut in_string = false;
+    let mut escape = false;
+    for (idx, ch) in s.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if ch == '\\' && in_string {
+            escape = true;
+            continue;
+        }
+        if ch == '"' {
+            in_string = !in_string;
+            continue;
+        }
+        if in_string {
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(idx + ch.len_utf8());
+            }
+        }
+    }
+    None
+}
+
 fn bare_name_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -245,7 +339,13 @@ pub fn extract_tool_call(text: &str) -> Option<(ToolCall, String)> {
         return Some(call);
     }
 
-    // 2. Legacy (CPU Qwen 2.5-3B): exact
+    // 2. Bare JSON (Hailo FC-v1 in structured mode): raw
+    //    `{"name": "...", "arguments": {...}}` without XML markers.
+    if let Some(call) = try_extract_bare_json(text) {
+        return Some(call);
+    }
+
+    // 3. Legacy (CPU Qwen 2.5-3B): exact
     //    `[[TOOL name="X" args="Y"]]` format.
     if let Some(call) = try_extract_primary(text) {
         return Some(call);
@@ -344,15 +444,29 @@ async fn chat_with_tools_inner(
 ) -> Result<String, LlmError> {
     let mut current_user_message: String = user_message.to_string();
 
+    // The structured entry point takes the tools list as an argument
+    // each round, so we don't need a separate `set_tools_json` call
+    // here. Kept the trait method in place for engines that prefer
+    // eager setup.
     loop {
         let system_prompt = format!("{}{}", base_system_prompt, registry.prompt_block());
-        let prompt = build_chat_prompt(&system_prompt, &history, Some(&current_user_message));
 
         let raw_response = {
             let mut eng = engine
                 .lock()
                 .map_err(|_| LlmError::InferenceFailed("LLM mutex poisoned".into()))?;
-            eng.complete(&prompt)?
+            // Use the structured entry point. The Hailo engine
+            // forwards role/content dicts + tools_json to its
+            // runtime; the CPU engine falls back to building ChatML
+            // and reusing the legacy complete() path (per the trait
+            // default).
+            let tools = registry.tools_hailo_json();
+            eng.complete_structured(
+                &system_prompt,
+                &history,
+                &current_user_message,
+                &tools,
+            )?
         };
 
         let Some((call, cleaned)) = extract_tool_call(&raw_response) else {
@@ -734,6 +848,80 @@ mod tests {
             "<<<<<<<<<<get_time>>>>>>>>>> and also [[TOOL name=\"wont_use\" args=\"x\"]]";
         let (call, _) = extract_tool_call(text).expect("matched");
         assert_eq!(call.name, "get_time");
+    }
+
+    #[test]
+    fn parses_hailo_structured_bare_json_tool_call() {
+        // Hailo FC-v1 in structured (msg_type=1) mode emits bare
+        // JSON with no XML markers. This is the most common shape
+        // observed from the FC-v1 HEF in production.
+        let (call, cleaned) = extract_tool_call(
+            "{\"name\": \"get_time\", \"arguments\": {}}",
+        )
+        .expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, "");
+        assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn parses_hailo_structured_bare_json_with_args() {
+        let (call, cleaned) = extract_tool_call(
+            "{\"name\": \"weather\", \"arguments\": {\"city\": \"Madrid\"}}",
+        )
+        .expect("matched");
+        assert_eq!(call.name, "weather");
+        assert_eq!(call.args, "{\"city\":\"Madrid\"}");
+        assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn ignores_prose_that_happens_to_contain_json() {
+        // A paragraph that mentions JSON but is not a single tool
+        // call must NOT be detected as one. Otherwise chit-chat
+        // would misfire into tool dispatch when the model talks
+        // about JSON data structures.
+        let text =
+            "Aquí tienes el JSON: {\"name\":\"get_time\"}\nfin";
+        assert!(extract_tool_call(text).is_none());
+    }
+
+    #[test]
+    fn parses_hailo_structured_bare_json_with_trailing_im_end() {
+        // Hailo FC-v1 in structured mode emits the tool call as bare
+        // JSON followed by the Qwen end-of-turn token. The dispatcher
+        // must strip the trailing token before parsing.
+        let (call, _cleaned) = extract_tool_call(
+            "{\"name\": \"get_time\", \"arguments\": {}}<|im_end|>",
+        )
+        .expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, "");
+    }
+
+    #[test]
+    fn parses_hailo_structured_bare_json_with_whitespace() {
+        // Multi-line or padded JSON should still parse cleanly.
+        let (call, _cleaned) = extract_tool_call(
+            "{ \"name\": \"weather\", \"arguments\": {\"city\": \"Madrid\"} }<|im_end|>",
+        )
+        .expect("matched");
+        assert_eq!(call.name, "weather");
+        assert_eq!(call.args, "{\"city\":\"Madrid\"}");
+    }
+
+    #[test]
+    fn parses_real_hailo_fc_v1_output() {
+        // Exact shape observed in production smoke-testing the
+        // Qwen2-1.5B-Instruct-Function-Calling-v1 HEF through the
+        // shim in structured (msg_type=1) mode. The model emits
+        // bare JSON with tool-call hallucinated args followed by
+        // the Qwen end-of-turn token. The dispatcher must extract
+        // the call cleanly.
+        let raw = r#"{"name": "get_time", "arguments": {"type": "function", "name": "request"}}<|im_end|>"#;
+        let (call, _cleaned) = extract_tool_call(raw).expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert!(call.args.contains("request"));
     }
 
     #[test]

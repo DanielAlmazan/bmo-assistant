@@ -20,6 +20,8 @@
 //! [`chat_with_tools`]: crate::tools::dispatch::chat_with_tools
 
 use std::collections::HashMap;
+#[allow(unused_imports)]
+use serde_json;
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -120,6 +122,19 @@ pub trait Tool: Send + Sync {
     fn user_facing_summary(&self, _user_message: &str, _result: &str) -> Option<String> {
         None
     }
+
+    /// JSON schema describing the tool's arguments, for engines
+    /// that expect structured tool definitions (Hailo LLM runtime,
+    /// OpenAI / Anthropic-compatible APIs, etc.).
+    ///
+    /// Default returns an empty parameter object — correct for
+    /// tools that take no input (BMO's current `get_time`).
+    /// Tools with inputs should override this and return a JSON
+    /// Schema object:
+    ///   `{"type":"object","properties":{...},"required":[...]}`
+    fn parameter_json_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}, "required": []})
+    }
 }
 
 /// Registry of tools available to the LLM.
@@ -150,6 +165,37 @@ impl ToolRegistry {
     /// Number of registered tools. Useful for tests.
     pub fn len(&self) -> usize {
         self.tools.len()
+    }
+
+    /// Render each registered tool as a Hailo-native JSON
+    /// definition suitable for `LLMGenerator::write(json_msgs,
+    /// tools_json_strings)`. Each entry is a JSON string of:
+    ///
+    ///   `{"name": "...", "description": "...", "parameters": {...}}`
+    ///
+    /// Parameters default to an empty object schema, which matches
+    /// BMO's current `get_time` (no inputs). Tools that accept
+    /// inputs can extend this by populating `parameters` via a future
+    /// dedicated tool method.
+    ///
+    /// Sorted by name so the JSON payload is byte-identical across
+    /// runs (helpful for cache diffing in production logs).
+    pub fn tools_hailo_json(&self) -> Vec<String> {
+        let mut entries = Vec::new();
+        for name in self.names() {
+            if let Some(t) = self.tools.get(name) {
+                let params = t.parameter_json_schema();
+                let desc = t.description();
+                let obj = serde_json::json!({
+                    "name": name,
+                    "description": desc,
+                    "parameters": params,
+                });
+                entries.push(serde_json::to_string(&obj)
+                    .unwrap_or_else(|_| "{\"name\":\"\"}".to_string()));
+            }
+        }
+        entries
     }
 
     /// Sorted list of tool names. We sort so the rendered prompt block

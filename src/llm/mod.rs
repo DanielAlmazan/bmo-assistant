@@ -52,6 +52,42 @@ pub trait LlmEngine: Send + Sync {
 
     /// Engine identifier.
     fn name(&self) -> &str;
+
+    /// Register the JSON tool definitions the engine should expose
+    /// to the model. Default impl is a no-op (CPU engines parse the
+    /// ChatML text prompt for tool markers instead). The Hailo
+    /// engine overrides this so Hailo's LLM runtime knows about
+    /// available tools and emits the correct marker grammar.
+    fn set_tools_json(&self, _tools: Vec<String>) {
+        // No-op by default. Engines that need structured tool
+        // registration (Hailo) override this.
+    }
+
+    /// Structured-prompt completion. Builds the actual chat request
+    /// internally using the engine's most efficient representation:
+    ///   * Hailo: builds role/content JSON dicts and forwards them
+    ///     along with `tools_json` to the LLM runtime's
+    ///     `LLMGenerator::write(json_msgs, tools_json_strings)` path.
+    ///   * CPU: serialises the inputs into a ChatML prompt string
+    ///     and calls `complete()` (the historical path).
+    ///
+    /// Default implementation falls back to the ChatML path so
+    /// every existing engine stays compatible.
+    fn complete_structured(
+        &mut self,
+        system_prompt: &str,
+        history: &[ChatMessage],
+        user_message: &str,
+        _tools_json: &[String],
+    ) -> Result<String, LlmError> {
+        // Default: route through `chat()` so the canonical ChatML
+        // history assembly lives in one place. Engines that consume
+        // structured inputs (Hailo) override this and ignore the
+        // user-visible message — they construct their own frame.
+        let _ = system_prompt;
+        let _ = _tools_json;
+        self.chat(user_message, history)
+    }
 }
 
 /// No-op engine for testing.

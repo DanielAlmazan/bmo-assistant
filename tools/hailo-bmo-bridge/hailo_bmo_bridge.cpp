@@ -11,14 +11,40 @@
 //
 // Protocol (length-prefixed binary over stdin/stdout)
 // ---------------------------------------------------
-// Each message on either stream is:
+// Each message starts with a single-byte `msg_type` discriminator:
 //
-//   [4 bytes BE uint32: N] [N bytes UTF-8]
+//   type = 0 (legacy text)
+//     [4 bytes BE uint32: N] [1 byte msg_type=0] [N bytes UTF-8]
+//     The payload is a raw text prompt that the shim passes through
+//     `generator->write(std::string)` unchanged. BMO used this mode
+//     historically (pre-July 2026) to ship ChatML strings.
 //
-// On stdin, the parent sends prompts (one per inference). On stdout,
-// the shim writes the model's full response followed by an immediate
-// flush, then loops. On EOF on stdin (or SIGTERM/SIGINT), the shim
-// cleans up VDevice + LLM and exits with status 0.
+//   type = 1 (Hailo-native structured)
+//     [4 bytes BE uint32: N] [1 byte msg_type=1] [payload of N bytes]
+//     The payload itself is itself length-prefixed:
+//
+//       [4 bytes BE uint32: N_ms][for each i: [4 bytes BE uint32 len][len bytes json_i]][4 bytes BE uint32: N_tools][for each j: [4 bytes BE uint32 len][len bytes tool_j]]
+//
+//     - `N_ms` is the number of role/content JSON dicts (system +
+//       alternating user/assistant + optional tool-result blocks).
+//       Each `json_i` looks like
+//         `{"role": "system", "content": "..."}` or
+//         `{"role": "user",   "content": "..."}` or
+//         `{"role": "assistant", "content": "..."}` or
+//         `{"role": "tool", "content": "..."}`.
+//     - `N_tools` is the number of tool definitions; `tool_j` looks
+//       like
+//         `{"name": "tool_name", "description": "...", "parameters": {...}}`.
+//
+//     The shim forwards the structured input to
+//     `generator->write(json_msgs, tools_json_strings)`. Hailo's LLM
+//     runtime applies the model's chat template internally; for
+//     Qwen2-1.5B-Instruct-Function-Calling-v1 this registers the tool
+//     definitions so the model emits the correct `tool_call` XML block.
+//
+// On stdout, the shim writes the model's full response followed by an
+// immediate flush, then loops. On EOF on stdin (or SIGTERM/SIGINT),
+// the shim cleans up VDevice + LLM and exits with status 0.
 //
 // stderr is reserved for human-readable logs.
 //
@@ -107,17 +133,40 @@ static bool read_u32_be(std::istream &in, uint32_t &out_v)
 // for any LLM prompt and well under typical OS pipe buffer limits.
 static constexpr std::size_t kMaxPromptBytes = 1u << 20;
 
-static bool read_msg(std::istream &in, std::string &out_payload)
+
+// Read one length-prefixed string. Returns false on EOF/error or
+// when the length exceeds kMaxPromptBytes (same bound as read_msg).
+static bool read_one_string(std::istream &in, std::string &out_str)
 {
     uint32_t len = 0;
     if (!read_u32_be(in, len)) return false;
     if (len > kMaxPromptBytes) {
-        std::cerr << "[hailo-bmo-bridge] prompt too large: " << len
-                  << " bytes (max " << kMaxPromptBytes << ")\n";
+        std::cerr << "[hailo-bmo-bridge] structured payload string too large: "
+                  << len << " bytes (max " << kMaxPromptBytes << ")\n";
         return false;
     }
-    out_payload.assign(len, '\0');
-    if (len > 0 && !read_exact(in, out_payload.data(), len)) return false;
+    if (len == 0) {
+        out_str.clear();
+        return true;
+    }
+    out_str.assign(len, '\0');
+    return read_exact(in, out_str.data(), len);
+}
+
+// Read N length-prefixed strings (N is uint32 BE). Useful for the
+// structured JSON message batch where the parent packs
+// (system+user+assistant+tool) into one wire payload.
+static bool read_n_strings(std::istream &in, std::vector<std::string> &out)
+{
+    uint32_t n = 0;
+    if (!read_u32_be(in, n)) return false;
+    out.clear();
+    out.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        std::string s;
+        if (!read_one_string(in, s)) return false;
+        out.push_back(std::move(s));
+    }
     return true;
 }
 
@@ -236,11 +285,65 @@ int main(int argc, char **argv)
     // ---- 3. Main loop: read prompt, generate, write response ----
     std::cin.tie(nullptr);
     while (!g_should_exit.load()) {
-        std::string prompt;
-        if (!read_msg(std::cin, prompt)) {
-            // EOF on stdin means parent closed the pipe. Clean exit.
+        // 4-byte length prefix (existing protocol header).
+        uint32_t total_len = 0;
+        if (!read_u32_be(std::cin, total_len)) {
+            break;  // EOF — parent closed the pipe.
+        }
+        if (total_len == 0 || total_len > kMaxPromptBytes) {
+            std::cerr << "[hailo-bmo-bridge] request envelope too large: "
+                      << total_len << " bytes (max " << kMaxPromptBytes << ")\n";
             break;
         }
+        // Read the envelope body so we can peek the msg_type byte.
+        std::string envelope;
+        envelope.assign(total_len, '\0');
+        if (total_len > 0 && !read_exact(std::cin, envelope.data(), total_len)) break;
+        if (envelope.empty()) {
+            std::cerr << "[hailo-bmo-bridge] empty envelope\n";
+            continue;
+        }
+        const uint8_t msg_type = static_cast<uint8_t>(envelope[0]);
+        const char *body = envelope.data() + 1;
+        const std::size_t body_len = envelope.size() - 1;
+
+        // Lightweight cursor over the envelope body. We wrap std::string
+        // by piping into a stringstream so we can reuse `read_*` helpers
+        // uniformly without bringing in a real buffer type.
+        std::stringstream body_stream;
+        body_stream.write(body, static_cast<std::streamsize>(body_len));
+        body_stream.tie(nullptr);
+
+        std::vector<std::string> json_msgs;
+        std::vector<std::string> tools_json;
+        std::string prompt;
+
+        if (msg_type == 0) {
+            // Legacy text path. Whole envelope body is the ChatML prompt.
+            prompt.assign(body, body_len);
+        } else if (msg_type == 1) {
+            // Structured path. Two length-prefixed batches: messages, tools.
+            if (!read_n_strings(body_stream, json_msgs)) {
+                std::cerr << "[hailo-bmo-bridge] failed to read structured "
+                          << "messages from envelope\n";
+                break;
+            }
+            if (!read_n_strings(body_stream, tools_json)) {
+                std::cerr << "[hailo-bmo-bridge] failed to read structured "
+                          << "tools from envelope\n";
+                break;
+            }
+            std::cerr << "[hailo-bmo-bridge] structured request: "
+                      << json_msgs.size() << " msgs, "
+                      << tools_json.size() << " tools\n";
+        } else {
+            std::cerr << "[hailo-bmo-bridge] unknown msg_type=" << msg_type
+                      << "; expected 0 (text) or 1 (structured)\n";
+            continue;
+        }
+        // Reusable: drop unused std::string prompt = ... after we extract
+        // msg_type==1 below. Keeping the `prompt` variable lets the rest
+        // of the loop stay unchanged below this block.
 
         // The Hailo API insists on only one generator at a time and
         // its lifetime is one generation. We tear it down and rebuild
@@ -267,7 +370,16 @@ int main(int argc, char **argv)
                       << clear_status << " (continuing anyway)\n";
         }
 
-        auto write_status = generator->write(prompt);
+        hailo_status write_status = HAILO_SUCCESS;
+        if (msg_type == 0) {
+            write_status = generator->write(prompt);
+        } else {
+            // msg_type == 1: structured JSON prompts with tool definitions.
+            // Empty tools vector is allowed — the model just won't emit
+            // tool calls — but BMO always sends at least one tool when
+            // LLM_ENGINE=hailo, so the empty case is rarely exercised.
+            write_status = generator->write(json_msgs, tools_json);
+        }
         if (write_status != HAILO_SUCCESS) {
             std::cerr << "[hailo-bmo-bridge] generator.write failed: "
                       << write_status << "\n";
