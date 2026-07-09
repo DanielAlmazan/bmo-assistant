@@ -76,6 +76,7 @@
 #include <hailo/vdevice.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -182,6 +183,7 @@ struct GenConfig {
     float    temperature;
     float    top_p;
     uint32_t top_k;
+    bool     rebuild_per_turn;
 };
 
 static GenConfig load_config()
@@ -196,11 +198,20 @@ static GenConfig load_config()
         if (!v || !*v) return def;
         return static_cast<float>(std::atof(v));
     };
+    auto env_bool = [](const char *name, bool def) {
+        const char *v = std::getenv(name);
+        if (!v || !*v) return def;
+        return !(std::strcmp(v, "0") == 0 ||
+                 std::strcmp(v, "false") == 0 ||
+                 std::strcmp(v, "FALSE") == 0 ||
+                 std::strcmp(v, "no")    == 0);
+    };
     return {
-        env_u32("HAILO_BMO_MAX_TOKENS",  256u),
-        env_f  ("HAILO_BMO_TEMPERATURE", 0.7f),
-        env_f  ("HAILO_BMO_TOP_P",       0.9f),
-        env_u32("HAILO_BMO_TOP_K",        40u),
+        env_u32 ("HAILO_BMO_MAX_TOKENS",        128u),
+        env_f   ("HAILO_BMO_TEMPERATURE",       0.7f),
+        env_f   ("HAILO_BMO_TOP_P",             0.9f),
+        env_u32 ("HAILO_BMO_TOP_K",             40u),
+        env_bool("HAILO_BMO_REBUILD_PER_TURN",  false),
     };
 }
 
@@ -230,6 +241,7 @@ int main(int argc, char **argv)
               << " temp="        << cfg.temperature
               << " top_p="       << cfg.top_p
               << " top_k="       << cfg.top_k
+              << " rebuild_per_turn=" << (cfg.rebuild_per_turn ? "true" : "false")
               << "\n";
 
     // ---- 1. Boot VDevice + LLM ----
@@ -345,11 +357,14 @@ int main(int argc, char **argv)
         // msg_type==1 below. Keeping the `prompt` variable lets the rest
         // of the loop stay unchanged below this block.
 
-        // The Hailo API insists on only one generator at a time and
-        // its lifetime is one generation. We tear it down and rebuild
-        // per request — `params` carries the same defaults across all
-        // calls. ~5 s of warm-up per generation, paid once per BMO
-        // reply. See notes at the top.
+        auto t_turn_start = std::chrono::steady_clock::now();
+
+        // The Hailo API used to insist on only one generator at a time
+        // and lifetime-of-one-generation, but `clear_context` + `write`
+        // + `generate` on the same instance works reliably on
+        // `Qwen2-1.5B-Instruct-Function-Calling-v1` HEF (validated
+        // 2026-07-09, see `HAILO_BMO_REBUILD_PER_TURN` below). We keep
+        // `params` stable across calls and re-use the generator.
         //
         // Before each write we also call `LLM::clear_context()` to
         // wipe the Hailo LLM's internal KV cache. The chat history
@@ -369,6 +384,7 @@ int main(int argc, char **argv)
             std::cerr << "[hailo-bmo-bridge] clear_context failed: "
                       << clear_status << " (continuing anyway)\n";
         }
+        auto t_after_clear = std::chrono::steady_clock::now();
 
         hailo_status write_status = HAILO_SUCCESS;
         if (msg_type == 0) {
@@ -380,6 +396,7 @@ int main(int argc, char **argv)
             // LLM_ENGINE=hailo, so the empty case is rarely exercised.
             write_status = generator->write(json_msgs, tools_json);
         }
+        auto t_after_write = std::chrono::steady_clock::now();
         if (write_status != HAILO_SUCCESS) {
             std::cerr << "[hailo-bmo-bridge] generator.write failed: "
                       << write_status << "\n";
@@ -393,6 +410,7 @@ int main(int argc, char **argv)
         }
 
         auto comp_exp = generator->generate();
+        auto t_after_generate_call = std::chrono::steady_clock::now();
         if (!comp_exp) {
             std::cerr << "[hailo-bmo-bridge] generate failed: "
                       << comp_exp.status() << "\n";
@@ -422,24 +440,58 @@ int main(int argc, char **argv)
             auto next = completion.read();
             if (next) response += next.value();
         }
+        auto t_after_decode = std::chrono::steady_clock::now();
+
+        // Per-call timing breakdown (stderr — disabled by default,
+        // enable with HAILO_BMO_TRACE=1).
+        if (std::getenv("HAILO_BMO_TRACE")) {
+            auto ms = [](auto a, auto b) {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+            };
+            std::cerr << "[hailo-bmo-bridge] trace turn: clear=" << ms(t_turn_start, t_after_clear)
+                      << " write="     << ms(t_after_clear,  t_after_write)
+                      << " gen_call="  << ms(t_after_write,  t_after_generate_call)
+                      << " decode="    << ms(t_after_generate_call, t_after_decode)
+                      << " total="     << ms(t_turn_start,   t_after_decode)
+                      << " resp_bytes=" << response.size() << "\n";
+        }
+        (void)t_after_clear; (void)t_after_write; (void)t_after_generate_call; (void)t_after_decode;
 
         if (!write_msg(std::cout, response)) {
             std::cerr << "[hailo-bmo-bridge] stdout write failed; exiting\n";
             break;
         }
 
-        // Reset the generator for the next prompt. The Hailo API
-        // requires a fresh generator per generation. LLMGenerator's
-        // move-assignment is deleted, so we have to destroy the old
-        // one (via reset/emplace on the optional) before emplacing.
-        generator.reset();
-        auto fresh = llm.create_generator(params);
-        if (!fresh) {
-            std::cerr << "[hailo-bmo-bridge] generator rebuild failed; "
-                      << "shutting down\n";
-            break;
+        // Per-turn generator lifecycle.
+        //
+        // Default (HAILO_BMO_REBUILD_PER_TURN=0, false):
+        //     Reuse the same LLMGenerator across requests. The next
+        //     iteration's `clear_context()` wipes the LLM's internal
+        //     KV cache, and `generator->write()` rewrites the next
+        //     prompt — same instance, fresh state. This avoids the
+        //     ~3-5 s LLMGenerator warm-up we used to pay per BMO
+        //     turn (saw 7+ s per turn in baseline benchmark on
+        //     2026-07-09 before this flag landed).
+        //
+        // Legacy / fallback (HAILO_BMO_REBUILD_PER_TURN=1, true):
+        //     Destroy + recreate the generator per turn. Useful as
+        //     a safety net if reuse starts producing unexpected
+        //     outputs (e.g. a future HEF that doesn't tolerate
+        //     reuse). We keep the fallback intact so we can flip
+        //     back instantly via env var without recompiling.
+        if (cfg.rebuild_per_turn) {
+            generator.reset();
+            auto fresh = llm.create_generator(params);
+            if (!fresh) {
+                std::cerr << "[hailo-bmo-bridge] generator rebuild failed; "
+                          << "shutting down\n";
+                break;
+            }
+            generator.emplace(std::move(fresh.value()));
         }
-        generator.emplace(std::move(fresh.value()));
+        // Else: leave the generator alive. The next loop iteration
+        // calls `clear_context()` + `write()` + `generate()` on it
+        // directly.
     }
 
     if (g_should_exit.load()) {
