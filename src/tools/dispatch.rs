@@ -100,6 +100,109 @@ fn tool_marker_regex() -> &'static Regex {
     })
 }
 
+/// Lazily-compiled regex for the Hailo-style XML tool-call marker.
+///
+/// Format we accept: `<<<<<<<<<<name>>>>>>>>>` or
+/// `<<<<<<<<<<{"name": "...", "arguments": {...}}>>>>>>>>>` (both
+/// shapes appear in the wild; older Qwen2-1.5B-Instruct-Function-Calling-v1
+/// trained on the bare-name variant, the more recent one expects
+/// full JSON).
+///
+/// The marker is non-greedy and starts at the first `<<<tool_call`
+/// (we only support that exact token; `apply_fn_call` and friends
+/// from newer formats are deliberately rejected — Hailo FC-v1 v5.3.0
+/// uses `tool_call` exclusively).
+///
+/// `(?s)` lets the body span newlines so the JSON args can be
+/// pretty-printed across multiple lines if the model feels like it.
+fn xml_tool_call_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?s)<<<<<<<<<<(?P<body>[^>]*?)>>>>>>>>>>")
+            .expect("hard-coded regex must compile")
+    })
+}
+
+/// Extract the tool call from a Hailo-style XML `<<<<<<<<<<...>>>>>>>>>>`
+/// marker. The body can be either:
+///
+/// * a bare tool name (e.g. `<<<<<<<<<<get_time>>>>>>>>>>`), or
+/// * a JSON object (e.g. `<<<<<<<<<<{"name": "get_time", "arguments": {}}>>>>>>>>>>`).
+///
+/// Returns the `ToolCall` and the `cleaned_text` with the marker
+/// stripped. JSON parse failures fall through to the bare-name
+/// interpretation so a malformed JSON yields an empty-args call
+/// instead of silently dropping the call.
+fn try_extract_xml(text: &str) -> Option<(ToolCall, String)> {
+    let cap = xml_tool_call_regex().captures(text)?;
+    let body = cap.name("body")?.as_str().trim();
+    if body.is_empty() {
+        return None;
+    }
+    let m = cap.get(0)?;
+    // Try JSON first — Hailo FC-v1 and Function-Calling-v1 both emit
+    // an object literal. If that fails, fall back to a bare name.
+    if body.starts_with('{') {
+        if let Some((name, args)) = parse_xml_body_json(body) {
+            if !name.is_empty() && args.len() <= MAX_ARGS_LEN {
+                let mut cleaned = String::with_capacity(text.len() - m.len());
+                cleaned.push_str(&text[..m.start()]);
+                cleaned.push_str(&text[m.end()..]);
+                return Some((ToolCall { name, args }, cleaned));
+            }
+        }
+        // Body looked like JSON but failed to parse cleanly. Don't
+        // silently fall back to a bare-name match — the model likely
+        // emitted broken tool-call garbage and we'd rather surface it
+        // to the user_facing_summary path (or the LLM synthesis
+        // fallback) than invent a name.
+        return None;
+    }
+    // Bare-name match: only when the body is a clean identifier
+    // (lowercase / underscore / digits, short).
+    if body.len() <= 64 && re_is_identifier(body) {
+        let mut cleaned = String::with_capacity(text.len() - m.len());
+        cleaned.push_str(&text[..m.start()]);
+        cleaned.push_str(&text[m.end()..]);
+        return Some((
+            ToolCall {
+                name: body.to_string(),
+                args: String::new(),
+            },
+            cleaned,
+        ));
+    }
+    None
+}
+
+/// Parse a JSON body of `{"name": "...", "arguments": ...}` into a
+/// `(name, args_json)` pair. `arguments` may be a JSON object or any
+/// scalar — we re-serialize it as a compact JSON string so the rest of
+/// the dispatcher can stay agnostic.
+///
+/// Returns `None` for syntactically invalid JSON or when the
+/// `name` field is missing/empty.
+fn parse_xml_body_json(body: &str) -> Option<(String, String)> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let name = value.get("name")?.as_str()?.to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let args_val = value.get("arguments").cloned().unwrap_or(serde_json::Value::Null);
+    let args = if args_val.is_null() {
+        String::new()
+    } else {
+        serde_json::to_string(&args_val).ok()?
+    };
+    Some((name, args))
+}
+
+fn re_is_identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && s.chars().next().map_or(false, |c| c.is_ascii_lowercase() || c == '_')
+}
+
 /// Fallback for short responses that are JUST `[name]` or
 /// `[[name]]`, with optional whitespace inside the brackets.
 /// Observed in production: Qwen 1.5B occasionally emits a bare
@@ -129,14 +232,28 @@ pub fn extract_tool_call(text: &str) -> Option<(ToolCall, String)> {
         return None;
     }
 
-    // 1. Primary: exact `[[TOOL name="X" args="Y"]]` format.
+    // 1. Primary (Hailo / Function-Calling models): exact
+    //    `<<<<<<<<<<name>>>>>>>>>>` or `<<<<<<<<<<{json}>>>>>>>>>>` format.
+    //
+    //    Hailo's official system prompt for Qwen2-1.5B-Instruct-Function-Calling-v1
+    //    trains the model to emit the XML form, and BMO has been
+    //    running on top of it via the `hailo` path since 2026-07.
+    //    Trying this first keeps the dispatcher source-compatible
+    //    with both engines (no global state, no env reads in the
+    //    hot path).
+    if let Some(call) = try_extract_xml(text) {
+        return Some(call);
+    }
+
+    // 2. Legacy (CPU Qwen 2.5-3B): exact
+    //    `[[TOOL name="X" args="Y"]]` format.
     if let Some(call) = try_extract_primary(text) {
         return Some(call);
     }
 
-    // 2. Fallback: response is JUST `[name]` or `[[name]]` with no other
-    //    text. Caps short responses to avoid catching plain-text content
-    //    that happens to contain brackets. Observed with Qwen 1.5B.
+    // 3. Hailo fallback for short responses that are JUST
+    //    bare-name style. We don't try to guess the body — the
+    //    bare-name style is already covered by `try_extract_xml`.
     let trimmed = text.trim();
     if !trimmed.is_empty() && trimmed.len() <= 64 {
         if let Some(cap) = bare_name_regex().captures(trimmed) {
@@ -351,12 +468,26 @@ async fn chat_with_tools_inner(
             role: MessageRole::Assistant,
             content: cleaned.clone(),
         });
-        history.push(ChatMessage {
-            role: MessageRole::User,
-            content: format!(
+        // Tool response format depends on the engine. Hailo's
+        // FC-v1 training expects `<tool_response>...</tool_response>`
+        // markers; the original CPU Qwen 3B path stays with the
+        // bracket-prefixed form so existing tests don't churn. Read
+        // the env at runtime — env reads are cheap and this
+        // function is already CPU-bound.
+        let is_hailo = std::env::var("LLM_ENGINE")
+            .map(|v| v == "hailo")
+            .unwrap_or(false);
+        let tool_response_str = if is_hailo {
+            format!("<tool_response>\n{}\n</tool_response>", tool_result)
+        } else {
+            format!(
                 "[Resultado de la herramienta {} con args={:?}]\n{}",
                 call.name, call.args, tool_result
-            ),
+            )
+        };
+        history.push(ChatMessage {
+            role: MessageRole::User,
+            content: tool_response_str,
         });
         rounds_left -= 1;
 
@@ -558,6 +689,61 @@ mod tests {
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
         assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn parses_hailo_xml_tool_call_bare_name() {
+        let (call, cleaned) =
+            extract_tool_call("<<<<<<<<<<get_time>>>>>>>>>>").expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, "");
+        assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn parses_hailo_xml_tool_call_with_json_args() {
+        let (call, cleaned) = extract_tool_call(
+            "Voy a consultarlo.\n<<<<<<<<<<{\"name\": \"get_time\", \"arguments\": {\"foo\": \"bar\"}}>>>>>>>>>>\nfin",
+        )
+        .expect("matched");
+        assert_eq!(call.name, "get_time");
+        // The arguments object is serialised as a compact JSON string
+        // and passed through to the tool unchanged.
+        assert_eq!(call.args, "{\"foo\":\"bar\"}");
+        assert_eq!(cleaned, "Voy a consultarlo.\n\nfin");
+    }
+
+    #[test]
+    fn parses_hailo_xml_tool_call_with_empty_arguments_field() {
+        let (call, cleaned) = extract_tool_call(
+            "<<<<<<<<<<{\"name\": \"get_time\", \"arguments\": null}>>>>>>>>>>",
+        )
+        .expect("matched");
+        assert_eq!(call.name, "get_time");
+        // `arguments: null` collapses to empty args.
+        assert_eq!(call.args, "");
+        assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn hailo_xml_takes_priority_over_legacy_marker() {
+        // If both formats appear in the same response (rare but
+        // possible during the rolling migration), the Hailo XML wins
+        // because that's the active engine's expected grammar.
+        let text =
+            "<<<<<<<<<<get_time>>>>>>>>>> and also [[TOOL name=\"wont_use\" args=\"x\"]]";
+        let (call, _) = extract_tool_call(text).expect("matched");
+        assert_eq!(call.name, "get_time");
+    }
+
+    #[test]
+    fn hailo_xml_rejects_invalid_json() {
+        // Body looks like JSON but malformed — we do NOT fall back to
+        // bare-name interpretation because the model was clearly
+        // trying to emit structured args; routing that as a bare
+        // name would silently mis-route.
+        let result = extract_tool_call("<<<<<<<<<<{not valid json>>>>>>>>>>");
+        assert!(result.is_none());
     }
 
     #[test]

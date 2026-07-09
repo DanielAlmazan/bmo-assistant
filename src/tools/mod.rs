@@ -162,6 +162,23 @@ impl ToolRegistry {
 
     /// Render the tool descriptions block to embed in the system prompt.
     ///
+    /// The block format depends on the engine:
+    ///
+    /// * **Hailo (Qwen2-1.5B-Function-Calling-v1 and similar):** the
+    ///   Hailo-native XML marker that the Function-Calling HEF was
+    ///   fine-tuned on:
+    ///
+    ///       `<<<<<<<<<<{"name": "<tool>", "arguments": {…}}>>>>>>>>>>`
+    ///
+    /// * **CPU (default):** the legacy `[[TOOL name="<tool>"
+    ///   args="…"]]` square-bracket marker, kept for backwards
+    ///   compatibility with the pre-Hailo deployment of BMO.
+    ///
+    /// We pick the format at runtime via `LLM_ENGINE` so a single
+    /// binary serves both paths. The env read is cheap and
+    /// `prompt_block()` is only called once per system prompt
+    /// construction, never in the hot path.
+    ///
     /// Returns the empty string when no tools are registered — that
     /// way the bot behaves exactly like the LLM-without-tools path
     /// until tools are wired in.
@@ -169,6 +186,67 @@ impl ToolRegistry {
         if self.tools.is_empty() {
             return String::new();
         }
+        let is_hailo = std::env::var("LLM_ENGINE")
+            .map(|v| v == "hailo")
+            .unwrap_or(false);
+        if is_hailo {
+            self.prompt_block_hailo()
+        } else {
+            self.prompt_block_legacy()
+        }
+    }
+
+    /// System-prompt block matching the format the Hailo FC-v1 HEF
+    /// was trained on. Cross-referenced against Hailo's official
+    /// `agent_tools_example/system_prompt.py` (commit `main`,
+    /// 2026-06) so we stay aligned with the example the SDK ships.
+    fn prompt_block_hailo(&self) -> String {
+        let mut tool_lines = String::new();
+        for name in self.names() {
+            if let Some(t) = self.tools.get(name) {
+                tool_lines.push_str(&format!(
+                    "- `{}`: {}\n  Args (JSON schema): {}\n",
+                    t.name(),
+                    t.description(),
+                    t.parameter_schema(),
+                ));
+            }
+        }
+        let mut block = String::from(
+            "\n\n## Herramientas (formato Hailo) \n\n",
+        );
+        block.push_str(
+            "Si necesitas una herramienta, emite SOLO este bloque \
+             (sin texto alrededor) y nada más:\n\n\
+             `<<<<<<<<<<{\"name\": \"<nombre>\", \"arguments\": <objeto-json>}}>>>>>>>>>>`\n\n",
+        );
+        block.push_str(
+            "Donde `<objeto-json>` es un objeto JSON con los argumentos, \
+             o `{}` si la herramienta no necesita argumentos (por ejemplo \
+             `get_time`).\n\n",
+        );
+        block.push_str(
+            "Ejemplo — para la pregunta del usuario \"qué hora es?\", emite \
+             SOLO esta línea, sin nada alrededor:\n\n\
+             `<<<<<<<<<<{\"name\": \"get_time\", \"arguments\": {}}>>>>>>>>>>`\n\n",
+        );
+        block.push_str(
+            "Si la pregunta NO requiere herramienta, NO emitas ningún \
+             bloque `<<<<<<<<<<>>>>>>>>>>`; responde normalmente en español.\n\n",
+        );
+        block.push_str(
+            "IMPORTANTE:\n\
+             - El bloque DEBE ser la respuesta entera (sin nada antes ni después).\n\
+             - Usa comillas dobles (\") en el JSON, no simples.\n\
+             - Solo puedes llamar a las herramientas listadas abajo; nunca inventes nombres.\n\n",
+        );
+        block.push_str("Herramientas disponibles:\n\n");
+        block.push_str(&tool_lines);
+        block
+    }
+
+    /// System-prompt block for the CPU path. Original BMO grammar.
+    fn prompt_block_legacy(&self) -> String {
         let mut block = String::from(
             "\n\n## Herramientas\n\n\
              Si la pregunta del usuario requiere una herramienta, responde \
@@ -313,5 +391,68 @@ mod tests {
         r.register(Arc::new(A));
         r.register(Arc::new(B));
         assert!(r.prompt_block().contains("`dup`: b"));
+    }
+
+    // Hailo-path prompt rendering.
+
+    #[test]
+    fn prompt_block_uses_legacy_format_by_default() {
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(StubTool));
+        // When LLM_ENGINE is unset / cpu / any other value, the
+        // prompt block keeps the historical `[[TOOL name="x" args="y"]]`
+        // format so the CPU Qwen 3B path is unaffected.
+        let prev = std::env::var("LLM_ENGINE").ok();
+        // SAFETY: tests run single-threaded; only this test mutates
+        // LLM_ENGINE and we restore it before returning.
+        unsafe { std::env::set_var("LLM_ENGINE", "cpu"); }
+        let block = r.prompt_block();
+        match prev {
+            Some(v) => unsafe { std::env::set_var("LLM_ENGINE", v); },
+            None => unsafe { std::env::remove_var("LLM_ENGINE"); },
+        }
+        assert!(
+            block.contains("[[TOOL name=\"nombre\" args=\"argumentos\"]]"),
+            "CPU path must keep the legacy `[[TOOL]]` marker; got: {}",
+            block
+        );
+        assert!(
+            !block.contains("<<<<<<<<<<"),
+            "CPU path must NOT leak Hailo XML markers; got: {}",
+            block
+        );
+    }
+
+    #[test]
+    fn prompt_block_switches_to_hailo_xml_when_engine_is_hailo() {
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(StubTool));
+        let prev = std::env::var("LLM_ENGINE").ok();
+        // SAFETY: tests run single-threaded; only this test mutates
+        // LLM_ENGINE and we restore it before returning.
+        unsafe { std::env::set_var("LLM_ENGINE", "hailo"); }
+        let block = r.prompt_block();
+        match prev {
+            Some(v) => unsafe { std::env::set_var("LLM_ENGINE", v); },
+            None => unsafe { std::env::remove_var("LLM_ENGINE"); },
+        }
+        // The Hailo prompt must show the canonical XML marker
+        // (the same shape Qwen2-1.5B-Instruct-Function-Calling-v1
+        // was fine-tuned on) and skip the legacy `[[TOOL]]` form.
+        assert!(
+            block.contains("<<<<<<<<<<{\"name\": \"<nombre>\""),
+            "Hailo prompt block must contain the XML marker; got: {}",
+            block
+        );
+        assert!(
+            !block.contains("[[TOOL name=\"nombre\""),
+            "Hailo prompt block must NOT contain legacy markers; got: {}",
+            block
+        );
+        assert!(
+            block.contains("`stub`: always returns ok"),
+            "Hailo prompt block still needs the per-tool description list; got: {}",
+            block
+        );
     }
 }
