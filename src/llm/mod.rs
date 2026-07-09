@@ -127,6 +127,26 @@ impl ConversationManager {
         }
     }
 
+    /// Create a ConversationManager whose history cap comes from the
+    /// `BMO_MAX_HISTORY` env var (default 8 messages = 4 turns).
+    ///
+    /// Production regression 2026-07-09: the previous hardcoded cap
+    /// of 20 messages with the FC-v1 1.5B HEF caused the model to
+    /// degenerate into repeating its own previous sentence on long
+    /// sessions — prefill grew past a few hundred tokens and attention
+    /// drifted. 8 messages fits the typical "saludo -> herramienta ->
+    /// pregunta -> respuesta -> herramienta" micro-session with room
+    /// to spare, while keeping prefill short enough for the small
+    /// model.
+    pub fn from_env(system_prompt: String) -> Self {
+        let max = std::env::var("BMO_MAX_HISTORY")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| *n >= 1)
+            .unwrap_or(8);
+        Self::new(system_prompt, max)
+    }
+
     /// Add a user message to the chat history.
     pub fn add_user_message(&mut self, content: String) {
         self.history.push(ChatMessage {
@@ -212,5 +232,23 @@ mod tests {
         let result = engine.chat("hola", &[]).unwrap();
         assert!(result.is_empty());
         assert_eq!(engine.name(), "noop");
+    }
+
+    #[test]
+    fn test_from_env_caps_trim() {
+        // The cap comes through ConversationManager::history(); the
+        // public surface is via `from_env` -> new(_, max). Verify
+        // the env var path by exercising trim behaviour.
+        let prev = std::env::var("BMO_MAX_HISTORY").ok();
+        unsafe { std::env::set_var("BMO_MAX_HISTORY", "4"); }
+        let mut mgr = ConversationManager::from_env("p".into());
+        for i in 0..10 {
+            mgr.add_user_message(format!("u{i}"));
+        }
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BMO_MAX_HISTORY", v); },
+            None => unsafe { std::env::remove_var("BMO_MAX_HISTORY"); },
+        }
+        assert_eq!(mgr.history().len(), 4, "BMO_MAX_HISTORY=4 must cap at 4");
     }
 }

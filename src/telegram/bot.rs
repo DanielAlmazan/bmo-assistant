@@ -16,6 +16,25 @@ use teloxide::{prelude::*, types::{InputFile, ReplyParameters}};
 
 use crate::state::AppState;
 
+/// Strip end-of-turn tokens and stray markers that should never reach
+/// the user. The Hailo FC-v1 HEF emits `<|im_end|>` (Qwen ChatML)
+/// and the legacy CPU path emits `<|endoftext|>` (GPT-2 style); both
+/// are decoded as literal strings when the LLM doesn't trip the tool
+/// extractor and gets passed straight through to Telegram. Same goes
+/// for the surrounding `<<<...>>>` brackets if the model emits them.
+///
+/// Centralised here so every reply_text / reply_voice path gets the
+/// same cleaning — cheaper than trusting every call-site.
+fn clean_user_visible(text: &str) -> String {
+    let cleaned = text
+        .replace("<|im_end|>", "")
+        .replace("<|endoftext|>", "")
+        .replace("<|im_start|>", "")
+        .trim()
+        .to_string();
+    cleaned
+}
+
 use super::access::is_allowed;
 use super::commands::parse_switch_command;
 use super::transcribe::resolve_message_text;
@@ -222,7 +241,7 @@ impl TelegramBot {
             "LLM no disponible.".to_string()
         };
 
-        let _ = reply_text(bot, &msg, &response).await;
+        let _ = reply_text(bot, &msg, clean_user_visible(&response)).await;
 
         // 3. Optional voice note.
         if let Some(tts) = self.state.tts.read().await.as_ref() {

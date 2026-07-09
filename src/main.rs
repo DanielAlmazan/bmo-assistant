@@ -141,7 +141,7 @@ let app_state = Arc::new(AppState::with_tools(tools_registry));
     };
 
     // Share LLM with web UI chat
-    let conv = llm::ConversationManager::new(config.llm.system_prompt.clone(), 20);
+    let conv = llm::ConversationManager::from_env(config.llm.system_prompt.clone());
     *app_state.llm.write().await = Some(state::LlmHandle {
         engine: llm.clone(),
         conv: std::sync::Mutex::new(conv),

@@ -235,11 +235,50 @@ impl ToolRegistry {
         let is_hailo = std::env::var("LLM_ENGINE")
             .map(|v| v == "hailo")
             .unwrap_or(false);
-        if is_hailo {
+        // Production regression 2026-07-09: with the verbose FC-v1
+        // instructions overlaid on BMO's persona, the model started
+        // firing `get_time` for every input ("Hola!" → tool call). The
+        // verbose block stays the default for now; this minimal one
+        // is the production opt-in. Shows the model the registered
+        // tools by name + one-line description so it can answer
+        // questions like "what can you do?" honestly, without
+        // dictating when/how to emit tool calls.
+        let minimal = std::env::var("HAILO_LLM_MINIMAL_PROMPT")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
+        if is_hailo && minimal {
+            self.prompt_block_hailo_minimal()
+        } else if is_hailo {
             self.prompt_block_hailo()
         } else {
             self.prompt_block_legacy()
         }
+    }
+
+    /// Compact catalogue-only block for the Hailo path. Lists each
+    /// tool by name + one-line description; skips the FC-v1 emission
+    /// examples entirely. Combined with the FC-v1 structured
+    /// `tools_json` argument the runtime supplies, the model knows
+    /// what tools exist and can call them via the standard FC-v1
+    /// template; the verbose block was duplicating that with prose
+    /// instructions the model was ignoring (and worse, over-firing).
+    fn prompt_block_hailo_minimal(&self) -> String {
+        if self.tools.is_empty() {
+            return String::new();
+        }
+        let mut tool_lines = String::new();
+        for name in self.names() {
+            if let Some(t) = self.tools.get(name) {
+                tool_lines.push_str(&format!("- `{}`: {}\n", t.name(), t.description()));
+            }
+        }
+        format!(
+            "\n\n## Herramientas disponibles\n\n{}\n\
+             Úsalas solo cuando el usuario lo pida de forma explícita. \
+             Si el usuario saluda, charlar, o no pide una herramienta, \
+             responde normalmente en español sin invocar ninguna.\n",
+            tool_lines
+        )
     }
 
     /// System-prompt block matching the format the Hailo FC-v1 HEF
@@ -499,6 +538,79 @@ mod tests {
             block.contains("`stub`: always returns ok"),
             "Hailo prompt block still needs the per-tool description list; got: {}",
             block
+        );
+    }
+
+    #[test]
+    fn prompt_block_hailo_minimal_lists_tools_without_instructions() {
+        // 2026-07-09: the verbose FC-v1 block over-uses tools
+        // (Hola! → get_time). The minimal path lists tools by name
+        // + short description, no emission instructions.
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(StubTool));
+        let prev_engine = std::env::var("LLM_ENGINE").ok();
+        let prev_min = std::env::var("HAILO_LLM_MINIMAL_PROMPT").ok();
+        unsafe {
+            std::env::set_var("LLM_ENGINE", "hailo");
+            std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", "1");
+        }
+        let block = r.prompt_block();
+        match prev_engine {
+            Some(v) => unsafe { std::env::set_var("LLM_ENGINE", v); },
+            None => unsafe { std::env::remove_var("LLM_ENGINE"); },
+        }
+        match prev_min {
+            Some(v) => unsafe { std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", v); },
+            None => unsafe { std::env::remove_var("HAILO_LLM_MINIMAL_PROMPT"); },
+        }
+        assert!(block.contains("- `stub`: always returns ok"),
+            "minimal block must list the tool; got: {block:?}");
+        assert!(!block.contains("<<<<<<<<<<"),
+            "minimal block must NOT contain the emission example; got: {block:?}");
+        assert!(!block.contains("[[TOOL"),
+            "minimal block must NOT contain legacy markers; got: {block:?}");
+    }
+
+    #[test]
+    fn prompt_block_minimal_when_hailo_env_flag_is_set() {
+        // HAILO_LLM_MINIMAL_PROMPT is the escape hatch from the
+        // 2026-07-09 regression where concatenating the verbose
+        // FC-v1 instruction block made the model call get_time on
+        // every input. With the flag set, prompt_block() emits the
+        // catalogue-only block: tool name + description, but no
+        // emission examples. Tool use judgement then comes from
+        // BMO's persona + the runtime's structured-message template.
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(StubTool));
+        let prev_engine = std::env::var("LLM_ENGINE").ok();
+        let prev_min = std::env::var("HAILO_LLM_MINIMAL_PROMPT").ok();
+        unsafe {
+            std::env::set_var("LLM_ENGINE", "hailo");
+            std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", "1");
+        }
+        let block = r.prompt_block();
+        // restore
+        match prev_engine {
+            Some(v) => unsafe { std::env::set_var("LLM_ENGINE", v); },
+            None => unsafe { std::env::remove_var("LLM_ENGINE"); },
+        }
+        match prev_min {
+            Some(v) => unsafe { std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", v); },
+            None => unsafe { std::env::remove_var("HAILO_LLM_MINIMAL_PROMPT"); },
+        }
+        // Catalogue list survives the trimming.
+        assert!(
+            block.contains("- `stub`: always returns ok"),
+            "minimal block must list the tool; got: {block:?}"
+        );
+        // Verbose-emission instructions are gone.
+        assert!(
+            !block.contains("<<<<<<<<<<"),
+            "minimal block must drop emission examples; got: {block:?}"
+        );
+        assert!(
+            !block.contains("[[TOOL"),
+            "minimal block must drop legacy markers; got: {block:?}"
         );
     }
 }

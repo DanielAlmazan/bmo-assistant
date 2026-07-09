@@ -36,10 +36,7 @@ impl Orchestrator {
         llm: Arc<std::sync::Mutex<dyn LlmEngine>>,
         tts: TtsClient,
     ) -> Self {
-        let conversation = ConversationManager::new(
-            config.llm.system_prompt.clone(),
-            20,
-        );
+        let conversation = ConversationManager::from_env(config.llm.system_prompt.clone());
         let model_dir = config.llm.model_path.parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("/tmp/bmo-ai/models"));
