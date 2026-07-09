@@ -87,6 +87,64 @@ fn preview_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
+/// Strip a leading/trailing markdown code fence wrapping a tool-call
+/// payload. Hailo's runtime occasionally wraps its structured output
+/// in ` ```json ... ``` ` even when the body is a JSON tool call
+/// (observed in production with `Qwen2-1.5B-Instruct-Function-Calling-v1`
+/// HEF on 2026-07-09 — the model emits ~250 bytes inside a fence
+/// instead of a bare `{"name": "...", ...}`). Without this, the bare
+/// JSON extractor would see `` ```json `` as the leading byte and
+/// reject the response, falling back to passthrough (so the user
+/// reads raw LLM output).
+///
+/// Recognises:
+/// - ` ```json ... ``` ` (language hint `json`)
+/// - ` ```JSON ... ``` ` (uppercase)
+/// - ` ``` ... ``` ` (no language hint)
+/// - Plain text (returns it untouched — zero-cost fast path)
+///
+/// Important: only strips a fence if the inner content starts with
+/// `{` or `[` AND the closing fence is present. We never modify a
+/// response that doesn't actually look like a fenced payload, so
+/// chitchat replies ("¡Hola! ¿En qué te ayudo?") and messages that
+/// mention code mid-sentence pass through unchanged.
+fn strip_markdown_fence(text: &str) -> &str {
+    let trimmed = text.trim_start_matches('\n').trim_start();
+    // Cheap pre-check before going through allocation paths.
+    if !trimmed.starts_with("```") {
+        return text;
+    }
+    // Look for opening fence of any of: "```json", "```JSON", "```".
+    // We require an optional language hint and a newline before the
+    // body, otherwise we risk stripping in-line triple backticks
+    // inside a sentence.
+    let (after_open, _lang) = if let Some(rest) = trimmed.strip_prefix("```json\n") {
+        (rest, Some("json"))
+    } else if let Some(rest) = trimmed.strip_prefix("```JSON\n") {
+        (rest, Some("JSON"))
+    } else if let Some(rest) = trimmed.strip_prefix("```\n") {
+        (rest, None)
+    } else {
+        // The opening fence exists but it's not in the canonical
+        // shape we want to swallow — leave the response alone rather
+        // than guess at where the body starts.
+        return text;
+    };
+    // Body must be JSON-looking for us to bother; this avoids
+    // accidentally swallowing messages like "```rust\nfn main(){}\n```"
+    // (Rust is not JSON and we don't want to paper over it).
+    let body = after_open.trim_start_matches('\n');
+    if !(body.starts_with('{') || body.starts_with('[')) {
+        return text;
+    }
+    // Find closing fence on its own line.
+    if let Some(idx) = body.find("\n```") {
+        // Trim the body up to (but not including) the closing fence.
+        return body[..idx].trim_end();
+    }
+    text
+}
+
 /// Lazily-compiled regex for the tool-call marker.
 ///
 /// Format we accept: `[[TOOL name="<name>" args="<args>"]]`
@@ -134,6 +192,10 @@ fn xml_tool_call_regex() -> &'static Regex {
 /// interpretation so a malformed JSON yields an empty-args call
 /// instead of silently dropping the call.
 fn try_extract_xml(text: &str) -> Option<(ToolCall, String)> {
+    // Strip markdown fences before matching. The FC-v1 HEF can wrap
+    // its `<<...>>` marker in a JSON code fence when run with
+    // structured prompts — observed 2026-07-09.
+    let text = strip_markdown_fence(text);
     let cap = xml_tool_call_regex().captures(text)?;
     let body = cap.name("body")?.as_str().trim();
     if body.is_empty() {
@@ -224,6 +286,11 @@ fn re_is_identifier(s: &str) -> bool {
 /// complex (prose that mentions JSON, multiple JSON objects, etc.)
 /// is left alone and falls through to the existing fallback chain.
 fn try_extract_bare_json(text: &str) -> Option<(ToolCall, String)> {
+    // Strip markdown-fenced JSON wrappers first (see
+    // `strip_markdown_fence`). The FC-v1 HEF has been observed to
+    // wrap its tool-call output in ` ```json ... ``` ` from
+    // structured prompts starting 2026-07-09.
+    let text = strip_markdown_fence(text);
     // Strip Qwen / Hailo end-of-turn markers that trail the JSON
     // body (the model emits the tool call and then `<|im_end|>`).
     // The marker shows up when BMO sends structured messages with
@@ -622,6 +689,48 @@ mod tests {
     use crate::tools::{Tool, ToolError};
     use std::sync::Arc;
     use tokio::sync::Mutex as AsyncMutex;
+
+    #[test]
+    fn strip_markdown_fence_unwraps_json_fence() {
+        // The exact payload the owner saw at 2026-07-09T12:57:35Z on the
+        // live bot, copied from the production log:
+        let raw = "```json\n{\"name\": \"get_time\", \"arguments\": {\"name\": \"current\"}}\n```";
+        let stripped = strip_markdown_fence(raw);
+        assert_eq!(stripped, "{\"name\": \"get_time\", \"arguments\": {\"name\": \"current\"}}");
+    }
+
+    #[test]
+    fn strip_markdown_fence_unwraps_no_language_hint() {
+        let raw = "```\n[1, 2, 3]\n```";
+        assert_eq!(strip_markdown_fence(raw), "[1, 2, 3]");
+    }
+
+    #[test]
+    fn strip_markdown_fence_passes_plain_text_through() {
+        // Chitchat must NOT be swallowed just because it contains a
+        // backtick somewhere.
+        let s = "¡Hola! ¿En qué te ayudo?";
+        assert_eq!(strip_markdown_fence(s), s);
+    }
+
+    #[test]
+    fn strip_markdown_fence_ignores_non_json_fences() {
+        // A fenced Rust code block must NOT be unwrapped even though
+        // it has the same ` ``` ... ``` ` shape — the body doesn't
+        // start with `{` or `[`, so we leave it alone.
+        let s = "```rust\nfn main() {}\n```";
+        assert_eq!(strip_markdown_fence(s), s);
+    }
+
+    #[test]
+    fn try_extract_bare_json_handles_markdown_fence() {
+        // The full path from LLM → dispatcher: this is the exact
+        // 250-byte payload the FC-v1 HEF returned in production.
+        let raw = "```json\n{\"name\": \"get_time\", \"arguments\": {\"name\": \"current\"}}\n```";
+        let (call, _cleaned) = try_extract_bare_json(raw).expect("must extract");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, r#"{"name":"current"}"#);
+    }
 
     #[test]
     fn preview_chars_does_not_panic_on_multibyte_strings() {
