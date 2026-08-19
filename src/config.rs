@@ -28,9 +28,15 @@ pub struct AudioConfig {
     pub vad_threshold: f32,
 }
 
-fn default_sample_rate() -> u32 { 16000 }
-fn default_channels() -> u16 { 1 }
-fn default_vad_threshold() -> f32 { 0.05 }
+fn default_sample_rate() -> u32 {
+    16000
+}
+fn default_channels() -> u16 {
+    1
+}
+fn default_vad_threshold() -> f32 {
+    0.05
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ServerConfig {
@@ -42,9 +48,15 @@ pub struct ServerConfig {
     pub web_dir: PathBuf,
 }
 
-fn default_host() -> String { "0.0.0.0".into() }
-fn default_port() -> u16 { 8080 }
-fn default_web_dir() -> PathBuf { PathBuf::from("web") }
+fn default_host() -> String {
+    "0.0.0.0".into()
+}
+fn default_port() -> u16 {
+    8080
+}
+fn default_web_dir() -> PathBuf {
+    PathBuf::from("web")
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct MqttConfig {
@@ -56,9 +68,15 @@ pub struct MqttConfig {
     pub client_id: String,
 }
 
-fn default_mqtt_host() -> String { "localhost".into() }
-fn default_mqtt_port() -> u16 { 1883 }
-fn default_mqtt_client_id() -> String { "bmo-assistant".into() }
+fn default_mqtt_host() -> String {
+    "localhost".into()
+}
+fn default_mqtt_port() -> u16 {
+    1883
+}
+fn default_mqtt_client_id() -> String {
+    "bmo-assistant".into()
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct TtsConfig {
@@ -66,7 +84,9 @@ pub struct TtsConfig {
     pub sidecar_url: String,
 }
 
-fn default_sidecar_url() -> String { "http://127.0.0.1:5005".into() }
+fn default_sidecar_url() -> String {
+    "http://127.0.0.1:5005".into()
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct VisionConfig {
@@ -78,12 +98,45 @@ pub struct VisionConfig {
     pub object_model: String,
     #[serde(default = "default_face_model")]
     pub face_model: String,
+    #[serde(default = "default_vision_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_camera_fps")]
+    pub camera_fps: u32,
+    #[serde(default = "default_cat_confidence")]
+    pub cat_confidence: f32,
+    #[serde(default = "default_cat_enter_frames")]
+    pub cat_enter_frames: u32,
+    #[serde(default = "default_cat_exit_frames")]
+    pub cat_exit_frames: u32,
 }
 
-fn default_camera_device() -> String { "/dev/video0".into() }
-fn default_model_dir() -> PathBuf { PathBuf::from("models") }
-fn default_object_model() -> String { "yolov8.hef".into() }
-fn default_face_model() -> String { "face_detection.hef".into() }
+fn default_camera_device() -> String {
+    "/dev/video0".into()
+}
+fn default_model_dir() -> PathBuf {
+    PathBuf::from("models")
+}
+fn default_object_model() -> String {
+    "hailo/yolov8s-coco.hef".into()
+}
+fn default_face_model() -> String {
+    "face_detection.hef".into()
+}
+fn default_vision_enabled() -> bool {
+    false
+}
+fn default_camera_fps() -> u32 {
+    5
+}
+fn default_cat_confidence() -> f32 {
+    0.35
+}
+fn default_cat_enter_frames() -> u32 {
+    2
+}
+fn default_cat_exit_frames() -> u32 {
+    10
+}
 
 /// Telegram bot configuration.
 ///
@@ -108,8 +161,12 @@ pub struct LlmConfig {
     pub system_prompt: String,
 }
 
-fn default_llm_path() -> PathBuf { PathBuf::from("models/llm.gguf") }
-fn default_context_size() -> usize { 4096 }
+fn default_llm_path() -> PathBuf {
+    PathBuf::from("models/llm.gguf")
+}
+fn default_context_size() -> usize {
+    4096
+}
 fn default_system_prompt() -> String {
     // Single source of truth lives in `llm::prompt::BMO_SYSTEM_PROMPT`.
     // This delegation keeps config behavior consistent with the Rust
@@ -122,8 +179,7 @@ impl AppConfig {
     ///
     /// Config path: `$BMO_CONFIG` or `config.toml` (default).
     pub fn load() -> anyhow::Result<Self> {
-        let config_path = std::env::var("BMO_CONFIG")
-            .unwrap_or_else(|_| "config.toml".to_string());
+        let config_path = std::env::var("BMO_CONFIG").unwrap_or_else(|_| "config.toml".to_string());
 
         let content = std::fs::read_to_string(&config_path)?;
         let mut config: Self = toml::from_str(&content)?;
@@ -141,14 +197,32 @@ impl AppConfig {
 
     /// Validate configuration values.
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(self.audio.sample_rate > 0,
-            "audio.sample_rate must be positive");
-        anyhow::ensure!((0.0..=1.0).contains(&self.audio.vad_threshold),
-            "audio.vad_threshold must be in [0, 1]");
-        anyhow::ensure!(self.server.port > 0,
-            "server.port must be positive");
-        anyhow::ensure!(!self.wake_words.is_empty(),
-            "wake_words must not be empty");
+        anyhow::ensure!(
+            self.audio.sample_rate > 0,
+            "audio.sample_rate must be positive"
+        );
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&self.audio.vad_threshold),
+            "audio.vad_threshold must be in [0, 1]"
+        );
+        anyhow::ensure!(self.server.port > 0, "server.port must be positive");
+        anyhow::ensure!(
+            (1..=30).contains(&self.vision.camera_fps),
+            "vision.camera_fps must be in [1, 30]"
+        );
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&self.vision.cat_confidence),
+            "vision.cat_confidence must be in [0, 1]"
+        );
+        anyhow::ensure!(
+            self.vision.cat_enter_frames > 0,
+            "vision.cat_enter_frames must be positive"
+        );
+        anyhow::ensure!(
+            self.vision.cat_exit_frames > 0,
+            "vision.cat_exit_frames must be positive"
+        );
+        anyhow::ensure!(!self.wake_words.is_empty(), "wake_words must not be empty");
         tracing::info!("Configuration validated successfully");
         Ok(())
     }

@@ -90,12 +90,15 @@ impl Scope {
         // Day of week — "día de la semana", "qué día es", or just
         // "qué día" without "del mes". The "del mes" branch below
         // overrides this for day-of-month queries.
-        if contains_any(&t, &[
-            "día de la semana",
-            "qué día de la semana",
-            "qué día es",
-            "qué día estamos",
-        ]) {
+        if contains_any(
+            &t,
+            &[
+                "día de la semana",
+                "qué día de la semana",
+                "qué día es",
+                "qué día estamos",
+            ],
+        ) {
             s.weekday = true;
         }
         // Day of month — explicit "día del mes" or "qué número".
@@ -142,7 +145,6 @@ impl Scope {
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| haystack.contains(n))
 }
-
 
 #[async_trait]
 impl Tool for GetTime {
@@ -193,8 +195,8 @@ impl Tool for GetTime {
         // the same value might be referenced from multiple branches
         // (e.g. scope.date_full peeks at weekday+day_of_month+month).
         let mut parts: Vec<String> = Vec::new();
-        let narration = extract_field(result, "narración:")
-            .map(|s| s.trim_matches('"').trim().to_string());
+        let narration =
+            extract_field(result, "narración:").map(|s| s.trim_matches('"').trim().to_string());
         let weekday = extract_field(result, "día:");
         let month = extract_field(result, "mes:");
         let day_of_month = extract_field(result, "día del mes:");
@@ -300,7 +302,8 @@ mod tests {
         let after_prefix = &out["Hora actual: ".len()..];
         let time_part = after_prefix.split(" — ").next().unwrap();
         assert!(
-            time_part.len() >= 8 && time_part.as_bytes()[2] == b':'
+            time_part.len() >= 8
+                && time_part.as_bytes()[2] == b':'
                 && time_part.as_bytes()[5] == b':',
             "expected HH:MM:SS shape, got {time_part:?}"
         );
@@ -337,8 +340,13 @@ mod tests {
             "rendered must be a Spanish time narration, got: {rendered:?}"
         );
         let weekdays = [
-            "lunes", "martes", "miércoles", "jueves", "viernes",
-            "sábado", "domingo",
+            "lunes",
+            "martes",
+            "miércoles",
+            "jueves",
+            "viernes",
+            "sábado",
+            "domingo",
         ];
         for wd in weekdays {
             assert!(
@@ -392,8 +400,13 @@ mod tests {
         let lower = rendered.to_lowercase();
         assert!(is_time_narration(&lower));
         let weekdays = [
-            "lunes", "martes", "miércoles", "jueves", "viernes",
-            "sábado", "domingo",
+            "lunes",
+            "martes",
+            "miércoles",
+            "jueves",
+            "viernes",
+            "sábado",
+            "domingo",
         ];
         assert!(
             weekdays.iter().any(|w| lower.contains(w)),
@@ -421,8 +434,18 @@ mod tests {
             "date_full reply leaked time narration: {rendered:?}"
         );
         let months = [
-            "enero", "febrero", "marzo", "abril", "mayo", "junio",
-            "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+            "enero",
+            "febrero",
+            "marzo",
+            "abril",
+            "mayo",
+            "junio",
+            "julio",
+            "agosto",
+            "septiembre",
+            "octubre",
+            "noviembre",
+            "diciembre",
         ];
         assert!(
             months.iter().any(|m| lower.contains(m)),
@@ -445,8 +468,13 @@ mod tests {
             "ambiguous message should fall back to time narration, got: {rendered:?}"
         );
         let weekdays = [
-            "lunes", "martes", "miércoles", "jueves", "viernes",
-            "sábado", "domingo",
+            "lunes",
+            "martes",
+            "miércoles",
+            "jueves",
+            "viernes",
+            "sábado",
+            "domingo",
         ];
         for wd in weekdays {
             assert!(
@@ -455,8 +483,7 @@ mod tests {
             );
         }
         assert!(
-            !lower.contains("estamos a ")
-                && !lower.contains("mes de"),
+            !lower.contains("estamos a ") && !lower.contains("mes de"),
             "default-fallback reply leaked day/month: {rendered:?}"
         );
     }

@@ -114,21 +114,16 @@ impl PorcupineEngine {
     ) -> anyhow::Result<Self> {
         use anyhow::Context;
 
-        let porcupine = pv_porcupine::PorcupineBuilder::new_with_keyword_paths(
-            access_key,
-            keyword_paths,
-        )
-        .sensitivities(sensitivities)
-        .init()
-        .context("Failed to initialize Porcupine")?;
+        let porcupine =
+            pv_porcupine::PorcupineBuilder::new_with_keyword_paths(access_key, keyword_paths)
+                .sensitivities(sensitivities)
+                .init()
+                .context("Failed to initialize Porcupine")?;
 
         let keyword_to_word = keyword_paths
             .iter()
             .map(|p| {
-                let stem = p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
                 match stem {
                     s if s.contains("Hola_BMO_es") || s.contains("bmo_es") => WakeWord::Bmo,
                     s if s.contains("Hey_BMO_es") || s.contains("hey_bmo") => WakeWord::HeyBmo,

@@ -1,24 +1,98 @@
 //! Axum HTTP + WebSocket server.
 
-use crate::config::ServerConfig;
 use crate::state::{AppState, BmoState};
+use crate::{config::ServerConfig, recording};
 use axum::{
     Router,
+    body::Body,
+    extract::DefaultBodyLimit,
     extract::{
+        Json, Path, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
     },
-    response::IntoResponse,
-    routing::get,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
 };
+use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::process::Stdio;
 use std::sync::Arc;
-use tokio::sync::broadcast;
-use tower_http::services::ServeDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tower::ServiceExt;
+use tower_http::services::{ServeDir, ServeFile};
 
 pub struct AppServer {
     config: ServerConfig,
     app_state: Arc<AppState>,
+}
+
+const PAGE_SIZE: usize = 5;
+
+#[derive(Debug, Deserialize)]
+struct PageQuery {
+    #[serde(default = "first_page")]
+    page: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct EventPage {
+    events: Vec<recording::CatEvent>,
+    recording_paths: HashMap<String, String>,
+    page: usize,
+    page_size: usize,
+    total_events: usize,
+    total_pages: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct RecordingPage {
+    recordings: Vec<recording::RecordingBlock>,
+    page: usize,
+    page_size: usize,
+    total_recordings: usize,
+    total_pages: usize,
+}
+
+fn paginate_events(events: Vec<recording::CatEvent>, requested_page: usize) -> EventPage {
+    let total_events = events.len();
+    let total_pages = total_events.div_ceil(PAGE_SIZE);
+    let page = requested_page.max(1).min(total_pages.max(1));
+    let start = (page - 1) * PAGE_SIZE;
+    let events = events.into_iter().skip(start).take(PAGE_SIZE).collect();
+    EventPage {
+        events,
+        recording_paths: HashMap::new(),
+        page,
+        page_size: PAGE_SIZE,
+        total_events,
+        total_pages,
+    }
+}
+
+fn paginate_recordings(
+    recordings: Vec<recording::RecordingBlock>,
+    requested_page: usize,
+) -> RecordingPage {
+    let total_recordings = recordings.len();
+    let total_pages = total_recordings.div_ceil(PAGE_SIZE);
+    let page = requested_page.max(1).min(total_pages.max(1));
+    let start = (page - 1) * PAGE_SIZE;
+    let recordings = recordings.into_iter().skip(start).take(PAGE_SIZE).collect();
+    RecordingPage {
+        recordings,
+        page,
+        page_size: PAGE_SIZE,
+        total_recordings,
+        total_pages,
+    }
+}
+
+const fn first_page() -> usize {
+    1
 }
 
 impl AppServer {
@@ -30,7 +104,20 @@ impl AppServer {
         let state = self.app_state.clone();
         Router::new()
             .route("/api/state", get(get_state))
+            .route("/api/recordings", get(list_recordings))
+            .route("/api/cat-events", get(list_cat_events))
+            .route("/api/recordings/{date}/{filename}", get(recording_file))
+            .route("/camera", get(camera_page))
+            .route("/live", get(live_page))
+            .route("/api/live/index.m3u8", get(live_playlist))
+            .route("/review", get(review_page))
+            .route("/api/camera.mjpeg", get(camera_stream))
+            .route(
+                "/api/walkie-talkie",
+                post(play_walkie_talkie).layer(DefaultBodyLimit::max(1024 * 1024)),
+            )
             .route("/ws", get(ws_handler))
+            .nest_service("/api/live", ServeDir::new("data/live"))
             .with_state(state)
             .fallback_service(ServeDir::new(&self.config.web_dir))
     }
@@ -44,15 +131,436 @@ impl AppServer {
     }
 }
 
+async fn camera_page() -> Html<&'static str> {
+    Html(
+        r#"<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BMO · Cámara</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #101817; }
+    main { width: min(94vw, 850px); text-align: center; }
+    video { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #050807; border-radius: 18px; }
+    a { color: #8de4c8; } p { color: #a7c7bd; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20"></script>
+</head>
+<body><main><h1>Cámara de BMO</h1><video id="camera" controls autoplay muted playsinline></video><p id="status">Conectando a la cámara…</p><p><button id="sound" type="button">Activar sonido</button></p><p><a href="/live">Ver directo</a> · <a href="/review">Revisar grabaciones</a></p><p>Retransmisión privada recomendada mediante Tailscale.</p></main><script>const video=document.querySelector('#camera'),status=document.querySelector('#status'),url='/api/live/index.m3u8';document.querySelector('#sound').onclick=()=>{video.muted=false;video.play().catch(()=>{});document.querySelector('#sound').textContent='Sonido activado'};if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=url;video.addEventListener('loadedmetadata',()=>{if(video.seekable.length)video.currentTime=Math.max(0,video.seekable.end(video.seekable.length-1)-3)},{once:true});status.textContent='Cámara en directo.';video.play().catch(()=>{})}else if(window.Hls&&Hls.isSupported()){const hls=new Hls({liveSyncDuration:4,liveMaxLatencyDuration:10,maxLiveSyncPlaybackRate:1.2,maxBufferLength:10,backBufferLength:300});hls.loadSource(url);hls.attachMedia(video);hls.on(Hls.Events.MANIFEST_PARSED,()=>{status.textContent='Cámara en directo.';video.play().catch(()=>{})});hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)status.textContent='No se pudo conectar a la cámara.'})}else{status.textContent='Este navegador no soporta HLS.'}</script></body>
+</html>"#,
+    )
+}
+
+async fn live_playlist() -> Result<Response, StatusCode> {
+    const MAX_PLAYLIST_BYTES: u64 = 256 * 1024;
+    let path = "data/live/index.m3u8";
+    let file = tokio::fs::File::open(path).await.map_err(|error| {
+        tracing::warn!(%error, "failed to open live playlist");
+        StatusCode::NOT_FOUND
+    })?;
+    let mut playlist = Vec::new();
+    file.take(MAX_PLAYLIST_BYTES + 1)
+        .read_to_end(&mut playlist)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "failed to read live playlist");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    if playlist.len() as u64 > MAX_PLAYLIST_BYTES {
+        tracing::warn!(
+            playlist_bytes = playlist.len(),
+            "live playlist exceeds safety limit"
+        );
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let mut response = Response::new(Body::from(playlist));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/vnd.apple.mpegurl"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    Ok(response)
+}
+
+async fn live_page() -> Html<&'static str> {
+    Html(
+        r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BMO · Directo</title><style>:root{color-scheme:dark;font-family:system-ui}body{margin:0;background:#101817;color:#e8f4ef;display:grid;place-items:center;min-height:100vh}main{width:min(94vw,1000px)}video{width:100%;background:#050807;border-radius:18px}a{color:#8de4c8}.muted{color:#a7c7bd}.controls{display:flex;gap:.8rem;align-items:center;flex-wrap:wrap}.ptt{border:0;border-radius:999px;padding:1rem 1.4rem;background:#168b68;color:white;font-weight:700;font-size:1rem;touch-action:none;user-select:none;cursor:pointer}.ptt.recording{background:#c43d4f;transform:scale(.98)}.ptt:disabled{opacity:.55;cursor:not-allowed}</style><script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20"></script></head><body><main><p><a href="/camera">← Cámara</a> · <a href="/review">Revisar grabaciones</a></p><h1>Directo</h1><video id="live" controls autoplay muted playsinline></video><div class="controls"><button id="sound" type="button">Activar sonido</button><button id="go-live" type="button">Ir al directo</button><button id="ptt" class="ptt" type="button">🎙️ Mantén para hablar</button></div><p id="ptt-status" class="muted">El directo se silenciará mientras grabas.</p><p id="status" class="muted">Conectando al directo…</p></main><script>const video=document.querySelector('#live'),url='/api/live/index.m3u8',status=document.querySelector('#status'),sound=document.querySelector('#sound'),goLive=document.querySelector('#go-live'),ptt=document.querySelector('#ptt'),pttStatus=document.querySelector('#ptt-status');let recorder=null,stream=null,chunks=[],pressed=false,wasMuted=true,limit=null;function seekToLive(){if(video.seekable.length)video.currentTime=Math.max(0,video.seekable.end(video.seekable.length-1)-3)}goLive.onclick=seekToLive;sound.onclick=()=>{video.muted=false;video.play().catch(()=>{});sound.textContent='Sonido activado'};async function startTalking(event){event.preventDefault();if(recorder||ptt.disabled)return;pressed=true;wasMuted=video.muted;video.muted=true;ptt.classList.add('recording');ptt.textContent='🔴 Hablando… suelta para enviar';pttStatus.textContent='Grabando; el directo está silenciado.';try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});const preferred=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(MediaRecorder.isTypeSupported);recorder=preferred?new MediaRecorder(stream,{mimeType:preferred}):new MediaRecorder(stream);chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=sendRecording;recorder.start(250);limit=setTimeout(stopTalking,20000);if(!pressed)stopTalking()}catch(error){resetTalking();pttStatus.textContent=window.isSecureContext?'No se pudo acceder al micrófono.':'El micrófono web requiere HTTPS.'}}function stopTalking(event){if(event)event.preventDefault();pressed=false;if(recorder&&recorder.state==='recording')recorder.stop();else if(!recorder)resetTalking()}function resetTalking(){clearTimeout(limit);limit=null;if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;recorder=null;video.muted=wasMuted;ptt.classList.remove('recording');ptt.disabled=false;ptt.textContent='🎙️ Mantén para hablar'}async function sendRecording(){const mime=recorder.mimeType||'audio/webm',blob=new Blob(chunks,{type:mime});ptt.disabled=true;pttStatus.textContent='Enviando a BMO…';resetTalking();ptt.disabled=true;try{const response=await fetch('/api/walkie-talkie',{method:'POST',headers:{'Content-Type':mime},body:blob});if(!response.ok)throw new Error();pttStatus.textContent='Mensaje reproducido por HDMI.'}catch(_){pttStatus.textContent='No se pudo reproducir el mensaje.'}finally{ptt.disabled=false}}ptt.addEventListener('pointerdown',startTalking);window.addEventListener('pointerup',stopTalking);window.addEventListener('pointercancel',stopTalking);ptt.addEventListener('contextmenu',event=>event.preventDefault());ptt.addEventListener('keydown',event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat)startTalking(event)});ptt.addEventListener('keyup',event=>{if(event.key===' '||event.key==='Enter')stopTalking(event)});if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=url;video.addEventListener('loadedmetadata',()=>{if(video.seekable.length)video.currentTime=Math.max(0,video.seekable.end(video.seekable.length-1)-3)},{once:true});status.textContent='Directo con 5 minutos de retroceso.'}else if(window.Hls&&Hls.isSupported()){const hls=new Hls({liveSyncDuration:4,liveMaxLatencyDuration:10,maxLiveSyncPlaybackRate:1.2,maxBufferLength:10,backBufferLength:300});hls.loadSource(url);hls.attachMedia(video);hls.on(Hls.Events.MANIFEST_PARSED,()=>{status.textContent='Directo con 5 minutos de retroceso.';video.play().catch(()=>{})});hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)status.textContent='No se pudo conectar al directo.'})}else{status.innerHTML='Este navegador no soporta HLS. <a href="/camera">Abrir vista rápida</a>';}</script></body></html>"#,
+    )
+}
+
+const WALKIE_TALKIE_MAX_SECONDS: &str = "20";
+
+async fn play_walkie_talkie(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    audio: Bytes,
+) -> Result<StatusCode, (StatusCode, &'static str)> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !matches!(
+        content_type.split(';').next(),
+        Some("audio/webm" | "audio/mp4" | "audio/ogg")
+    ) {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported audio format",
+        ));
+    }
+    if audio.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "empty audio message"));
+    }
+    tracing::info!(
+        content_type,
+        bytes = audio.len(),
+        "walkie-talkie audio received"
+    );
+
+    let _playback_guard = state.walkie_talkie_lock.try_lock().map_err(|_| {
+        (
+            StatusCode::CONFLICT,
+            "another walkie-talkie message is playing",
+        )
+    })?;
+    let ffmpeg_bin =
+        std::env::var("BMO_WALKIE_FFMPEG").unwrap_or_else(|_| "/usr/bin/ffmpeg".to_string());
+    let audio_sink = std::env::var("BMO_WALKIE_SINK").unwrap_or_else(|_| "hdmi_stereo".to_string());
+    let mut child = tokio::process::Command::new(&ffmpeg_bin)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            "pipe:0",
+            "-vn",
+            "-t",
+            WALKIE_TALKIE_MAX_SECONDS,
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-f",
+            "pulse",
+        ])
+        .arg(&audio_sink)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            tracing::error!(%error, "failed to start walkie-talkie decoder");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "audio player unavailable",
+            )
+        })?;
+
+    let mut stdin = child.stdin.take().ok_or_else(|| {
+        tracing::error!("walkie-talkie decoder has no stdin");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "audio player unavailable",
+        )
+    })?;
+    let write_result = stdin.write_all(&audio).await;
+    drop(stdin);
+
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
+        .await
+        .map_err(|_| {
+            tracing::warn!("walkie-talkie playback timed out");
+            (StatusCode::REQUEST_TIMEOUT, "audio playback timed out")
+        })?
+        .map_err(|error| {
+            tracing::error!(%error, "walkie-talkie decoder failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "audio playback failed")
+        })?;
+    if let Err(error) = write_result {
+        tracing::warn!(%error, "failed to send walkie-talkie audio to decoder");
+        return Err((StatusCode::BAD_REQUEST, "invalid audio message"));
+    }
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr_preview: String = stderr.chars().take(2_000).collect();
+        tracing::warn!(
+            status = %output.status,
+            content_type,
+            bytes = audio.len(),
+            stderr = stderr_preview,
+            "walkie-talkie audio was rejected"
+        );
+        return Err((StatusCode::BAD_REQUEST, "invalid audio message"));
+    }
+
+    tracing::info!(
+        content_type,
+        bytes = audio.len(),
+        "walkie-talkie audio played"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn review_page() -> Html<&'static str> {
+    Html(
+        r#"<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BMO · Revisar</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui}
+    body{margin:0;background:#101817;color:#e8f4ef;min-height:100vh}
+    main{width:min(94vw,1080px);margin:2rem auto}
+    a,button{color:#8de4c8}
+    section{padding:1rem;margin:1rem 0;border:1px solid #31564c;border-radius:14px}
+    button{background:#17352e;border:1px solid #4c947e;border-radius:8px;padding:.5rem .7rem;margin:.25rem;cursor:pointer}
+    button:disabled{cursor:default;opacity:.45}
+    .muted{color:#a7c7bd}
+    #player{width:100%;max-height:65vh;background:#050807;border-radius:12px}
+    .event{border-left:4px solid #e6bd57;padding:.6rem;margin:.5rem 0}
+    .block{font-variant-numeric:tabular-nums}
+    .pagination{display:flex;align-items:center;justify-content:center;gap:.5rem;margin-top:1rem}
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="/camera">← Cámara</a> · <a href="/live">Ver directo</a></p>
+  <h1>Revisar grabaciones</h1>
+  <p class="muted">El archivo y sus eventos comparten el periodo de conservación configurado. Los bloques son de una hora.</p>
+  <video id="player" controls playsinline></video>
+  <section>
+    <h2>Eventos de gatos</h2>
+    <div id="events" class="muted">Cargando…</div>
+    <nav id="event-pagination" class="pagination" aria-label="Paginación de eventos" hidden>
+      <button id="events-previous" type="button">← Anterior</button>
+      <span id="events-page" class="muted"></span>
+      <button id="events-next" type="button">Siguiente →</button>
+    </nav>
+  </section>
+  <section>
+    <h2>Bloques disponibles</h2>
+    <div id="blocks" class="muted">Cargando…</div>
+    <nav id="recording-pagination" class="pagination" aria-label="Paginación de grabaciones" hidden>
+      <button id="recordings-previous" type="button">← Anterior</button>
+      <span id="recordings-page" class="muted"></span>
+      <button id="recordings-next" type="button">Siguiente →</button>
+    </nav>
+  </section>
+</main>
+<script>
+const fmt=d=>new Date(d).toLocaleString('es-ES');
+const bytes=n=>n>1e9?(n/1e9).toFixed(2)+' GB':(n/1e6).toFixed(1)+' MB';
+const player=document.querySelector('#player');
+let blocks=[];
+let eventPage=1;
+let recordingPage=1;
+function url(path){const [date,file]=path.split('/');return '/api/recordings/'+encodeURIComponent(date)+'/'+encodeURIComponent(file)}
+function attr(value){return String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll("'",'&#39;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
+function play(path){player.src=url(path);player.play().catch(()=>{});window.scrollTo({top:0,behavior:'smooth'})}
+function bindPlayButtons(){document.querySelectorAll('[data-path]').forEach(button=>button.onclick=()=>play(button.dataset.path))}
+async function loadEvents(page=1){
+  const response=await fetch('/api/cat-events?page='+page);
+  if(!response.ok)throw new Error();
+  const result=await response.json();
+  eventPage=result.page;
+  document.querySelector('#events').innerHTML=result.events.length?result.events.map(event=>{
+    const recordingPath=result.recording_paths[event.id];
+    const end=event.ended_at?' · hasta '+fmt(event.ended_at):' · en curso o interrumpido';
+    return '<div class="event"><strong>Gato detectado</strong> · '+fmt(event.started_at)+end+' · '+Math.round(event.confidence*100)+'% '+(recordingPath?'<button data-path="'+attr(recordingPath)+'">Ir al vídeo</button>':'<span class="muted">sin bloque conservado</span>')+'</div>'
+  }).join(''):'<span class="muted">Aún no hay eventos guardados.</span>';
+  const pagination=document.querySelector('#event-pagination');
+  pagination.hidden=result.total_pages<=1;
+  document.querySelector('#events-page').textContent='Página '+result.page+' de '+Math.max(result.total_pages,1);
+  document.querySelector('#events-previous').disabled=result.page<=1;
+  document.querySelector('#events-next').disabled=result.page>=result.total_pages;
+  bindPlayButtons();
+}
+async function fetchRecordingPage(page){
+  const response=await fetch('/api/recordings?page='+page);
+  if(!response.ok)throw new Error();
+  return response.json();
+}
+async function loadRecordings(page=1){
+  const result=await fetchRecordingPage(page);
+  recordingPage=result.page;
+  document.querySelector('#blocks').innerHTML=result.recordings.length?result.recordings.map(block=>'<div class="block">'+fmt(block.started_at)+' · '+bytes(block.size_bytes)+' <button data-path="'+attr(block.path)+'">Reproducir</button> <a href="'+attr(url(block.path))+'" download>Descargar</a></div>').join(''):'<span class="muted">Aún no hay bloques grabados.</span>';
+  const pagination=document.querySelector('#recording-pagination');
+  pagination.hidden=result.total_pages<=1;
+  document.querySelector('#recordings-page').textContent='Página '+result.page+' de '+Math.max(result.total_pages,1);
+  document.querySelector('#recordings-previous').disabled=result.page<=1;
+  document.querySelector('#recordings-next').disabled=result.page>=result.total_pages;
+  bindPlayButtons();
+}
+async function load(){
+  try{
+    await loadRecordings();
+    await loadEvents();
+    bindPlayButtons();
+  }catch(_){
+    document.querySelector('#events').textContent='No se pudo cargar el catálogo.';
+    document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.';
+  }
+}
+document.querySelector('#events-previous').onclick=()=>loadEvents(eventPage-1).catch(()=>document.querySelector('#events').textContent='No se pudo cargar el catálogo.');
+document.querySelector('#events-next').onclick=()=>loadEvents(eventPage+1).catch(()=>document.querySelector('#events').textContent='No se pudo cargar el catálogo.');
+document.querySelector('#recordings-previous').onclick=()=>loadRecordings(recordingPage-1).catch(()=>document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.');
+document.querySelector('#recordings-next').onclick=()=>loadRecordings(recordingPage+1).catch(()=>document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.');
+load();
+</script>
+</body>
+</html>"#,
+    )
+}
+
+async fn camera_stream(State(state): State<Arc<AppState>>) -> Response {
+    let receiver = state.camera_frame_tx.subscribe();
+    let stream = futures::stream::unfold(receiver, |mut receiver| async move {
+        loop {
+            if receiver.changed().await.is_err() {
+                return None;
+            }
+            let frame = receiver.borrow_and_update().clone();
+            if let Some(frame) = frame {
+                let mut chunk = Vec::with_capacity(frame.len() + 96);
+                chunk.extend_from_slice(
+                    b"--bmo-frame\r\nContent-Type: image/jpeg\r\nContent-Length: ",
+                );
+                chunk.extend_from_slice(frame.len().to_string().as_bytes());
+                chunk.extend_from_slice(b"\r\n\r\n");
+                chunk.extend_from_slice(&frame);
+                chunk.extend_from_slice(b"\r\n");
+                return Some((Ok::<Bytes, Infallible>(Bytes::from(chunk)), receiver));
+            }
+        }
+    });
+    let mut response = Response::new(Body::from_stream(stream));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("multipart/x-mixed-replace; boundary=bmo-frame"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    response
+}
+
 async fn get_state(State(s): State<Arc<AppState>>) -> impl IntoResponse {
     let current = *s.bmo_state.read().await;
     format!("{current:?}")
 }
 
-async fn ws_handler(
-    ws: WebSocketUpgrade,
-    State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+async fn list_recordings(
+    Query(query): Query<PageQuery>,
+) -> Result<Json<RecordingPage>, StatusCode> {
+    let root = recording::archive_root();
+    let recordings = tokio::task::spawn_blocking(move || recording::list_blocks(&root))
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "recording catalogue task failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?
+        .map_err(|error| {
+            tracing::warn!(%error, "failed to list recording blocks");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    Ok(Json(paginate_recordings(recordings, query.page)))
+}
+
+async fn list_cat_events(Query(query): Query<PageQuery>) -> Result<Json<EventPage>, StatusCode> {
+    let root = recording::event_root();
+    let archive_root = recording::archive_root();
+    let (events, blocks) = tokio::task::spawn_blocking(move || {
+        let events = recording::list_retained_cat_events(
+            &root,
+            chrono::Utc::now(),
+            recording::retention_hours(),
+        )?;
+        let blocks = recording::list_blocks(&archive_root)?;
+        Ok::<_, std::io::Error>((events, blocks))
+    })
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "cat event catalogue task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .map_err(|error| {
+        tracing::warn!(%error, "failed to list cat events");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let mut page = paginate_events(events, query.page);
+    page.recording_paths = page
+        .events
+        .iter()
+        .filter_map(|event| {
+            find_recording_for_event(&blocks, event.started_at)
+                .map(|block| (event.id.clone(), block.path.clone()))
+        })
+        .collect();
+    Ok(Json(page))
+}
+
+fn find_recording_for_event(
+    blocks: &[recording::RecordingBlock],
+    event_time: chrono::DateTime<chrono::Utc>,
+) -> Option<&recording::RecordingBlock> {
+    blocks.iter().find(|block| {
+        block.started_at <= event_time && event_time < block.started_at + chrono::Duration::hours(1)
+    })
+}
+
+async fn recording_file(
+    Path((date, filename)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    if !is_archive_component(&date, true) || !is_archive_component(&filename, false) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let path = recording::archive_root().join(date).join(filename);
+    let mut request = axum::http::Request::builder()
+        .uri("/recording.mp4")
+        .body(Body::empty())
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    if let Some(range) = headers.get(header::RANGE) {
+        request.headers_mut().insert(header::RANGE, range.clone());
+    }
+    let response = ServeFile::new(path)
+        .oneshot(request)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok(response.map(Body::new))
+}
+
+fn is_archive_component(value: &str, date: bool) -> bool {
+    let valid_length = if date {
+        value.len() == 10
+    } else {
+        value.len() > 4
+    };
+    valid_length
+        && !value.contains(['/', '\\'])
+        && if date {
+            value
+                .chars()
+                .all(|character| character.is_ascii_digit() || character == '-')
+        } else {
+            value.ends_with(".mp4")
+                && value.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+                })
+        }
+}
+
+async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
@@ -99,24 +607,37 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         if let Some(user_msg) = data.get("message").and_then(|v| v.as_str()) {
                             // Update state to Thinking
                             state2.set_state(BmoState::Thinking).await;
-                            
+
                             let response = if let Some(handle) = state2.llm.read().await.as_ref() {
                                 let conv_history = handle.conv.lock().unwrap().history().to_vec();
                                 let mut engine = handle.engine.lock().unwrap();
                                 match engine.chat(user_msg, &conv_history) {
                                     Ok(r) => {
-                                        handle.conv.lock().unwrap().add_user_message(user_msg.to_string());
-                                        handle.conv.lock().unwrap().add_assistant_message(r.clone());
-                                        
+                                        handle
+                                            .conv
+                                            .lock()
+                                            .unwrap()
+                                            .add_user_message(user_msg.to_string());
+                                        handle
+                                            .conv
+                                            .lock()
+                                            .unwrap()
+                                            .add_assistant_message(r.clone());
+
                                         // Play TTS audio in background
                                         let tts_response = r.clone();
                                         let state_for_tts = state2.clone();
                                         tokio::spawn(async move {
-                                            if let Some(tts) = state_for_tts.tts.read().await.as_ref() {
-                                                if let Ok(wav) = tts.synthesize(&tts_response).await {
-                                                    let tmp = std::env::temp_dir().join("bmo_chat.wav");
+                                            if let Some(tts) =
+                                                state_for_tts.tts.read().await.as_ref()
+                                            {
+                                                if let Ok(wav) = tts.synthesize(&tts_response).await
+                                                {
+                                                    let tmp =
+                                                        std::env::temp_dir().join("bmo_chat.wav");
                                                     let _ = std::fs::write(&tmp, &wav);
-                                                    let _ = std::process::Command::new("aplay")
+                                                    let _ = std::process::Command::new("pw-play")
+                                                        .args(["--target", "hdmi_stereo"])
                                                         .arg(tmp.to_string_lossy().as_ref())
                                                         .stdout(std::process::Stdio::null())
                                                         .stderr(std::process::Stdio::null())
@@ -124,7 +645,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                                                 }
                                             }
                                         });
-                                        
+
                                         r
                                     }
                                     Err(e) => format!("Error: {e}"),
@@ -132,13 +653,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                             } else {
                                 "LLM no disponible".to_string()
                             };
-                            
+
                             // Update state to Speaking
                             state2.set_state(BmoState::Speaking).await;
-                            
-                            let resp = serde_json::json!({"type": "chat", "message": response}).to_string();
+
+                            let resp = serde_json::json!({"type": "chat", "message": response})
+                                .to_string();
                             let _ = tx_out2.send(resp).await;
-                            
+
                             // Return to Idle after a moment
                             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                             state2.set_state(BmoState::Idle).await;
@@ -152,5 +674,114 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     tokio::select! {
         _ = &mut send_task => {},
         _ = recv_task => {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+
+    fn events(count: usize) -> Vec<recording::CatEvent> {
+        let now = Utc
+            .with_ymd_and_hms(2026, 8, 6, 12, 0, 0)
+            .single()
+            .expect("valid time");
+        (0..count)
+            .map(|index| recording::CatEvent {
+                id: index.to_string(),
+                started_at: now - chrono::Duration::minutes(index as i64),
+                ended_at: None,
+                confidence: 0.8,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn event_pages_contain_five_items_and_clamp_invalid_pages() {
+        let first = paginate_events(events(6), 0);
+        assert_eq!(first.page, 1);
+        assert_eq!(first.events.len(), 5);
+        assert_eq!(first.total_pages, 2);
+
+        let last = paginate_events(events(6), usize::MAX);
+        assert_eq!(last.page, 2);
+        assert_eq!(last.events.len(), 1);
+    }
+
+    #[test]
+    fn empty_event_page_has_stable_metadata() {
+        let page = paginate_events(Vec::new(), 4);
+        assert_eq!(page.page, 1);
+        assert_eq!(page.page_size, 5);
+        assert_eq!(page.total_events, 0);
+        assert_eq!(page.total_pages, 0);
+    }
+
+    #[test]
+    fn recording_pages_contain_five_items_and_clamp_invalid_pages() {
+        let now = Utc
+            .with_ymd_and_hms(2026, 8, 6, 12, 0, 0)
+            .single()
+            .expect("valid time");
+        let recordings = (0..6)
+            .map(|index| recording::RecordingBlock {
+                started_at: now - chrono::Duration::hours(index),
+                path: format!("2026-08-06/{index:02}-00-00.mp4"),
+                size_bytes: 1_000,
+            })
+            .collect();
+
+        let first = paginate_recordings(recordings, 0);
+
+        assert_eq!(first.page, 1);
+        assert_eq!(first.recordings.len(), 5);
+        assert!(
+            first
+                .recordings
+                .windows(2)
+                .all(|pair| pair[0].started_at > pair[1].started_at)
+        );
+
+        let recordings = (0..6)
+            .map(|index| recording::RecordingBlock {
+                started_at: now - chrono::Duration::hours(index),
+                path: format!("2026-08-06/{index:02}-00-00.mp4"),
+                size_bytes: 1_000,
+            })
+            .collect();
+        let last = paginate_recordings(recordings, usize::MAX);
+
+        assert_eq!(last.page, 2);
+        assert_eq!(last.page_size, 5);
+        assert_eq!(last.total_recordings, 6);
+        assert_eq!(last.total_pages, 2);
+        assert_eq!(last.recordings.len(), 1);
+    }
+
+    #[test]
+    fn empty_recording_page_has_stable_metadata() {
+        let page = paginate_recordings(Vec::new(), 3);
+        assert_eq!(page.page, 1);
+        assert_eq!(page.total_recordings, 0);
+        assert_eq!(page.total_pages, 0);
+        assert!(page.recordings.is_empty());
+    }
+
+    #[test]
+    fn event_lookup_uses_a_half_open_recording_interval() {
+        let start = Utc
+            .with_ymd_and_hms(2026, 8, 6, 12, 0, 0)
+            .single()
+            .expect("valid time");
+        let blocks = vec![recording::RecordingBlock {
+            started_at: start,
+            path: "2026-08-06/12-00-00.mp4".to_string(),
+            size_bytes: 1_000,
+        }];
+
+        assert!(find_recording_for_event(&blocks, start).is_some());
+        assert!(find_recording_for_event(&blocks, start + chrono::Duration::minutes(59)).is_some());
+        assert!(find_recording_for_event(&blocks, start + chrono::Duration::hours(1)).is_none());
     }
 }

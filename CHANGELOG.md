@@ -1,5 +1,39 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-07-21 — Cámara remota y alertas de gatos
+
+- Nuevo servicio persistente `bmo-camera`: captura continua a 1920×1440/25 FPS y 5 Mbps, conserva como máximo 72 horas en `data/recordings/yyyy-mm-dd/` y publica HLS de baja latencia en `data/live/`.
+- La cámara CSI pasa a ser propiedad exclusiva del grabador. BMO consume su relay UDP local para inferencia Hailo y previsualización, evitando la contención de cámara entre grabación y detección.
+- Añadidos `/live` (HLS), `/review`, el catálogo `/api/recordings` y `/api/cat-events`; la revisión reproduce y descarga bloques finalizados y enlaza los eventos de gato con su bloque horario.
+- Los eventos de presencia de gato se guardan atómicamente en `cat-events.json` con inicio, final y confianza; un reinicio ya no puede cerrar erróneamente un evento antiguo.
+- El servidor sólo expone ficheros MP4 cuyo directorio y nombre validan el patrón estricto del archivo, bloqueando rutas arbitrarias. Los bloques que aún están escribiéndose no aparecen en el catálogo hasta finalizar.
+- Grabación continua definida en 1920×1440 (4:3) a 25 FPS y H.264 a 5 Mbps, con un consumo estimado de 162 GB para el máximo de 72 horas.
+- Los mensajes Telegram autorizados registran ahora su `chat_id`, necesario para configurar grupos como destino de alertas sin exponer tokens ni contenido completo.
+- Configurado el grupo BMO verificado (`-1000000000`) como único destino de alertas de gato; no se envían copias a chats privados.
+- Corregido el build sin la feature opcional `whisper`: ahora acepta texto, captions y comandos Telegram normalmente; sólo voz y audio quedan no disponibles. `/start@bmo_ejemplo_bot` también se reconoce en grupos.
+- Corregida la asociación nominal de IDs Telegram: el dueño `111111111`, la otra usuaria `222222222`; centralizados como constantes para evitar envíos de prueba al destinatario equivocado.
+- Corregido el parser `HAILO_NMS_BY_CLASS`: la salida usa clases compactadas según sus detecciones reales, no bloques de 100 cajas por clase. El offset fijo anterior hacía que la clase `cat` siempre devolviera cero.
+- Umbral de gato ajustado de 0,60 a 0,35 y confirmación de 3 a 2 frames; añadida telemetría periódica de detecciones/confianza y confirmación explícita de cada envío Telegram.
+- Rotación de 180° aplicada en el pipeline de captura para corregir el montaje físico invertido; afecta de forma coherente al streaming y a la inferencia.
+- Captura CSI continua en Rust mediante GStreamer, compartida entre inferencia Hailo y previsualización JPEG.
+- Nueva página `/camera` y stream MJPEG `/api/camera.mjpeg`, servidos por el Axum existente y accesibles mediante Tailscale en el puerto configurado.
+- Detector de presencia con histéresis: exige varias detecciones consecutivas para entrar y varios frames sin gato para rearmarse, evitando alertas repetidas.
+- Al producirse la transición a «gato presente», el bot envía una fotografía y la confianza a todos los usuarios autorizados de Telegram.
+- Nuevos parámetros `[vision]`: activación, FPS, umbral de confianza y frames de entrada/salida.
+- Tests unitarios para la máquina de estados anti-spam y el filtrado por confianza.
+- Cliente Telegram ligado a IPv4 por la ruta IPv6 incompleta de la Raspberry Pi y timeout HTTP elevado a 40 s, por encima del long-poll de 30 s (el anterior default de Teloxide, 17 s, cancelaba todas las peticiones `getUpdates`).
+
+## 2026-07-21 — Primer pipeline de visión: detección de gatos en Hailo-10H
+
+- Instalado `models/hailo/yolov8s-coco.hef`, modelo oficial Hailo Model Zoo v5.3.0 para Hailo-10H. HEF validado mediante `hailortcli parse-hef`; benchmark de inferencia pura: 166,62 FPS.
+- Cámara CSI OV5647 validada mediante captura RGB 640×640 (`rpicam-still`), lista para la siguiente fase de streaming continuo.
+- Nueva feature Cargo `hailo-vision`, con bindings Rust seguros de GStreamer 0.24 sobre el plugin oficial `hailonet` ya instalado.
+- Nuevo `HailoYoloDetector`: conserva el modelo cargado, envía frames RGB y lee el tensor NMS desde `GstParentBufferMeta`, sin código C++ propio, Python ni bloques `unsafe`.
+- Nuevo smoke test `examples/vision_cat_smoke.rs`, que devuelve JSON con detecciones COCO `cat`, confianza y bounding boxes normalizadas.
+- Parser NMS defensivo: valida tamaño, contador entero/finito y límite máximo antes de acceder a cada caja; incluye tests unitarios.
+- Se descartó la API C heredada de HailoRT: tanto `configure_vdevice` como `configure_device` devuelven `HAILO_NOT_IMPLEMENTED` en Hailo-10H 5.3. La integración GStreamer usa internamente la API moderna `InferModel` de HailoRT.
+- Configuración de modelo actualizada a `models/hailo/yolov8s-coco.hef`.
+
 ## 2026-07-09 — Hailo LLM: integración, fixes de producción y caracterización
 
 ### Resumen ejecutivo

@@ -3,9 +3,10 @@ mod config;
 mod domotics;
 mod llm;
 mod orchestrator;
+mod recording;
 mod server;
-mod stt;
 mod state;
+mod stt;
 mod telegram;
 mod tools;
 mod tts;
@@ -20,8 +21,7 @@ use tracing_subscriber::EnvFilter;
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
 
@@ -37,22 +37,22 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("Configuration loaded");
 
     // Build the tool registry at startup. Concrete tools (currently
-// `get_time`, more to follow in subsequent commits) are registered
-// here. With no tools registered the dispatch path is identical to
-// the pre-tools behaviour — so it's safe to register more tools
-// without touching call sites.
-let mut tools_builder = crate::tools::ToolRegistry::new();
-tools_builder.register(Arc::new(crate::tools::builtin::get_time::GetTime));
-let tools_registry: Arc<crate::tools::ToolRegistry> = Arc::new(tools_builder);
-// Surface the active tool set at boot so it's obvious from logs which
-// capabilities are wired. Updated every time a tool is registered.
-tracing::info!(
-    "Tool registry: {} tool(s) registered: [{}]",
-    tools_registry.len(),
-    tools_registry.names().join(", ")
-);
+    // `get_time`, more to follow in subsequent commits) are registered
+    // here. With no tools registered the dispatch path is identical to
+    // the pre-tools behaviour — so it's safe to register more tools
+    // without touching call sites.
+    let mut tools_builder = crate::tools::ToolRegistry::new();
+    tools_builder.register(Arc::new(crate::tools::builtin::get_time::GetTime));
+    let tools_registry: Arc<crate::tools::ToolRegistry> = Arc::new(tools_builder);
+    // Surface the active tool set at boot so it's obvious from logs which
+    // capabilities are wired. Updated every time a tool is registered.
+    tracing::info!(
+        "Tool registry: {} tool(s) registered: [{}]",
+        tools_registry.len(),
+        tools_registry.names().join(", ")
+    );
 
-let app_state = Arc::new(AppState::with_tools(tools_registry));
+    let app_state = Arc::new(AppState::with_tools(tools_registry));
 
     // ── STT engine ──────────────────────────────────────────────────────
     let stt: Arc<dyn stt::SpeechToTextEngine> = {
@@ -86,8 +86,7 @@ let app_state = Arc::new(AppState::with_tools(tools_registry));
     // This indirection keeps the CPU path as the default in every
     // shipped binary: the hailo path is opt-in on both axes.
     let llm: Arc<std::sync::Mutex<dyn llm::LlmEngine>> = {
-        let engine_choice =
-            std::env::var("LLM_ENGINE").unwrap_or_else(|_| "cpu".to_string());
+        let engine_choice = std::env::var("LLM_ENGINE").unwrap_or_else(|_| "cpu".to_string());
 
         // Build every "engine candidate" at compile time, pick at
         // runtime. Each branch is a separate typed expression so the
@@ -97,18 +96,14 @@ let app_state = Arc::new(AppState::with_tools(tools_registry));
         if engine_choice == "hailo" {
             #[cfg(feature = "hailo-llm")]
             {
-                let hef_path = std::env::var("HAILO_LLM_HEF")
-                    .unwrap_or_else(|_| {
-                        "/home/bmo/bmo-ai/models/hailo/Qwen2.5-1.5B-Instruct.hef"
-                            .to_string()
-                    });
+                let hef_path = std::env::var("HAILO_LLM_HEF").unwrap_or_else(|_| {
+                    "/home/bmo/bmo-ai/models/hailo/Qwen2.5-1.5B-Instruct.hef".to_string()
+                });
                 tracing::info!("Loading Hailo LLM: {}", hef_path);
-                Arc::new(std::sync::Mutex::new(
-                    llm::hailo::HailoLlmEngine::new(
-                        &hef_path,
-                        config.llm.system_prompt.clone(),
-                    )?,
-                ))
+                Arc::new(std::sync::Mutex::new(llm::hailo::HailoLlmEngine::new(
+                    &hef_path,
+                    config.llm.system_prompt.clone(),
+                )?))
             }
             #[cfg(not(feature = "hailo-llm"))]
             {
@@ -121,16 +116,13 @@ let app_state = Arc::new(AppState::with_tools(tools_registry));
         } else {
             #[cfg(feature = "llama")]
             {
-                let model_path = std::env::var("LLM_MODEL").unwrap_or_else(|_| {
-                    "/home/bmo/bmo-ai/models/qwen2.5-3b-q4km.gguf".to_string()
-                });
+                let model_path = std::env::var("LLM_MODEL")
+                    .unwrap_or_else(|_| "/home/bmo/bmo-ai/models/qwen2.5-3b-q4km.gguf".to_string());
                 tracing::info!("Loading CPU LLM ({}): {}", engine_choice, model_path);
-                Arc::new(std::sync::Mutex::new(
-                    llm::llama_cpp::LlamaCppEngine::new(
-                        &model_path,
-                        config.llm.system_prompt.clone(),
-                    )?,
-                ))
+                Arc::new(std::sync::Mutex::new(llm::llama_cpp::LlamaCppEngine::new(
+                    &model_path,
+                    config.llm.system_prompt.clone(),
+                )?))
             }
             #[cfg(not(feature = "llama"))]
             {
@@ -160,14 +152,34 @@ let app_state = Arc::new(AppState::with_tools(tools_registry));
     let server = server::AppServer::new(config.server.clone(), app_state.clone());
     let telegram = telegram::TelegramBot::new(app_state.clone());
 
+    #[cfg(feature = "hailo-vision")]
+    let (vision_task, cat_alert_task) = if config.vision.enabled {
+        let (alert_tx, alert_rx) = tokio::sync::mpsc::channel(8);
+        let vision_config = config.vision.clone();
+        let frame_tx = app_state.camera_frame_tx.clone();
+        let vision_task = tokio::task::spawn_blocking(move || {
+            if let Err(error) = vision::runtime::run(vision_config, frame_tx, alert_tx) {
+                tracing::error!(%error, "vision runtime stopped");
+            }
+        });
+        let telegram_token = config.telegram.bot_token.clone();
+        let cat_alert_task = tokio::spawn(async move {
+            telegram::alerts::run_cat_alert_notifier(telegram_token, alert_rx).await;
+        });
+        (Some(vision_task), Some(cat_alert_task))
+    } else {
+        tracing::info!("Vision runtime disabled in configuration");
+        (None, None)
+    };
+
+    #[cfg(not(feature = "hailo-vision"))]
+    if config.vision.enabled {
+        tracing::warn!("Vision is enabled but the binary lacks the hailo-vision feature");
+    }
+
     // ── Orchestrator (main loop) ───────────────────────────────────────
-    let orchestrator = orchestrator::Orchestrator::new(
-        config.clone(),
-        app_state.clone(),
-        stt,
-        llm,
-        tts,
-    );
+    let orchestrator =
+        orchestrator::Orchestrator::new(config.clone(), app_state.clone(), stt, llm, tts);
 
     tracing::info!("All modules initialized. Starting orchestrator + server + telegram.");
 
@@ -191,21 +203,32 @@ let app_state = Arc::new(AppState::with_tools(tools_registry));
     // Cleanup on server exit
     orchestrator_task.abort();
     telegram_task.abort();
+    #[cfg(feature = "hailo-vision")]
+    {
+        if let Some(task) = vision_task {
+            task.abort();
+        }
+        if let Some(task) = cat_alert_task {
+            task.abort();
+        }
+    }
 
     Ok(())
 }
 
 /// Build the domotics layer from the configured MQTT broker
 /// and the optional eWeLink credentials in env vars.
-async fn build_domotics(
-    mqtt_config: &crate::config::MqttConfig,
-) -> Option<domotics::Domotics> {
+async fn build_domotics(mqtt_config: &crate::config::MqttConfig) -> Option<domotics::Domotics> {
     // ── Zigbee2MQTT (local) ────────────────────────────────────────
     let mut zigbee = domotics::ZigbeeClient::new(&mqtt_config.host, mqtt_config.port);
     if let Err(e) = zigbee.connect().await {
         tracing::warn!("zigbee2mqtt: {e}");
     } else {
-        tracing::info!("zigbee2mqtt: connected to {}:{}", mqtt_config.host, mqtt_config.port);
+        tracing::info!(
+            "zigbee2mqtt: connected to {}:{}",
+            mqtt_config.host,
+            mqtt_config.port
+        );
     }
     let zigbee = Arc::new(zigbee);
 

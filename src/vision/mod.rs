@@ -4,6 +4,11 @@
 
 use crate::config::VisionConfig;
 
+#[cfg(feature = "hailo-vision")]
+pub mod hailo;
+#[cfg(feature = "hailo-vision")]
+pub mod runtime;
+
 pub struct VisionPipeline {
     config: VisionConfig,
 }

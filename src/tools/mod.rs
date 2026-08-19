@@ -19,15 +19,15 @@
 //!
 //! [`chat_with_tools`]: crate::tools::dispatch::chat_with_tools
 
-use std::collections::HashMap;
 #[allow(unused_imports)]
 use serde_json;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use thiserror::Error;
 
-pub mod dispatch;
 pub mod builtin;
+pub mod dispatch;
 
 /// Errors a tool can return.
 ///
@@ -45,10 +45,7 @@ pub enum ToolError {
     InvalidArgs { name: String, reason: String },
 
     #[error("Tool '{name}' execution failed: {source}")]
-    ExecutionFailed {
-        name: String,
-        source: anyhow::Error,
-    },
+    ExecutionFailed { name: String, source: anyhow::Error },
 
     #[error("Tool '{name}' timed out after {seconds}s")]
     Timeout { name: String, seconds: u64 },
@@ -191,8 +188,9 @@ impl ToolRegistry {
                     "description": desc,
                     "parameters": params,
                 });
-                entries.push(serde_json::to_string(&obj)
-                    .unwrap_or_else(|_| "{\"name\":\"\"}".to_string()));
+                entries.push(
+                    serde_json::to_string(&obj).unwrap_or_else(|_| "{\"name\":\"\"}".to_string()),
+                );
             }
         }
         entries
@@ -297,9 +295,7 @@ impl ToolRegistry {
                 ));
             }
         }
-        let mut block = String::from(
-            "\n\n## Herramientas (formato Hailo) \n\n",
-        );
+        let mut block = String::from("\n\n## Herramientas (formato Hailo) \n\n");
         block.push_str(
             "Si necesitas una herramienta, emite SOLO este bloque \
              (sin texto alrededor) y nada más:\n\n\
@@ -490,11 +486,17 @@ mod tests {
         let prev = std::env::var("LLM_ENGINE").ok();
         // SAFETY: tests run single-threaded; only this test mutates
         // LLM_ENGINE and we restore it before returning.
-        unsafe { std::env::set_var("LLM_ENGINE", "cpu"); }
+        unsafe {
+            std::env::set_var("LLM_ENGINE", "cpu");
+        }
         let block = r.prompt_block();
         match prev {
-            Some(v) => unsafe { std::env::set_var("LLM_ENGINE", v); },
-            None => unsafe { std::env::remove_var("LLM_ENGINE"); },
+            Some(v) => unsafe {
+                std::env::set_var("LLM_ENGINE", v);
+            },
+            None => unsafe {
+                std::env::remove_var("LLM_ENGINE");
+            },
         }
         assert!(
             block.contains("[[TOOL name=\"nombre\" args=\"argumentos\"]]"),
@@ -515,11 +517,17 @@ mod tests {
         let prev = std::env::var("LLM_ENGINE").ok();
         // SAFETY: tests run single-threaded; only this test mutates
         // LLM_ENGINE and we restore it before returning.
-        unsafe { std::env::set_var("LLM_ENGINE", "hailo"); }
+        unsafe {
+            std::env::set_var("LLM_ENGINE", "hailo");
+        }
         let block = r.prompt_block();
         match prev {
-            Some(v) => unsafe { std::env::set_var("LLM_ENGINE", v); },
-            None => unsafe { std::env::remove_var("LLM_ENGINE"); },
+            Some(v) => unsafe {
+                std::env::set_var("LLM_ENGINE", v);
+            },
+            None => unsafe {
+                std::env::remove_var("LLM_ENGINE");
+            },
         }
         // The Hailo prompt must show the canonical XML marker
         // (the same shape Qwen2-1.5B-Instruct-Function-Calling-v1
@@ -556,19 +564,33 @@ mod tests {
         }
         let block = r.prompt_block();
         match prev_engine {
-            Some(v) => unsafe { std::env::set_var("LLM_ENGINE", v); },
-            None => unsafe { std::env::remove_var("LLM_ENGINE"); },
+            Some(v) => unsafe {
+                std::env::set_var("LLM_ENGINE", v);
+            },
+            None => unsafe {
+                std::env::remove_var("LLM_ENGINE");
+            },
         }
         match prev_min {
-            Some(v) => unsafe { std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", v); },
-            None => unsafe { std::env::remove_var("HAILO_LLM_MINIMAL_PROMPT"); },
+            Some(v) => unsafe {
+                std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", v);
+            },
+            None => unsafe {
+                std::env::remove_var("HAILO_LLM_MINIMAL_PROMPT");
+            },
         }
-        assert!(block.contains("- `stub`: always returns ok"),
-            "minimal block must list the tool; got: {block:?}");
-        assert!(!block.contains("<<<<<<<<<<"),
-            "minimal block must NOT contain the emission example; got: {block:?}");
-        assert!(!block.contains("[[TOOL"),
-            "minimal block must NOT contain legacy markers; got: {block:?}");
+        assert!(
+            block.contains("- `stub`: always returns ok"),
+            "minimal block must list the tool; got: {block:?}"
+        );
+        assert!(
+            !block.contains("<<<<<<<<<<"),
+            "minimal block must NOT contain the emission example; got: {block:?}"
+        );
+        assert!(
+            !block.contains("[[TOOL"),
+            "minimal block must NOT contain legacy markers; got: {block:?}"
+        );
     }
 
     #[test]
@@ -591,12 +613,20 @@ mod tests {
         let block = r.prompt_block();
         // restore
         match prev_engine {
-            Some(v) => unsafe { std::env::set_var("LLM_ENGINE", v); },
-            None => unsafe { std::env::remove_var("LLM_ENGINE"); },
+            Some(v) => unsafe {
+                std::env::set_var("LLM_ENGINE", v);
+            },
+            None => unsafe {
+                std::env::remove_var("LLM_ENGINE");
+            },
         }
         match prev_min {
-            Some(v) => unsafe { std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", v); },
-            None => unsafe { std::env::remove_var("HAILO_LLM_MINIMAL_PROMPT"); },
+            Some(v) => unsafe {
+                std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", v);
+            },
+            None => unsafe {
+                std::env::remove_var("HAILO_LLM_MINIMAL_PROMPT");
+            },
         }
         // Catalogue list survives the trimming.
         assert!(

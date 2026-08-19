@@ -14,11 +14,9 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "/home/bmo/bmo-ai/models/qwen2.5-1.5b-q4km.gguf".to_string());
     let binary = std::env::var("LLAMA_BIN")
         .unwrap_or_else(|_| "/home/bmo/bmo-ai/tools/llama-cli".to_string());
-    let prompt = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| {
-            "Conversación:\n- Humano: ¿Cuál es la capital de Francia?\n- Tú:".to_string()
-        });
+    let prompt = std::env::args().nth(1).unwrap_or_else(|| {
+        "Conversación:\n- Humano: ¿Cuál es la capital de Francia?\n- Tú:".to_string()
+    });
 
     println!("→ {model}");
     println!("! {binary}");
@@ -26,15 +24,22 @@ fn main() -> anyhow::Result<()> {
 
     let out = Command::new(&binary)
         .args([
-            "-m", &model,
-            "-n", "64",
-            "-t", "4",
-            "--temp", "0.7",
-            "-c", "512",
-            "-ngl", "0",
+            "-m",
+            &model,
+            "-n",
+            "64",
+            "-t",
+            "4",
+            "--temp",
+            "0.7",
+            "-c",
+            "512",
+            "-ngl",
+            "0",
             "-no-cnv",
             "--no-display-prompt",
-            "-p", &prompt,
+            "-p",
+            &prompt,
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())

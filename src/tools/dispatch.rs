@@ -250,7 +250,10 @@ fn parse_xml_body_json(body: &str) -> Option<(String, String)> {
     if name.is_empty() {
         return None;
     }
-    let args_val = value.get("arguments").cloned().unwrap_or(serde_json::Value::Null);
+    let args_val = value
+        .get("arguments")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
     let args = if args_val.is_null() {
         String::new()
     } else {
@@ -261,8 +264,11 @@ fn parse_xml_body_json(body: &str) -> Option<(String, String)> {
 
 fn re_is_identifier(s: &str) -> bool {
     !s.is_empty()
-        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        && s.chars().next().map_or(false, |c| c.is_ascii_lowercase() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && s.chars()
+            .next()
+            .map_or(false, |c| c.is_ascii_lowercase() || c == '_')
 }
 
 /// Fallback for short responses that are JUST `[name]` or
@@ -295,9 +301,7 @@ fn try_extract_bare_json(text: &str) -> Option<(ToolCall, String)> {
     // body (the model emits the tool call and then `<|im_end|>`).
     // The marker shows up when BMO sends structured messages with
     // tools_json and Hailo's runtime applies the Qwen template.
-    let stripped = text
-        .replace("<|im_end|>", "")
-        .replace("<|endoftext|>", "");
+    let stripped = text.replace("<|im_end|>", "").replace("<|endoftext|>", "");
     let trimmed = stripped.trim();
     if !trimmed.starts_with('{') {
         return None;
@@ -315,10 +319,11 @@ fn try_extract_bare_json(text: &str) -> Option<(ToolCall, String)> {
     if name.is_empty() {
         return None;
     }
-    let args_val = obj.get("arguments").cloned()
+    let args_val = obj
+        .get("arguments")
+        .cloned()
         .unwrap_or(serde_json::Value::Null);
-    let args = if args_val.is_null() || args_val.as_object()
-        .map_or(false, |o| o.is_empty()) {
+    let args = if args_val.is_null() || args_val.as_object().map_or(false, |o| o.is_empty()) {
         String::new()
     } else {
         serde_json::to_string(&args_val).ok()?
@@ -528,12 +533,7 @@ async fn chat_with_tools_inner(
             // and reusing the legacy complete() path (per the trait
             // default).
             let tools = registry.tools_hailo_json();
-            eng.complete_structured(
-                &system_prompt,
-                &history,
-                &current_user_message,
-                &tools,
-            )?
+            eng.complete_structured(&system_prompt, &history, &current_user_message, &tools)?
         };
 
         let Some((call, cleaned)) = extract_tool_call(&raw_response) else {
@@ -696,7 +696,10 @@ mod tests {
         // live bot, copied from the production log:
         let raw = "```json\n{\"name\": \"get_time\", \"arguments\": {\"name\": \"current\"}}\n```";
         let stripped = strip_markdown_fence(raw);
-        assert_eq!(stripped, "{\"name\": \"get_time\", \"arguments\": {\"name\": \"current\"}}");
+        assert_eq!(
+            stripped,
+            "{\"name\": \"get_time\", \"arguments\": {\"name\": \"current\"}}"
+        );
     }
 
     #[test]
@@ -875,10 +878,8 @@ mod tests {
 
     #[test]
     fn parses_simple_marker() {
-        let (call, cleaned) = extract_tool_call(
-            "Voy a buscar.\n[[TOOL name=\"echo\" args=\"hola\"]]\n",
-        )
-        .unwrap();
+        let (call, cleaned) =
+            extract_tool_call("Voy a buscar.\n[[TOOL name=\"echo\" args=\"hola\"]]\n").unwrap();
         assert_eq!(call.name, "echo");
         assert_eq!(call.args, "hola");
         assert_eq!(cleaned, "Voy a buscar.\n\n");
@@ -886,10 +887,9 @@ mod tests {
 
     #[test]
     fn parses_marker_with_multiline_args() {
-        let (call, cleaned) = extract_tool_call(
-            "[[TOOL name=\"echo\" args=\"línea uno\nlínea dos\"]]trailing",
-        )
-        .unwrap();
+        let (call, cleaned) =
+            extract_tool_call("[[TOOL name=\"echo\" args=\"línea uno\nlínea dos\"]]trailing")
+                .unwrap();
         assert_eq!(call.name, "echo");
         assert_eq!(call.args, "línea uno\nlínea dos");
         assert_eq!(cleaned, "trailing");
@@ -916,8 +916,7 @@ mod tests {
 
     #[test]
     fn parses_hailo_xml_tool_call_bare_name() {
-        let (call, cleaned) =
-            extract_tool_call("<<<<<<<<<<get_time>>>>>>>>>>").expect("matched");
+        let (call, cleaned) = extract_tool_call("<<<<<<<<<<get_time>>>>>>>>>>").expect("matched");
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
         assert_eq!(cleaned, "");
@@ -938,10 +937,9 @@ mod tests {
 
     #[test]
     fn parses_hailo_xml_tool_call_with_empty_arguments_field() {
-        let (call, cleaned) = extract_tool_call(
-            "<<<<<<<<<<{\"name\": \"get_time\", \"arguments\": null}>>>>>>>>>>",
-        )
-        .expect("matched");
+        let (call, cleaned) =
+            extract_tool_call("<<<<<<<<<<{\"name\": \"get_time\", \"arguments\": null}>>>>>>>>>>")
+                .expect("matched");
         assert_eq!(call.name, "get_time");
         // `arguments: null` collapses to empty args.
         assert_eq!(call.args, "");
@@ -953,8 +951,7 @@ mod tests {
         // If both formats appear in the same response (rare but
         // possible during the rolling migration), the Hailo XML wins
         // because that's the active engine's expected grammar.
-        let text =
-            "<<<<<<<<<<get_time>>>>>>>>>> and also [[TOOL name=\"wont_use\" args=\"x\"]]";
+        let text = "<<<<<<<<<<get_time>>>>>>>>>> and also [[TOOL name=\"wont_use\" args=\"x\"]]";
         let (call, _) = extract_tool_call(text).expect("matched");
         assert_eq!(call.name, "get_time");
     }
@@ -964,10 +961,8 @@ mod tests {
         // Hailo FC-v1 in structured (msg_type=1) mode emits bare
         // JSON with no XML markers. This is the most common shape
         // observed from the FC-v1 HEF in production.
-        let (call, cleaned) = extract_tool_call(
-            "{\"name\": \"get_time\", \"arguments\": {}}",
-        )
-        .expect("matched");
+        let (call, cleaned) =
+            extract_tool_call("{\"name\": \"get_time\", \"arguments\": {}}").expect("matched");
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
         assert_eq!(cleaned, "");
@@ -975,10 +970,9 @@ mod tests {
 
     #[test]
     fn parses_hailo_structured_bare_json_with_args() {
-        let (call, cleaned) = extract_tool_call(
-            "{\"name\": \"weather\", \"arguments\": {\"city\": \"Madrid\"}}",
-        )
-        .expect("matched");
+        let (call, cleaned) =
+            extract_tool_call("{\"name\": \"weather\", \"arguments\": {\"city\": \"Madrid\"}}")
+                .expect("matched");
         assert_eq!(call.name, "weather");
         assert_eq!(call.args, "{\"city\":\"Madrid\"}");
         assert_eq!(cleaned, "");
@@ -990,8 +984,7 @@ mod tests {
         // call must NOT be detected as one. Otherwise chit-chat
         // would misfire into tool dispatch when the model talks
         // about JSON data structures.
-        let text =
-            "Aquí tienes el JSON: {\"name\":\"get_time\"}\nfin";
+        let text = "Aquí tienes el JSON: {\"name\":\"get_time\"}\nfin";
         assert!(extract_tool_call(text).is_none());
     }
 
@@ -1000,10 +993,9 @@ mod tests {
         // Hailo FC-v1 in structured mode emits the tool call as bare
         // JSON followed by the Qwen end-of-turn token. The dispatcher
         // must strip the trailing token before parsing.
-        let (call, _cleaned) = extract_tool_call(
-            "{\"name\": \"get_time\", \"arguments\": {}}<|im_end|>",
-        )
-        .expect("matched");
+        let (call, _cleaned) =
+            extract_tool_call("{\"name\": \"get_time\", \"arguments\": {}}<|im_end|>")
+                .expect("matched");
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
     }
@@ -1057,9 +1049,7 @@ mod tests {
         let mut reg = ToolRegistry::new();
         reg.register(Arc::new(GetTime));
 
-        let eng = engine_with(vec![
-            "[[TOOL name=\"get_time\" args=\"\"]]".to_string(),
-        ]);
+        let eng = engine_with(vec!["[[TOOL name=\"get_time\" args=\"\"]]".to_string()]);
 
         // "qué hora es" with no other keywords → scope = { time }.
         // Reply MUST be only the time narration — no weekday, no
@@ -1101,8 +1091,13 @@ mod tests {
             "expected a Spanish time-narration phrase, got: {resp:?}"
         );
         let weekdays = [
-            "lunes", "martes", "miércoles", "jueves", "viernes",
-            "sábado", "domingo",
+            "lunes",
+            "martes",
+            "miércoles",
+            "jueves",
+            "viernes",
+            "sábado",
+            "domingo",
         ];
         for wd in weekdays {
             assert!(
@@ -1122,15 +1117,12 @@ mod tests {
         // (treats it like a function call and adds a closing paren). The
         // regex must accept both shapes so the dispatch doesn't return
         // the raw marker to the user. Real-world production case.
-        let (call, _cleaned) = extract_tool_call(
-            "[[TOOL name=\"get_time\" args=\"\")]"
-        )
-        .expect("matched with close-paren");
+        let (call, _cleaned) = extract_tool_call("[[TOOL name=\"get_time\" args=\"\")]")
+            .expect("matched with close-paren");
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
 
-        let (call, _) =
-            extract_tool_call("[[TOOL name=\"echo\" args=\"hola\")]").expect("matched");
+        let (call, _) = extract_tool_call("[[TOOL name=\"echo\" args=\"hola\")]").expect("matched");
         assert_eq!(call.name, "echo");
         assert_eq!(call.args, "hola");
     }
@@ -1141,15 +1133,13 @@ mod tests {
         // close-paren) instead of `)]`. Same root cause — model
         // thinks the marker is a function call. The regex accepts any
         // mix of `]` and `)` at the end.
-        let (call, _) =
-            extract_tool_call("[[TOOL name=\"get_time\" args=\"\"])")
-                .expect("matched with ]) variant");
+        let (call, _) = extract_tool_call("[[TOOL name=\"get_time\" args=\"\"])")
+            .expect("matched with ]) variant");
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
 
         // Multiple brackets / parens should also work.
-        let (call, _) =
-            extract_tool_call("[[TOOL name=\"echo\" args=\"x\"]])]").expect("matched");
+        let (call, _) = extract_tool_call("[[TOOL name=\"echo\" args=\"x\"]])]").expect("matched");
         assert_eq!(call.name, "echo");
         assert_eq!(call.args, "x");
     }
@@ -1179,8 +1169,7 @@ mod tests {
         // Qwen 1.5B occasionally emits just `[get_time]` trying to
         // invoke a tool but missing the full marker format. We
         // accept that as a tool call with empty args.
-        let (call, cleaned) =
-            extract_tool_call("[[get_time]]").expect("matched");
+        let (call, cleaned) = extract_tool_call("[[get_time]]").expect("matched");
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
         assert_eq!(cleaned, "");
@@ -1189,8 +1178,7 @@ mod tests {
         assert_eq!(call.name, "get_time");
         assert_eq!(cleaned, "");
 
-        let (call, _) =
-            extract_tool_call("[ get_time ]").expect("matched with whitespace");
+        let (call, _) = extract_tool_call("[ get_time ]").expect("matched with whitespace");
         assert_eq!(call.name, "get_time");
     }
 
@@ -1266,9 +1254,7 @@ mod tests {
             "No tengo esa herramienta.[[TOOL name=\"ghost\" args=\"x\"]]Fin.".into(),
         ]);
         let r = registry_with(echo_tool());
-        let out = chat_with_tools(engine, r, "SYS", "msg", &[])
-            .await
-            .unwrap();
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[]).await.unwrap();
         assert!(!out.contains("[[TOOL"));
         assert!(out.contains("No tengo esa herramienta"));
         assert!(out.contains("Fin"));
@@ -1276,13 +1262,9 @@ mod tests {
 
     #[tokio::test]
     async fn tool_execution_failure_degrades_cleanly() {
-        let engine = engine_with(vec![
-            "Hago la cosa.[[TOOL name=\"fail\" args=\"\"]]".into(),
-        ]);
+        let engine = engine_with(vec!["Hago la cosa.[[TOOL name=\"fail\" args=\"\"]]".into()]);
         let r = registry_with(failing_tool());
-        let out = chat_with_tools(engine, r, "SYS", "msg", &[])
-            .await
-            .unwrap();
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[]).await.unwrap();
         assert!(!out.contains("[[TOOL"));
         assert!(out.contains("[Error al ejecutar fail"));
         assert!(out.contains("kaboom"));
@@ -1292,16 +1274,15 @@ mod tests {
     async fn tool_timeout_degrades_cleanly() {
         // Don't make the test suite wait 5s+ — the timeout is 5s by
         // design; we accept the wait for the test. Suite cost: ~5s.
-        let engine = engine_with(vec![
-            "Esto tardará.[[TOOL name=\"slow\" args=\"\"]]".into(),
-        ]);
+        let engine = engine_with(vec!["Esto tardará.[[TOOL name=\"slow\" args=\"\"]]".into()]);
         let r = registry_with(slow_tool());
         let start = std::time::Instant::now();
-        let out = chat_with_tools(engine, r, "SYS", "msg", &[])
-            .await
-            .unwrap();
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[]).await.unwrap();
         let elapsed = start.elapsed();
-        assert!(elapsed < Duration::from_secs(8), "should bail at the 5s timeout, took {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_secs(8),
+            "should bail at the 5s timeout, took {elapsed:?}"
+        );
         assert!(!out.contains("[[TOOL"));
         assert!(out.contains("excedió el tiempo"));
     }

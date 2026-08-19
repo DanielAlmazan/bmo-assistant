@@ -53,8 +53,7 @@ impl Domotics {
                     .into_iter()
                     .find(|d| d.name == name)
                     .ok_or_else(|| anyhow::anyhow!("device {} not found", name))?;
-                e.set_switch(&dev.id, if on { "on" } else { "off" })
-                    .await
+                e.set_switch(&dev.id, if on { "on" } else { "off" }).await
             }
             Self::Both { zigbee, ewelink } => {
                 if let Err(err) = zigbee.set_state(name, on).await {
@@ -127,9 +126,9 @@ impl DeviceInfo {
         Self {
             name: d.name,
             source: "ewelink",
-            state: d.params.and_then(|p| {
-                p.get("switch").and_then(|v| v.as_str().map(String::from))
-            }),
+            state: d
+                .params
+                .and_then(|p| p.get("switch").and_then(|v| v.as_str().map(String::from))),
         }
     }
 }

@@ -12,7 +12,10 @@
 
 use std::sync::Arc;
 
-use teloxide::{prelude::*, types::{InputFile, ReplyParameters}};
+use teloxide::{
+    prelude::*,
+    types::{InputFile, ReplyParameters},
+};
 
 use crate::state::AppState;
 
@@ -52,11 +55,7 @@ use super::transcribe::resolve_message_text;
 /// level: if the original message is somehow unknown (race with
 /// delete, very long polling delay), we still want the reply to
 /// reach the user.
-async fn reply_text(
-    bot: &Bot,
-    msg: &Message,
-    text: impl Into<String>,
-) -> ResponseResult<Message> {
+async fn reply_text(bot: &Bot, msg: &Message, text: impl Into<String>) -> ResponseResult<Message> {
     bot.send_message(msg.chat.id, text)
         .reply_parameters(ReplyParameters::new(msg.id))
         .await
@@ -88,7 +87,10 @@ impl TelegramBot {
             std::env::var("WHISPER_MODEL")
                 .unwrap_or_else(|_| "/home/bmo/bmo-ai/models/ggml-small.bin".to_string()),
         );
-        Self { state, whisper_model }
+        Self {
+            state,
+            whisper_model,
+        }
     }
 
     pub async fn run(self) -> anyhow::Result<()> {
@@ -98,7 +100,13 @@ impl TelegramBot {
             return Ok(());
         }
 
-        let bot = Bot::new(&token);
+        // This host advertises IPv6 but currently has no working IPv6 route
+        // to Telegram. Keep the bot responsive by binding its client to IPv4.
+        let client = teloxide::net::default_reqwest_settings()
+            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+            .timeout(std::time::Duration::from_secs(40))
+            .build()?;
+        let bot = Bot::with_client(&token, client);
         tracing::info!("Telegram bot polling...");
 
         let mut offset: i32 = 0;
@@ -124,9 +132,7 @@ impl TelegramBot {
                 offset = (update.id.0 as i32).saturating_add(1);
 
                 if let UpdateKind::Message(msg) = update.kind {
-                    if let Err(e) =
-                        self.handle_message(&bot, msg).await
-                    {
+                    if let Err(e) = self.handle_message(&bot, msg).await {
                         tracing::warn!("Telegram: handle_message: {e}");
                     }
                 }
@@ -137,21 +143,15 @@ impl TelegramBot {
     /// Handle a single Telegram message: allowlist check, resolve text,
     /// route to (1) device control, (2) LLM, and respond with text +
     /// optional voice note.
-    async fn handle_message(
-        &self,
-        bot: &Bot,
-        msg: Message,
-    ) -> anyhow::Result<()> {
+    async fn handle_message(&self, bot: &Bot, msg: Message) -> anyhow::Result<()> {
         let chat_id = msg.chat.id;
         let user = msg.from().map(|u| u.id.0 as i64).unwrap_or(0);
 
+        tracing::info!("Telegram update from {} in chat {}", user, chat_id.0);
+
         // Allowlist — reply early with denial if blocked.
         if !is_allowed(user) {
-            tracing::warn!(
-                "Telegram: blocked user {} (chat {})",
-                user,
-                chat_id.0
-            );
+            tracing::warn!("Telegram: blocked user {} (chat {})", user, chat_id.0);
             let _ = reply_text(bot, &msg, "Acceso denegado. Este bot es privado.").await;
             return Ok(());
         }
@@ -171,13 +171,14 @@ impl TelegramBot {
         };
 
         tracing::info!(
-            "Telegram msg from {}: {}",
+            "Telegram msg from {} in chat {}: {}",
             user,
+            chat_id.0,
             &text[..text.len().min(50)]
         );
 
         // Quick-help command.
-        if text == "/start" {
+        if text == "/start" || text == "/start@bmo_ejemplo_bot" {
             let _ = reply_text(bot, &msg, "¡Hola! Soy BMO. Pregúntame lo que quieras.").await;
             return Ok(());
         }
@@ -188,9 +189,7 @@ impl TelegramBot {
 
         // 1. Try direct domotic control (intercept before LLM).
         if let Some(domotics) = self.state.domotics.read().await.clone() {
-            if let Some((on, name)) =
-                parse_switch_command(&text, domotics.clone()).await
-            {
+            if let Some((on, name)) = parse_switch_command(&text, domotics.clone()).await {
                 tracing::info!(
                     "Telegram device control: {} {}",
                     name,
@@ -246,8 +245,7 @@ impl TelegramBot {
         // 3. Optional voice note.
         if let Some(tts) = self.state.tts.read().await.as_ref() {
             if let Ok(wav) = tts.synthesize(&response).await {
-                let wav_path =
-                    std::env::temp_dir().join(format!("tg_{}.wav", chat_id.0));
+                let wav_path = std::env::temp_dir().join(format!("tg_{}.wav", chat_id.0));
                 let ogg_path = wav_path.with_extension("ogg");
                 let _ = std::fs::write(&wav_path, &wav);
                 let _ = std::process::Command::new("ffmpeg")

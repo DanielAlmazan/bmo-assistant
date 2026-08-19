@@ -13,8 +13,8 @@ use crate::llm::{ConversationManager, LlmEngine};
 use crate::state::{AppState, BmoState};
 use crate::stt::{self, SpeechToTextEngine};
 use crate::tts::TtsClient;
-use std::sync::Arc;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing;
 
@@ -37,11 +37,22 @@ impl Orchestrator {
         tts: TtsClient,
     ) -> Self {
         let conversation = ConversationManager::from_env(config.llm.system_prompt.clone());
-        let model_dir = config.llm.model_path.parent()
+        let model_dir = config
+            .llm
+            .model_path
+            .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("/tmp/bmo-ai/models"));
 
-        Self { config, state, stt, llm, conversation, tts, model_dir }
+        Self {
+            config,
+            state,
+            stt,
+            llm,
+            conversation,
+            tts,
+            model_dir,
+        }
     }
 
     /// Run the main assistant loop.
@@ -53,13 +64,12 @@ impl Orchestrator {
         let test_mode = std::env::var("BMO_TEST_MODE").unwrap_or_default() == "1";
         let test_file = std::env::var("BMO_TEST_FILE").ok();
 
-        let wake_engine: Box<dyn audio::wakeword::WakeWordEngine> =
-            if test_mode {
-                tracing::info!("TEST MODE: wake word triggers on any speech");
-                Box::new(audio::wakeword::AlwaysOnEngine::new())
-            } else {
-                Box::new(audio::wakeword::NoopEngine)
-            };
+        let wake_engine: Box<dyn audio::wakeword::WakeWordEngine> = if test_mode {
+            tracing::info!("TEST MODE: wake word triggers on any speech");
+            Box::new(audio::wakeword::AlwaysOnEngine::new())
+        } else {
+            Box::new(audio::wakeword::NoopEngine)
+        };
 
         std::thread::spawn(move || {
             let mut pipeline = AudioPipeline::new(audio_config, event_tx);
@@ -126,8 +136,7 @@ impl Orchestrator {
                     // pre-tools behaviour.
                     let response = {
                         let history = self.conversation.history().to_vec();
-                        let system_prompt =
-                            self.conversation.system_prompt().to_string();
+                        let system_prompt = self.conversation.system_prompt().to_string();
                         match crate::tools::dispatch::chat_with_tools(
                             self.llm.clone(),
                             self.state.tools.clone(),
@@ -163,7 +172,11 @@ impl Orchestrator {
                             if let Err(e) = std::fs::write(&tmp_path, &wav_bytes) {
                                 tracing::error!("Failed to write TTS output: {e}");
                             } else {
-                                tracing::info!("TTS: {} bytes written to {}", wav_bytes.len(), tmp_path.display());
+                                tracing::info!(
+                                    "TTS: {} bytes written to {}",
+                                    wav_bytes.len(),
+                                    tmp_path.display()
+                                );
                                 self.play_audio(&tmp_path);
                             }
                         }
@@ -185,7 +198,8 @@ impl Orchestrator {
         // Simple playback via aplay (POSIX)
         let path_str = path.to_string_lossy().to_string();
         std::thread::spawn(move || {
-            if let Err(e) = std::process::Command::new("aplay")
+            if let Err(e) = std::process::Command::new("pw-play")
+                .args(["--target", "hdmi_stereo"])
                 .arg(&path_str)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

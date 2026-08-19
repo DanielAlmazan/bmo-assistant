@@ -96,9 +96,7 @@ fn normalize_for_match(s: &str) -> String {
         }
         // Decomposed ñ: 'n' or 'N' immediately followed by U+0303.
         // We have to peek because the combining tilde was the next char.
-        if (c == 'n' || c == 'N')
-            && chars.peek() == Some(&'\u{0303}')
-        {
+        if (c == 'n' || c == 'N') && chars.peek() == Some(&'\u{0303}') {
             out.push_str("ny");
             chars.next(); // consume the combining tilde so the loop doesn't see it
             continue;
@@ -128,10 +126,7 @@ fn normalize_for_match(s: &str) -> String {
 ///   2. Per-word match — every whitespace-separated word of `d.name`
 ///      appears in the text. Catches `luz del salón` for device
 ///      `luz salon` (deletion-tolerant).
-pub fn match_switch_command(
-    text: &str,
-    devices: &[DeviceInfo],
-) -> Option<(bool, String)> {
+pub fn match_switch_command(text: &str, devices: &[DeviceInfo]) -> Option<(bool, String)> {
     if devices.is_empty() {
         return None;
     }
@@ -168,10 +163,7 @@ pub fn match_switch_command(
 
 /// Async convenience wrapper: fetch the live device list from the
 /// domotics layer, then call `match_switch_command`.
-pub async fn parse_switch_command(
-    text: &str,
-    domotics: Arc<Domotics>,
-) -> Option<(bool, String)> {
+pub async fn parse_switch_command(text: &str, domotics: Arc<Domotics>) -> Option<(bool, String)> {
     let devices = domotics.devices().await;
     match_switch_command(text, &devices)
 }
@@ -284,8 +276,7 @@ mod tests {
     #[test]
     fn word_match_catches_partial_names() {
         let devices = vec![dev("luz habitacion norte")];
-        let got =
-            match_switch_command("apaga la luz de la habitacion del norte", &devices);
+        let got = match_switch_command("apaga la luz de la habitacion del norte", &devices);
         assert_eq!(got, Some((false, "luz habitacion norte".to_string())));
     }
 
@@ -324,8 +315,7 @@ mod tests {
         // Defensive: if a device happens to be registered with a tilde,
         // we still match plain input.
         let devices = vec![dev("luz habitación")];
-        let got =
-            match_switch_command("enciende la luz de la habitacion", &devices);
+        let got = match_switch_command("enciende la luz de la habitacion", &devices);
         assert_eq!(got, Some((true, "luz habitación".to_string())));
     }
 
@@ -373,9 +363,6 @@ mod tests {
         // production, change `normalize_for_match` to map `ñ → n` and
         // this test will tell us if anything else broke.
         let devices = vec![dev("bano")];
-        assert_eq!(
-            match_switch_command("enciende el baño", &devices),
-            None
-        );
+        assert_eq!(match_switch_command("enciende el baño", &devices), None);
     }
 }

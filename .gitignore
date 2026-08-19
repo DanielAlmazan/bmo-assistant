@@ -21,6 +21,9 @@ node_modules/
 /data/run/
 /data/logs/
 /data/cache/
+/data/live/
+/data/recording-benchmark/
+/data/recordings/
 # HA Supervised deprecated per TODO
 /data/homeassistant/
 # eWeLink cloud API closed per TODO
@@ -45,3 +48,4 @@ node_modules/
 
 # Throwaway archives (per-session scratch kept for reference)
 /build-deps/_archive_*/
+/.dev-scratch/

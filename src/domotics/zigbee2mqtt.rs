@@ -49,8 +49,7 @@ impl ZigbeeClient {
 
     /// Connect to the broker and start tracking devices.
     pub async fn connect(&mut self) -> anyhow::Result<()> {
-        let mut opts =
-            MqttOptions::new("bmo-ai-zigbee", &self.mqtt_host, self.mqtt_port);
+        let mut opts = MqttOptions::new("bmo-ai-zigbee", &self.mqtt_host, self.mqtt_port);
         opts.set_keep_alive(std::time::Duration::from_secs(15));
 
         let (client, mut eventloop) = AsyncClient::new(opts, 16);
@@ -66,24 +65,17 @@ impl ZigbeeClient {
             while let Ok(event) = eventloop.poll().await {
                 if let Event::Incoming(Incoming::Publish(p)) = event {
                     let topic = p.topic.clone();
-                    let payload =
-                        String::from_utf8_lossy(&p.payload).to_string();
+                    let payload = String::from_utf8_lossy(&p.payload).to_string();
                     if let Some(name) = topic.split('/').nth(1) {
                         let mut devs = devices.write().await;
-                        let entry = devs
-                            .entry(name.to_string())
-                            .or_insert_with(|| Device {
-                                friendly_name: name.to_string(),
-                                ieee_address: String::new(),
-                                state: None,
-                                last_seen: None,
-                            });
-                        if let Ok(json) =
-                            serde_json::from_str::<serde_json::Value>(&payload)
-                        {
-                            if let Some(state) =
-                                json.get("state").and_then(|v| v.as_str())
-                            {
+                        let entry = devs.entry(name.to_string()).or_insert_with(|| Device {
+                            friendly_name: name.to_string(),
+                            ieee_address: String::new(),
+                            state: None,
+                            last_seen: None,
+                        });
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&payload) {
+                            if let Some(state) = json.get("state").and_then(|v| v.as_str()) {
                                 entry.state = Some(state.to_string());
                             }
                         }

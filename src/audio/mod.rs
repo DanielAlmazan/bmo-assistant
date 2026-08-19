@@ -176,7 +176,10 @@ impl AudioPipeline {
             } else {
                 // Speech ended
                 if self.capturing_utterance {
-                    tracing::debug!("End of utterance, {} samples captured", self.post_roll.len());
+                    tracing::debug!(
+                        "End of utterance, {} samples captured",
+                        self.post_roll.len()
+                    );
                     if !self.post_roll.is_empty() {
                         let utterance = AudioEvent::WakeWordDetected {
                             wake_word: WakeWord::Bmo,
@@ -217,13 +220,25 @@ trait AudioSource {
 }
 
 impl AudioSource for MicCapture {
-    fn src_available(&self) -> usize { MicCapture::available(self) }
-    fn src_read(&mut self, buf: &mut [i16]) -> usize { MicCapture::read(self, buf) }
-    fn src_close(&self) { MicCapture::close(self); }
+    fn src_available(&self) -> usize {
+        MicCapture::available(self)
+    }
+    fn src_read(&mut self, buf: &mut [i16]) -> usize {
+        MicCapture::read(self, buf)
+    }
+    fn src_close(&self) {
+        MicCapture::close(self);
+    }
 }
 
 impl AudioSource for FileSource {
-    fn src_available(&self) -> usize { FileSource::available(self) }
-    fn src_read(&mut self, buf: &mut [i16]) -> usize { FileSource::read(self, buf) }
-    fn src_close(&self) { FileSource::close(self); }
+    fn src_available(&self) -> usize {
+        FileSource::available(self)
+    }
+    fn src_read(&mut self, buf: &mut [i16]) -> usize {
+        FileSource::read(self, buf)
+    }
+    fn src_close(&self) {
+        FileSource::close(self);
+    }
 }

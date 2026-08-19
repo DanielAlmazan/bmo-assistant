@@ -95,11 +95,7 @@ pub fn build_chat_prompt(
 
 /// Worst-case pre-allocation hint so the buffer doesn't double its size
 /// during construction on long histories.
-fn estimate_len(
-    system: &str,
-    history: &[ChatMessage],
-    current_user: Option<&str>,
-) -> usize {
+fn estimate_len(system: &str, history: &[ChatMessage], current_user: Option<&str>) -> usize {
     let mut n = SYSTEM_OPEN.len() + system.len() + SYSTEM_CLOSE.len() + ASSISTANT_OPEN.len();
     for msg in history {
         n += match msg.role {
@@ -124,10 +120,16 @@ mod tests {
         BMO_SYSTEM_PROMPT
     }
     fn user(s: &str) -> ChatMessage {
-        ChatMessage { role: MessageRole::User, content: s.into() }
+        ChatMessage {
+            role: MessageRole::User,
+            content: s.into(),
+        }
     }
     fn asst(s: &str) -> ChatMessage {
-        ChatMessage { role: MessageRole::Assistant, content: s.into() }
+        ChatMessage {
+            role: MessageRole::Assistant,
+            content: s.into(),
+        }
     }
 
     /// Pin the high-level persona so a typo or rephrase is a noisy
@@ -135,8 +137,14 @@ mod tests {
     #[test]
     fn parse_persona_is_adventure_time_bmo() {
         let p = BMO_SYSTEM_PROMPT;
-        assert!(p.contains("Hora de Aventuras"), "persona should reference Adventure Time");
-        assert!(p.contains("Finn y Jake"), "persona should reference BMO's housemates");
+        assert!(
+            p.contains("Hora de Aventuras"),
+            "persona should reference Adventure Time"
+        );
+        assert!(
+            p.contains("Finn y Jake"),
+            "persona should reference BMO's housemates"
+        );
         assert!(p.contains("BMO"), "should self-identify as BMO");
         assert!(
             p.contains("1-3 frases"),
@@ -193,7 +201,10 @@ mod tests {
     #[test]
     fn system_role_history_messages_are_skipped() {
         let h = vec![
-            ChatMessage { role: MessageRole::System, content: "ignore me".into() },
+            ChatMessage {
+                role: MessageRole::System,
+                content: "ignore me".into(),
+            },
             user("Hola"),
         ];
         let p = build_chat_prompt(bmo(), &h, None);

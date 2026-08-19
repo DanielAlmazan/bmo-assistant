@@ -80,17 +80,10 @@ pub struct HailoLlmEngine {
 }
 
 impl HailoLlmEngine {
-    pub fn new(
-        hef_path: impl Into<PathBuf>,
-        system_prompt: String,
-    ) -> Result<Self, LlmError> {
-        let binary = PathBuf::from(
-            std::env::var("HAILO_BMO_BRIDGE")
-                .unwrap_or_else(|_| {
-                    "/home/bmo/bmo-ai/tools/hailo-bmo-bridge/build/hailo_bmo_bridge"
-                        .to_string()
-                }),
-        );
+    pub fn new(hef_path: impl Into<PathBuf>, system_prompt: String) -> Result<Self, LlmError> {
+        let binary = PathBuf::from(std::env::var("HAILO_BMO_BRIDGE").unwrap_or_else(|_| {
+            "/home/bmo/bmo-ai/tools/hailo-bmo-bridge/build/hailo_bmo_bridge".to_string()
+        }));
         if !binary.exists() {
             return Err(LlmError::InferenceFailed(format!(
                 "hailo_bmo_bridge binary not found at {}",
@@ -131,10 +124,7 @@ impl HailoLlmEngine {
     }
 
     fn with_tools_json<R>(&self, f: impl FnOnce(&Vec<String>) -> R) -> R {
-        let g = self
-            .tools_json
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let g = self.tools_json.lock().unwrap_or_else(|p| p.into_inner());
         f(&g)
     }
 
@@ -282,22 +272,17 @@ impl HailoLlmEngine {
     /// frame the shim consumes. Each role/content dict is serialised
     /// ahead of time so the hottest path doesn't spend time on
     /// serde_json. Returns the assembled byte buffer.
-    fn build_structured_frame(
-        messages: &[String],
-        tools_json: &[String],
-    ) -> Vec<u8> {
+    fn build_structured_frame(messages: &[String], tools_json: &[String]) -> Vec<u8> {
         let mut payload: Vec<u8> = Vec::new();
         let n_msgs = messages.len() as u32;
         payload.extend_from_slice(&n_msgs.to_be_bytes());
         for m in messages {
-            Self::write_str_bytes(&mut payload, m.as_bytes())
-                .expect("Vec<u8> write does not fail");
+            Self::write_str_bytes(&mut payload, m.as_bytes()).expect("Vec<u8> write does not fail");
         }
         let n_tools = tools_json.len() as u32;
         payload.extend_from_slice(&n_tools.to_be_bytes());
         for t in tools_json {
-            Self::write_str_bytes(&mut payload, t.as_bytes())
-                .expect("Vec<u8> write does not fail");
+            Self::write_str_bytes(&mut payload, t.as_bytes()).expect("Vec<u8> write does not fail");
         }
         let mut envelope = Vec::with_capacity(payload.len() + 1);
         envelope.push(1u8);
@@ -329,7 +314,10 @@ impl HailoLlmEngine {
         // Legacy "prompt is just the user message" path. Wrap in a
         // single user-role message; the system prompt lives outside
         // the request envelope in this code path.
-        let msg = format!("{{\"role\":\"user\",\"content\":{}}}", escape_json_string(prompt));
+        let msg = format!(
+            "{{\"role\":\"user\",\"content\":{}}}",
+            escape_json_string(prompt)
+        );
         let tools = self.read_tools_json();
         Self::write_structured(stdin, &[msg], &tools)?;
         Self::read_msg(stdout)
@@ -344,11 +332,7 @@ fn escape_json_string(s: &str) -> String {
 }
 
 impl LlmEngine for HailoLlmEngine {
-    fn chat(
-        &mut self,
-        user_message: &str,
-        history: &[ChatMessage],
-    ) -> Result<String, LlmError> {
+    fn chat(&mut self, user_message: &str, history: &[ChatMessage]) -> Result<String, LlmError> {
         // chat() is the legacy entry point — kept for callers that
         // don't want to wire the tools_json setter themselves. We
         // build a structured single-message envelope so the model
@@ -456,8 +440,7 @@ mod tests {
         // requires the bridge binary and HEF on disk. Just check the
         // default path resolution. If the path is wrong in a future
         // commit, this catches it cheaply.
-        let bin: PathBuf =
-            "/home/bmo/bmo-ai/tools/hailo-bmo-bridge/build/hailo_bmo_bridge".into();
+        let bin: PathBuf = "/home/bmo/bmo-ai/tools/hailo-bmo-bridge/build/hailo_bmo_bridge".into();
         assert_eq!(bin.file_name().unwrap(), "hailo_bmo_bridge");
     }
 

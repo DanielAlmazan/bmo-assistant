@@ -8,7 +8,7 @@ channels = 1
 vad_threshold = 0.05
 
 [server]
-host = "0.0.0.0"
+host = "127.0.0.1"          # Tailscale Serve publica HTTPS privado
 port = 8080
 web_dir = "web"
 
@@ -23,8 +23,13 @@ sidecar_url = "http://127.0.0.1:5005"
 [vision]
 camera_device = "/dev/video0"
 model_dir = "models"
-object_model = "yolov8.hef"
+object_model = "hailo/yolov8s-coco.hef"
 face_model = "face_detection.hef"
+enabled = true
+camera_fps = 5
+cat_confidence = 0.35
+cat_enter_frames = 2
+cat_exit_frames = 10
 
 [telegram]
 # bot_token se carga desde secrets.env

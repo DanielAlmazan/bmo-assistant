@@ -33,12 +33,7 @@ impl TtsClient {
         let mut body = HashMap::new();
         body.insert("text", text);
 
-        let resp = self
-            .client
-            .post(&url)
-            .json(&body)
-            .send()
-            .await?;
+        let resp = self.client.post(&url).json(&body).send().await?;
 
         if !resp.status().is_success() {
             let status = resp.status();

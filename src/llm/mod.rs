@@ -204,10 +204,7 @@ mod tests {
 
     #[test]
     fn test_conversation_prompt_format() {
-        let manager = ConversationManager::new(
-            "Eres BMO, un robot divertido.".into(),
-            10,
-        );
+        let manager = ConversationManager::new("Eres BMO, un robot divertido.".into(), 10);
         let prompt = manager.build_prompt();
         assert!(prompt.contains("<|im_start|>system\nEres BMO"));
         assert!(prompt.ends_with("<|im_start|>assistant\n"));
@@ -240,14 +237,20 @@ mod tests {
         // public surface is via `from_env` -> new(_, max). Verify
         // the env var path by exercising trim behaviour.
         let prev = std::env::var("BMO_MAX_HISTORY").ok();
-        unsafe { std::env::set_var("BMO_MAX_HISTORY", "4"); }
+        unsafe {
+            std::env::set_var("BMO_MAX_HISTORY", "4");
+        }
         let mut mgr = ConversationManager::from_env("p".into());
         for i in 0..10 {
             mgr.add_user_message(format!("u{i}"));
         }
         match prev {
-            Some(v) => unsafe { std::env::set_var("BMO_MAX_HISTORY", v); },
-            None => unsafe { std::env::remove_var("BMO_MAX_HISTORY"); },
+            Some(v) => unsafe {
+                std::env::set_var("BMO_MAX_HISTORY", v);
+            },
+            None => unsafe {
+                std::env::remove_var("BMO_MAX_HISTORY");
+            },
         }
         assert_eq!(mgr.history().len(), 4, "BMO_MAX_HISTORY=4 must cap at 4");
     }

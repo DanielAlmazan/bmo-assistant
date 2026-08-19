@@ -1,6 +1,6 @@
 use cpal::{
-    traits::{DeviceTrait, HostTrait, StreamTrait},
     Device, Stream, StreamConfig,
+    traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -77,7 +77,8 @@ impl MicCapture {
             MAX_BUFFER_SECS,
         );
 
-        let buffer: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(max_samples)));
+        let buffer: Arc<Mutex<VecDeque<i16>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(max_samples)));
         let prod_buffer = buffer.clone();
         let close_notify = Arc::new(Notify::new());
         let close_notify_clone = close_notify.clone();
@@ -190,7 +191,8 @@ impl FileSource {
         reader.read_exact(&mut riff)?;
         if &riff != b"RIFF" {
             return Err(CaptureError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData, "Not a WAV file"
+                std::io::ErrorKind::InvalidData,
+                "Not a WAV file",
             )));
         }
         let _file_size = read_u32_le(&mut reader)?;
@@ -198,7 +200,8 @@ impl FileSource {
         reader.read_exact(&mut wave)?;
         if &wave != b"WAVE" {
             return Err(CaptureError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData, "Not a WAV file"
+                std::io::ErrorKind::InvalidData,
+                "Not a WAV file",
             )));
         }
 
@@ -242,9 +245,7 @@ impl FileSource {
                             if channels == 1 {
                                 samples = all;
                             } else {
-                                samples = all.chunks(channels as usize)
-                                    .map(|c| c[0])
-                                    .collect();
+                                samples = all.chunks(channels as usize).map(|c| c[0]).collect();
                             }
                         }
                         8 => {
@@ -252,9 +253,7 @@ impl FileSource {
                             reader.read_exact(&mut raw)?;
                             samples = raw.iter().map(|&b| (b as i16 - 128) * 256).collect();
                             if channels > 1 {
-                                samples = samples.chunks(channels as usize)
-                                    .map(|c| c[0])
-                                    .collect();
+                                samples = samples.chunks(channels as usize).map(|c| c[0]).collect();
                             }
                         }
                         _ => {
@@ -274,7 +273,8 @@ impl FileSource {
 
         if samples.is_empty() {
             return Err(CaptureError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData, "No audio data found in WAV"
+                std::io::ErrorKind::InvalidData,
+                "No audio data found in WAV",
             )));
         }
 

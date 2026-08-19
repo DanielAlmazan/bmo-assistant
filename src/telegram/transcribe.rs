@@ -16,9 +16,9 @@ use teloxide::{net::Download, prelude::*, types::File as TgFile};
 use tokio::io::AsyncWriteExt;
 
 #[cfg(feature = "whisper")]
-use crate::stt::whisper::WhisperStt;
-#[cfg(feature = "whisper")]
 use crate::stt::SpeechToTextEngine;
+#[cfg(feature = "whisper")]
+use crate::stt::whisper::WhisperStt;
 
 /// Resolve a Telegram `msg` to text.
 #[cfg(feature = "whisper")]
@@ -97,11 +97,9 @@ pub async fn resolve_message_text(
         ));
     }
 
-    let stt = WhisperStt::new(whisper_model)
-        .map_err(|e| format!("whisper init: {e}"))?;
+    let stt = WhisperStt::new(whisper_model).map_err(|e| format!("whisper init: {e}"))?;
 
-    let mut reader =
-        hound::WavReader::open(&wav_path).map_err(|e| format!("wav open: {e}"))?;
+    let mut reader = hound::WavReader::open(&wav_path).map_err(|e| format!("wav open: {e}"))?;
     let samples: Vec<i16> = reader.samples::<i16>().map(|s| s.unwrap_or(0)).collect();
     let samples_f32: Vec<f32> = samples
         .iter()
@@ -117,14 +115,18 @@ pub async fn resolve_message_text(
     Ok(Some(text))
 }
 
-/// Without the `whisper` feature, voice/audio transcription is
-/// unavailable. We always return `Ok(None)` so the bot layer replies
-/// with "unsupported message type".
+/// Without the `whisper` feature, text and captions remain available;
+/// only voice and audio messages are unsupported.
 #[cfg(not(feature = "whisper"))]
 pub async fn resolve_message_text(
     _bot: &Bot,
-    _msg: &Message,
+    msg: &Message,
     _whisper_model: &Path,
 ) -> Result<Option<String>, String> {
+    // Text commands must work regardless of whether the optional Whisper
+    // feature is compiled in. Only voice and audio require Whisper.
+    if let Some(text) = msg.text().or(msg.caption()) {
+        return Ok(Some(text.to_owned()));
+    }
     Ok(None)
 }

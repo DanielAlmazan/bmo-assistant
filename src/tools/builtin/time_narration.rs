@@ -44,29 +44,70 @@ fn article(dh: u32) -> &'static str {
     if dh == 1 { "la" } else { "las" }
 }
 
-
 /// Spanish words for minutes 0..=59. Index 0 is "cero" so we can
 /// spell out any minute cleanly. Generated from the conventional
 /// Spanish number names; 16+ use accents, 22/26/23 use diacritics.
 const MINUTE_WORDS: [&str; 60] = [
-    "cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete",
-    "ocho", "nueve", "diez", "once", "doce", "trece", "catorce", "quince",
-    "dieciséis", "diecisiete", "dieciocho", "diecinueve",
+    "cero",
+    "uno",
+    "dos",
+    "tres",
+    "cuatro",
+    "cinco",
+    "seis",
+    "siete",
+    "ocho",
+    "nueve",
+    "diez",
+    "once",
+    "doce",
+    "trece",
+    "catorce",
+    "quince",
+    "dieciséis",
+    "diecisiete",
+    "dieciocho",
+    "diecinueve",
     "veinte",
-    "ventiuno", "ventidós", "ventitrés", "venticuatro",
-    "veinticinco", "ventiséis", "ventisiete", "veintiocho", "ventinueve",
+    "ventiuno",
+    "ventidós",
+    "ventitrés",
+    "venticuatro",
+    "veinticinco",
+    "ventiséis",
+    "ventisiete",
+    "veintiocho",
+    "ventinueve",
     "treinta",
-    "treinta y uno", "treinta y dos", "treinta y tres",
-    "treinta y cuatro", "treinta y cinco", "treinta y seis",
-    "treinta y siete", "treinta y ocho", "treinta y nueve",
+    "treinta y uno",
+    "treinta y dos",
+    "treinta y tres",
+    "treinta y cuatro",
+    "treinta y cinco",
+    "treinta y seis",
+    "treinta y siete",
+    "treinta y ocho",
+    "treinta y nueve",
     "cuarenta",
-    "cuarenta y uno", "cuarenta y dos", "cuarenta y tres",
-    "cuarenta y cuatro", "cuarenta y cinco", "cuarenta y seis",
-    "cuarenta y siete", "cuarenta y ocho", "cuarenta y nueve",
+    "cuarenta y uno",
+    "cuarenta y dos",
+    "cuarenta y tres",
+    "cuarenta y cuatro",
+    "cuarenta y cinco",
+    "cuarenta y seis",
+    "cuarenta y siete",
+    "cuarenta y ocho",
+    "cuarenta y nueve",
     "cincuenta",
-    "cincuenta y uno", "cincuenta y dos", "cincuenta y tres",
-    "cincuenta y cuatro", "cincuenta y cinco", "cincuenta y seis",
-    "cincuenta y siete", "cincuenta y ocho", "cincuenta y nueve",
+    "cincuenta y uno",
+    "cincuenta y dos",
+    "cincuenta y tres",
+    "cincuenta y cuatro",
+    "cincuenta y cinco",
+    "cincuenta y seis",
+    "cincuenta y siete",
+    "cincuenta y ocho",
+    "cincuenta y nueve",
 ];
 
 /// Time-of-day suffix for a 24-hour hour value. Covers the four
@@ -117,9 +158,24 @@ pub fn narrate(hh: u32, mm: u32) -> String {
     // "menos diez" / "menos cinco" — what the user explicitly asked
     // for ("ocho menos diez de la tarde" for 19:50).
     let body = match mm {
-        0 => format!("{} {} en punto {}", article(dh), HOUR_WORDS[dh as usize], tod(hh)),
-        15 => format!("{} {} y cuarto {}", article(dh), HOUR_WORDS[dh as usize], tod(hh)),
-        30 => format!("{} {} y media {}", article(dh), HOUR_WORDS[dh as usize], tod(hh)),
+        0 => format!(
+            "{} {} en punto {}",
+            article(dh),
+            HOUR_WORDS[dh as usize],
+            tod(hh)
+        ),
+        15 => format!(
+            "{} {} y cuarto {}",
+            article(dh),
+            HOUR_WORDS[dh as usize],
+            tod(hh)
+        ),
+        30 => format!(
+            "{} {} y media {}",
+            article(dh),
+            HOUR_WORDS[dh as usize],
+            tod(hh)
+        ),
         45 => {
             // Quarter-to uses CURRENT hour's tod so 19:45 keeps "de la
             // tarde" (matches user's "ocho menos diez de la tarde").
@@ -280,7 +336,7 @@ mod tests {
     #[should_panic]
     fn panics_on_invalid_minute() {
         narrate(12, 60);
-}
+    }
     #[test]
     fn weekday_returns_spanish_name() {
         use chrono::Weekday;

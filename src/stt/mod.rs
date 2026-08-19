@@ -45,7 +45,10 @@ impl SpeechToTextEngine for NoopSttEngine {
 
 /// Convert i16 audio samples to f32 normalized [-1, 1].
 pub fn i16_to_f32(samples: &[i16]) -> Vec<f32> {
-    samples.iter().map(|&s| s as f32 / i16::MAX as f32).collect()
+    samples
+        .iter()
+        .map(|&s| s as f32 / i16::MAX as f32)
+        .collect()
 }
 
 /// Convert f32 audio samples back to i16.
@@ -75,10 +78,10 @@ mod tests {
     fn test_f32_clamping() {
         let samples = vec![2.0f32, -2.0, 0.5, -0.5];
         let clamped = f32_to_i16(&samples);
-        assert_eq!(clamped[0], i16::MAX);          // 2.0 clamped to 1.0
-        assert_eq!(clamped[1], -i16::MAX);         // -2.0 clamped to -1.0 → -32767
-        assert!(clamped[2] > 0);                   // 0.5 → positive
-        assert!(clamped[3] < 0);                   // -0.5 → negative
+        assert_eq!(clamped[0], i16::MAX); // 2.0 clamped to 1.0
+        assert_eq!(clamped[1], -i16::MAX); // -2.0 clamped to -1.0 → -32767
+        assert!(clamped[2] > 0); // 0.5 → positive
+        assert!(clamped[3] < 0); // -0.5 → negative
     }
 
     #[test]

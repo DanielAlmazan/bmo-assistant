@@ -182,9 +182,7 @@ mod tests {
     #[test]
     fn test_too_short_utterance_ignored() {
         let mut vad = Vad::new(0.05, 0.02, 5, 10, 16000);
-        let brief: Vec<f32> = (0..160)
-            .map(|i| (i as f32 * 0.01).sin() * 0.9)
-            .collect();
+        let brief: Vec<f32> = (0..160).map(|i| (i as f32 * 0.01).sin() * 0.9).collect();
         let silence = vec![0.0f32; 160];
 
         // Brief burst — only 2 frames, less than min_speech_frames
