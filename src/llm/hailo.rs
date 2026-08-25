@@ -73,7 +73,7 @@ pub struct HailoLlmEngine {
     system_prompt: String,
     /// Tools registered with the Hailo LLM runtime, serialised as
     /// the JSON dicts Hailo's `generator->write(json_msgs, tools_json)`
-    /// expects. Updated via [`HailoLlmEngine::set_tools_json`].
+    /// expects.
     tools_json: std::sync::Mutex<Vec<String>>,
     /// `None` until the first request; long-lived after that.
     child: Mutex<Option<Child>>,
@@ -108,21 +108,6 @@ impl HailoLlmEngine {
         })
     }
 
-    /// Replace the list of tool definitions registered with the
-    /// Hailo runtime. Each entry is a JSON string shaped like
-    /// `{"name": "...", "description": "...", "parameters": {...}}`.
-    ///
-    /// The tool list is read fresh on every chat completion, so
-    /// callers can call this between requests to pick up newly
-    /// registered tools. Reads/writes are protected by a mutex
-    /// because `complete()` already runs under `child.lock()` and
-    /// `Arc<Mutex<>>` cloning would deadlock.
-    pub fn set_tools_json(&self, tools_json: Vec<String>) {
-        if let Ok(mut g) = self.tools_json.lock() {
-            *g = tools_json;
-        }
-    }
-
     fn with_tools_json<R>(&self, f: impl FnOnce(&Vec<String>) -> R) -> R {
         let g = self.tools_json.lock().unwrap_or_else(|p| p.into_inner());
         f(&g)
@@ -154,24 +139,6 @@ impl HailoLlmEngine {
                 ))
             })?;
         *guard = Some(child);
-        Ok(())
-    }
-
-    /// Write a 4-byte big-endian uint32.
-    fn write_u32(stdin: &mut ChildStdin, v: u32) -> Result<(), LlmError> {
-        stdin
-            .write_all(&v.to_be_bytes())
-            .map_err(|e| LlmError::InferenceFailed(format!("bridge stdin (u32): {e}")))?;
-        Ok(())
-    }
-
-    /// Write a length-prefixed UTF-8 string.
-    fn write_str(stdin: &mut ChildStdin, s: &str) -> Result<(), LlmError> {
-        let bytes = s.as_bytes();
-        Self::write_u32(stdin, bytes.len() as u32)?;
-        stdin
-            .write_all(bytes)
-            .map_err(|e| LlmError::InferenceFailed(format!("bridge stdin (str): {e}")))?;
         Ok(())
     }
 
@@ -342,13 +309,6 @@ impl LlmEngine for HailoLlmEngine {
         self.complete_raw(&prompt)
     }
 
-    fn complete(&mut self, prompt: &str) -> Result<String, LlmError> {
-        // Legacy text path. Wraps the prompt as a single user-role
-        // message; Hailo's runtime will tokenize it as user text.
-        // Useful for non-tool direct prompts.
-        self.complete_raw(prompt)
-    }
-
     fn complete_structured(
         &mut self,
         system_prompt: &str,
@@ -368,7 +328,6 @@ impl LlmEngine for HailoLlmEngine {
             let role = match m.role {
                 crate::state::MessageRole::User => "user",
                 crate::state::MessageRole::Assistant => "assistant",
-                crate::state::MessageRole::System => "system",
             };
             messages.push(format!(
                 "{{\"role\":\"{}\",\"content\":{}}}",
@@ -405,10 +364,6 @@ impl LlmEngine for HailoLlmEngine {
             .flush()
             .map_err(|e| LlmError::InferenceFailed(format!("bridge stdin (flush): {e}")))?;
         Self::read_msg(stdout)
-    }
-
-    fn name(&self) -> &str {
-        "hailo-bmo-bridge"
     }
 }
 

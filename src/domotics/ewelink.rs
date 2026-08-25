@@ -109,6 +109,9 @@ impl EwelinkClient {
         let data = resp
             .data
             .ok_or_else(|| anyhow::anyhow!("eWeLink login: no data in response"))?;
+        if let Some(region) = data.region {
+            self.region = region;
+        }
         self.at = Some(data.at);
         self.api_key = data.user.and_then(|u| u.apikey);
         Ok(())
@@ -139,10 +142,6 @@ impl EwelinkClient {
             );
         }
         Ok(resp.data.unwrap_or_default())
-    }
-
-    pub async fn toggle(&self, device_id: &str) -> anyhow::Result<()> {
-        self.set_switch(device_id, "toggle").await
     }
 
     pub async fn set_switch(&self, device_id: &str, state: &str) -> anyhow::Result<()> {

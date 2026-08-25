@@ -48,7 +48,7 @@ pub async fn resolve_message_text(
             "resolve_message_text: no extractable content;              msg id={} chat={} from={:?} kind={:?}",
             msg.id.0,
             msg.chat.id,
-            msg.from().map(|u| u.id.0),
+            msg.from.as_ref().map(|user| user.id.0),
             msg.kind,
         );
         return Ok(None);

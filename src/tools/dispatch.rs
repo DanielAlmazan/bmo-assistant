@@ -32,11 +32,10 @@ use std::time::Duration;
 
 use regex::Regex;
 
-use crate::llm::prompt::build_chat_prompt;
 use crate::llm::{LlmEngine, LlmError};
 use crate::state::{ChatMessage, MessageRole};
 
-use super::ToolRegistry;
+use super::{ToolRegistry, functiongemma::FunctionGemmaRouter};
 
 /// A parsed tool call, lifted out of an LLM response.
 #[derive(Debug, PartialEq, Eq)]
@@ -515,6 +514,7 @@ async fn chat_with_tools_inner(
     mut rounds_left: usize,
 ) -> Result<String, LlmError> {
     let mut current_user_message: String = user_message.to_string();
+    let mut router_attempted = false;
 
     // The structured entry point takes the tools list as an argument
     // each round, so we don't need a separate `set_tools_json` call
@@ -523,7 +523,54 @@ async fn chat_with_tools_inner(
     loop {
         let system_prompt = format!("{}{}", base_system_prompt, registry.prompt_block());
 
-        let raw_response = {
+        // FunctionGemma is an opt-in, lightweight first-pass router.
+        // It runs only for the initial user request: later iterations
+        // synthesize a response after a tool result and must use BMO's
+        // conversational engine instead.
+        let routed_call = if router_attempted {
+            None
+        } else {
+            router_attempted = true;
+            match FunctionGemmaRouter::from_env() {
+                Some(router) => match router.route(&registry, &current_user_message) {
+                    Ok(Some(call)) => {
+                        tracing::info!(
+                            target: "bmo_ai::tools",
+                            tool = %call.name,
+                            "FunctionGemma selected a tool"
+                        );
+                        Some((
+                            ToolCall {
+                                name: call.name,
+                                args: call.args,
+                            },
+                            String::new(),
+                        ))
+                    }
+                    Ok(None) => {
+                        tracing::info!(
+                            target: "bmo_ai::tools",
+                            "FunctionGemma selected no tool; falling back to conversational LLM"
+                        );
+                        None
+                    }
+                    Err(error) => {
+                        // The optional router must never make chat unavailable.
+                        // Missing model/binary and malformed local setup fall back
+                        // to the already-proven conversational path.
+                        tracing::warn!(
+                            target: "bmo_ai::tools",
+                            %error,
+                            "FunctionGemma routing unavailable; falling back to LLM"
+                        );
+                        None
+                    }
+                },
+                None => None,
+            }
+        };
+
+        let raw_response = if routed_call.is_none() {
             let mut eng = engine
                 .lock()
                 .map_err(|_| LlmError::InferenceFailed("LLM mutex poisoned".into()))?;
@@ -534,9 +581,11 @@ async fn chat_with_tools_inner(
             // default).
             let tools = registry.tools_hailo_json();
             eng.complete_structured(&system_prompt, &history, &current_user_message, &tools)?
+        } else {
+            String::new()
         };
 
-        let Some((call, cleaned)) = extract_tool_call(&raw_response) else {
+        let Some((call, cleaned)) = routed_call.or_else(|| extract_tool_call(&raw_response)) else {
             // At info level (not debug) so we see the raw LLM output
             // in production logs. With Qwen 3B still inconsistent
             // about emitting markers, visibility is more valuable than
@@ -821,7 +870,7 @@ mod tests {
                 "none"
             }
             async fn execute(&self, _: &str) -> Result<String, ToolError> {
-                Err(ToolError::ExecutionFailed {
+                Err(ToolError {
                     name: "fail".into(),
                     source: anyhow::anyhow!("kaboom"),
                 })
@@ -845,23 +894,11 @@ mod tests {
     }
     impl LlmEngine for ScriptedEngine {
         fn chat(&mut self, _msg: &str, _history: &[ChatMessage]) -> Result<String, LlmError> {
-            // Unused in dispatch — we go through `complete`. Provide a
-            // sensible default in case a test exercises this path.
             let mut q = self
                 .responses
                 .try_lock()
                 .map_err(|_| LlmError::InferenceFailed("scripted engine locked".into()))?;
             Ok(q.pop().unwrap_or_default())
-        }
-        fn complete(&mut self, _prompt: &str) -> Result<String, LlmError> {
-            let mut q = self
-                .responses
-                .try_lock()
-                .map_err(|_| LlmError::InferenceFailed("scripted engine locked".into()))?;
-            Ok(q.pop().unwrap_or_default())
-        }
-        fn name(&self) -> &str {
-            "scripted-test"
         }
     }
 

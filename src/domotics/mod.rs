@@ -109,26 +109,16 @@ impl Domotics {
 #[derive(Debug, Clone)]
 pub struct DeviceInfo {
     pub name: String,
-    pub source: &'static str,
-    pub state: Option<String>,
 }
 
 impl DeviceInfo {
     fn from_zigbee(d: ZigbeeDevice) -> Self {
         Self {
             name: d.friendly_name,
-            source: "zigbee2mqtt",
-            state: d.state,
         }
     }
 
     fn from_ewelink(d: EwelinkDevice) -> Self {
-        Self {
-            name: d.name,
-            source: "ewelink",
-            state: d
-                .params
-                .and_then(|p| p.get("switch").and_then(|v| v.as_str().map(String::from))),
-        }
+        Self { name: d.name }
     }
 }

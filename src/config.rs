@@ -96,8 +96,6 @@ pub struct VisionConfig {
     pub model_dir: PathBuf,
     #[serde(default = "default_object_model")]
     pub object_model: String,
-    #[serde(default = "default_face_model")]
-    pub face_model: String,
     #[serde(default = "default_vision_enabled")]
     pub enabled: bool,
     #[serde(default = "default_camera_fps")]
@@ -118,9 +116,6 @@ fn default_model_dir() -> PathBuf {
 }
 fn default_object_model() -> String {
     "hailo/yolov8s-coco.hef".into()
-}
-fn default_face_model() -> String {
-    "face_detection.hef".into()
 }
 fn default_vision_enabled() -> bool {
     false
@@ -171,7 +166,7 @@ fn default_system_prompt() -> String {
     // Single source of truth lives in `llm::prompt::BMO_SYSTEM_PROMPT`.
     // This delegation keeps config behavior consistent with the Rust
     // constant without redefining the persona in two places.
-    crate::llm::prompt::BMO_SYSTEM_PROMPT.to_string()
+    crate::llm::prompt::default_prompt()
 }
 
 impl AppConfig {
@@ -201,11 +196,20 @@ impl AppConfig {
             self.audio.sample_rate > 0,
             "audio.sample_rate must be positive"
         );
+        anyhow::ensure!(self.audio.channels > 0, "audio.channels must be positive");
         anyhow::ensure!(
             (0.0..=1.0).contains(&self.audio.vad_threshold),
             "audio.vad_threshold must be in [0, 1]"
         );
         anyhow::ensure!(self.server.port > 0, "server.port must be positive");
+        anyhow::ensure!(
+            !self.mqtt.client_id.trim().is_empty(),
+            "mqtt.client_id must not be empty"
+        );
+        anyhow::ensure!(
+            !self.vision.camera_device.trim().is_empty(),
+            "vision.camera_device must not be empty"
+        );
         anyhow::ensure!(
             (1..=30).contains(&self.vision.camera_fps),
             "vision.camera_fps must be in [1, 30]"
@@ -223,6 +227,18 @@ impl AppConfig {
             "vision.cat_exit_frames must be positive"
         );
         anyhow::ensure!(!self.wake_words.is_empty(), "wake_words must not be empty");
+        anyhow::ensure!(
+            self.wake_words.iter().all(|configured| {
+                crate::audio::wakeword::WakeWord::ALL
+                    .iter()
+                    .any(|wake_word| wake_word.matches_config(configured))
+            }),
+            "wake_words must contain only BMO, Hey BMO, or Oye BMO"
+        );
+        anyhow::ensure!(
+            self.llm.context_size > 0,
+            "llm.context_size must be positive"
+        );
         tracing::info!("Configuration validated successfully");
         Ok(())
     }
@@ -261,7 +277,7 @@ sample_rate = 0
 [vision]
 [llm]
 "#;
-        let mut config: AppConfig = toml::from_str(toml_str).unwrap();
+        let config: AppConfig = toml::from_str(toml_str).unwrap();
         assert!(config.validate().is_err());
     }
 

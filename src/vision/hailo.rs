@@ -1,6 +1,6 @@
 //! Hailo-10H inference through the vendor GStreamer plugin.
 
-use std::{fs, path::Path};
+use std::path::Path;
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -229,16 +229,6 @@ fn read_f32(buffer: &[u8], offset: usize) -> Result<f32, HailoVisionError> {
     Ok(f32::from_ne_bytes(bytes.try_into().map_err(|_| {
         HailoVisionError::InvalidOutput("invalid float width".to_owned())
     })?))
-}
-
-/// Load a raw RGB frame from disk and run one inference.
-pub fn detect_cats_in_rgb_file(
-    hef_path: impl AsRef<Path>,
-    rgb_path: impl AsRef<Path>,
-) -> Result<Vec<Detection>, HailoVisionError> {
-    let frame = fs::read(rgb_path)?;
-    let mut detector = HailoYoloDetector::new(hef_path)?;
-    detector.detect_cats(&frame)
 }
 
 #[cfg(test)]

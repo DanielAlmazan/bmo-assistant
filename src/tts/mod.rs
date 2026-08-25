@@ -19,13 +19,6 @@ impl TtsClient {
         }
     }
 
-    /// Check if the TTS sidecar is healthy.
-    pub async fn health_check(&self) -> anyhow::Result<bool> {
-        let url = format!("{}/health", self.config.sidecar_url);
-        let resp = self.client.get(&url).send().await?;
-        Ok(resp.status().is_success())
-    }
-
     /// Synthesize text to speech and return WAV audio bytes.
     pub async fn synthesize(&self, text: &str) -> anyhow::Result<Vec<u8>> {
         let url = format!("{}/tts", self.config.sidecar_url);

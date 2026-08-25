@@ -28,30 +28,19 @@ use thiserror::Error;
 
 pub mod builtin;
 pub mod dispatch;
+pub mod functiongemma;
 
 /// Errors a tool can return.
 ///
 /// The dispatcher maps these into log messages and degraded responses
 /// rather than propagating them to the caller — a tool failure should
-/// never break the chat loop. So this type is exhaustive for tests but
-/// in production you mostly see [`ToolError::ExecutionFailed`] and
-/// [`ToolError::NotPermitted`].
+/// never break the chat loop.
 #[derive(Error, Debug)]
-pub enum ToolError {
-    #[error("Unknown tool: {0}")]
-    UnknownTool(String),
-
-    #[error("Tool '{name}' rejected the arguments: {reason}")]
-    InvalidArgs { name: String, reason: String },
-
-    #[error("Tool '{name}' execution failed: {source}")]
-    ExecutionFailed { name: String, source: anyhow::Error },
-
-    #[error("Tool '{name}' timed out after {seconds}s")]
-    Timeout { name: String, seconds: u64 },
-
-    #[error("Tool '{name}' not allowed by current policy")]
-    NotPermitted { name: String },
+#[error("Tool '{name}' execution failed: {source}")]
+pub struct ToolError {
+    pub(crate) name: String,
+    #[source]
+    pub(crate) source: anyhow::Error,
 }
 
 /// A unit of work the LLM can invoke.
@@ -70,6 +59,14 @@ pub trait Tool: Send + Sync {
     /// (the LLM doesn't care about internals, only the trigger
     /// conditions).
     fn description(&self) -> &'static str;
+
+    /// English description used exclusively by FunctionGemma's lightweight
+    /// router. The model is most reliable with the English function-calling
+    /// vocabulary it was trained on; user-facing prompts continue to use
+    /// [`Tool::description`] in Spanish.
+    fn router_description(&self) -> &'static str {
+        self.description()
+    }
 
     /// Description of the arguments the tool accepts. Free-form string
     /// the LLM is expected to encode inside `args="..."`. The framework
@@ -244,6 +241,15 @@ impl ToolRegistry {
         let minimal = std::env::var("HAILO_LLM_MINIMAL_PROMPT")
             .map(|v| v == "1" || v == "true")
             .unwrap_or(false);
+        self.prompt_block_for(is_hailo, minimal)
+    }
+
+    /// Render a prompt block for an explicit engine format.
+    ///
+    /// Keeping this pure makes the environment-dependent public wrapper small
+    /// and allows tests to validate each grammar without mutating process-wide
+    /// environment variables.
+    fn prompt_block_for(&self, is_hailo: bool, minimal: bool) -> String {
         if is_hailo && minimal {
             self.prompt_block_hailo_minimal()
         } else if is_hailo {
@@ -480,24 +486,9 @@ mod tests {
     fn prompt_block_uses_legacy_format_by_default() {
         let mut r = ToolRegistry::new();
         r.register(Arc::new(StubTool));
-        // When LLM_ENGINE is unset / cpu / any other value, the
-        // prompt block keeps the historical `[[TOOL name="x" args="y"]]`
-        // format so the CPU Qwen 3B path is unaffected.
-        let prev = std::env::var("LLM_ENGINE").ok();
-        // SAFETY: tests run single-threaded; only this test mutates
-        // LLM_ENGINE and we restore it before returning.
-        unsafe {
-            std::env::set_var("LLM_ENGINE", "cpu");
-        }
-        let block = r.prompt_block();
-        match prev {
-            Some(v) => unsafe {
-                std::env::set_var("LLM_ENGINE", v);
-            },
-            None => unsafe {
-                std::env::remove_var("LLM_ENGINE");
-            },
-        }
+        // The CPU path keeps the historical `[[TOOL name="x" args="y"]]`
+        // format so the Qwen path is unaffected.
+        let block = r.prompt_block_for(false, false);
         assert!(
             block.contains("[[TOOL name=\"nombre\" args=\"argumentos\"]]"),
             "CPU path must keep the legacy `[[TOOL]]` marker; got: {}",
@@ -514,21 +505,7 @@ mod tests {
     fn prompt_block_switches_to_hailo_xml_when_engine_is_hailo() {
         let mut r = ToolRegistry::new();
         r.register(Arc::new(StubTool));
-        let prev = std::env::var("LLM_ENGINE").ok();
-        // SAFETY: tests run single-threaded; only this test mutates
-        // LLM_ENGINE and we restore it before returning.
-        unsafe {
-            std::env::set_var("LLM_ENGINE", "hailo");
-        }
-        let block = r.prompt_block();
-        match prev {
-            Some(v) => unsafe {
-                std::env::set_var("LLM_ENGINE", v);
-            },
-            None => unsafe {
-                std::env::remove_var("LLM_ENGINE");
-            },
-        }
+        let block = r.prompt_block_for(true, false);
         // The Hailo prompt must show the canonical XML marker
         // (the same shape Qwen2-1.5B-Instruct-Function-Calling-v1
         // was fine-tuned on) and skip the legacy `[[TOOL]]` form.
@@ -556,29 +533,7 @@ mod tests {
         // + short description, no emission instructions.
         let mut r = ToolRegistry::new();
         r.register(Arc::new(StubTool));
-        let prev_engine = std::env::var("LLM_ENGINE").ok();
-        let prev_min = std::env::var("HAILO_LLM_MINIMAL_PROMPT").ok();
-        unsafe {
-            std::env::set_var("LLM_ENGINE", "hailo");
-            std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", "1");
-        }
-        let block = r.prompt_block();
-        match prev_engine {
-            Some(v) => unsafe {
-                std::env::set_var("LLM_ENGINE", v);
-            },
-            None => unsafe {
-                std::env::remove_var("LLM_ENGINE");
-            },
-        }
-        match prev_min {
-            Some(v) => unsafe {
-                std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", v);
-            },
-            None => unsafe {
-                std::env::remove_var("HAILO_LLM_MINIMAL_PROMPT");
-            },
-        }
+        let block = r.prompt_block_for(true, true);
         assert!(
             block.contains("- `stub`: always returns ok"),
             "minimal block must list the tool; got: {block:?}"
@@ -604,30 +559,7 @@ mod tests {
         // BMO's persona + the runtime's structured-message template.
         let mut r = ToolRegistry::new();
         r.register(Arc::new(StubTool));
-        let prev_engine = std::env::var("LLM_ENGINE").ok();
-        let prev_min = std::env::var("HAILO_LLM_MINIMAL_PROMPT").ok();
-        unsafe {
-            std::env::set_var("LLM_ENGINE", "hailo");
-            std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", "1");
-        }
-        let block = r.prompt_block();
-        // restore
-        match prev_engine {
-            Some(v) => unsafe {
-                std::env::set_var("LLM_ENGINE", v);
-            },
-            None => unsafe {
-                std::env::remove_var("LLM_ENGINE");
-            },
-        }
-        match prev_min {
-            Some(v) => unsafe {
-                std::env::set_var("HAILO_LLM_MINIMAL_PROMPT", v);
-            },
-            None => unsafe {
-                std::env::remove_var("HAILO_LLM_MINIMAL_PROMPT");
-            },
-        }
+        let block = r.prompt_block_for(true, true);
         // Catalogue list survives the trimming.
         assert!(
             block.contains("- `stub`: always returns ok"),

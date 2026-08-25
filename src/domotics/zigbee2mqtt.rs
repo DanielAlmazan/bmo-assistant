@@ -22,6 +22,7 @@ pub struct Device {
 pub struct ZigbeeClient {
     pub mqtt_host: String,
     pub mqtt_port: u16,
+    pub client_id: String,
     pub client: Option<AsyncClient>,
     pub devices: Arc<RwLock<HashMap<String, Device>>>,
 }
@@ -31,6 +32,7 @@ impl Clone for ZigbeeClient {
         Self {
             mqtt_host: self.mqtt_host.clone(),
             mqtt_port: self.mqtt_port,
+            client_id: self.client_id.clone(),
             client: self.client.clone(),
             devices: self.devices.clone(),
         }
@@ -38,10 +40,11 @@ impl Clone for ZigbeeClient {
 }
 
 impl ZigbeeClient {
-    pub fn new(mqtt_host: impl Into<String>, mqtt_port: u16) -> Self {
+    pub fn new(mqtt_host: impl Into<String>, mqtt_port: u16, client_id: impl Into<String>) -> Self {
         Self {
             mqtt_host: mqtt_host.into(),
             mqtt_port,
+            client_id: client_id.into(),
             client: None,
             devices: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -49,7 +52,7 @@ impl ZigbeeClient {
 
     /// Connect to the broker and start tracking devices.
     pub async fn connect(&mut self) -> anyhow::Result<()> {
-        let mut opts = MqttOptions::new("bmo-ai-zigbee", &self.mqtt_host, self.mqtt_port);
+        let mut opts = MqttOptions::new(&self.client_id, &self.mqtt_host, self.mqtt_port);
         opts.set_keep_alive(std::time::Duration::from_secs(15));
 
         let (client, mut eventloop) = AsyncClient::new(opts, 16);

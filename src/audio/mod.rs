@@ -15,8 +15,6 @@ pub type AudioSamples = Vec<i16>;
 pub enum AudioPipelineError {
     #[error("Capture error: {0}")]
     Capture(#[from] CaptureError),
-    #[error("Pipeline is not running")]
-    NotRunning,
 }
 
 /// Event produced by the audio pipeline.
@@ -50,9 +48,6 @@ pub struct AudioPipeline {
 
     /// Whether we're currently capturing post-wake-word audio.
     capturing_utterance: bool,
-
-    /// Whether the pipeline should stop.
-    stop_requested: bool,
 }
 
 impl AudioPipeline {
@@ -66,7 +61,6 @@ impl AudioPipeline {
             post_roll: Vec::with_capacity(sample_rate * 5),
             post_roll_samples: sample_rate * 5,
             capturing_utterance: false,
-            stop_requested: false,
         }
     }
 
@@ -83,9 +77,9 @@ impl AudioPipeline {
     /// Run the audio pipeline synchronously (blocks the calling thread).
     /// Use within `tokio::task::spawn_blocking`.
     pub fn run(&mut self, mut engine: Box<dyn WakeWordEngine>) -> Result<(), AudioPipelineError> {
-        let frame_size = self.config.sample_rate as usize / 100;
         let ring_capacity = self.config.sample_rate as usize * 4;
-        let mut mic = MicCapture::start_default(ring_capacity)?;
+        let mut mic =
+            MicCapture::start_configured(self.config.input_device.as_deref(), ring_capacity)?;
         self.run_impl(&mut mic, &mut *engine)
     }
 
@@ -102,16 +96,14 @@ impl AudioPipeline {
             self.config.vad_threshold * 0.4,
             50,
             10,
-            self.config.sample_rate,
         );
 
         let mut frame_buf = vec![0i16; frame_size];
         let mut f32_buf = vec![0f32; frame_size];
 
         loop {
-            if self.stop_requested {
-                source.src_close();
-                break;
+            if source.src_finished() {
+                return Ok(());
             }
 
             // Wait for enough samples
@@ -180,13 +172,7 @@ impl AudioPipeline {
                         "End of utterance, {} samples captured",
                         self.post_roll.len()
                     );
-                    if !self.post_roll.is_empty() {
-                        let utterance = AudioEvent::WakeWordDetected {
-                            wake_word: WakeWord::Bmo,
-                            audio: std::mem::take(&mut self.post_roll),
-                        };
-                        let _ = utterance;
-                    }
+                    self.post_roll.clear();
                     self.capturing_utterance = false;
                 }
                 if let Err(e) = self.event_tx.try_send(AudioEvent::SpeechEnded) {
@@ -194,8 +180,6 @@ impl AudioPipeline {
                 }
             }
         }
-
-        Ok(())
     }
 
     fn update_pre_roll(&mut self, samples: &[i16]) {
@@ -205,18 +189,13 @@ impl AudioPipeline {
             self.pre_roll.drain(..excess);
         }
     }
-
-    /// Request the pipeline to stop.
-    pub fn stop(&mut self) {
-        self.stop_requested = true;
-    }
 }
 
 /// Abstraction over audio input sources (mic or file).
 trait AudioSource {
     fn src_available(&self) -> usize;
     fn src_read(&mut self, buf: &mut [i16]) -> usize;
-    fn src_close(&self);
+    fn src_finished(&self) -> bool;
 }
 
 impl AudioSource for MicCapture {
@@ -226,8 +205,8 @@ impl AudioSource for MicCapture {
     fn src_read(&mut self, buf: &mut [i16]) -> usize {
         MicCapture::read(self, buf)
     }
-    fn src_close(&self) {
-        MicCapture::close(self);
+    fn src_finished(&self) -> bool {
+        false
     }
 }
 
@@ -238,7 +217,7 @@ impl AudioSource for FileSource {
     fn src_read(&mut self, buf: &mut [i16]) -> usize {
         FileSource::read(self, buf)
     }
-    fn src_close(&self) {
-        FileSource::close(self);
+    fn src_finished(&self) -> bool {
+        FileSource::available(self) == 0
     }
 }

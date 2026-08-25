@@ -70,7 +70,7 @@ const MINUTE_WORDS: [&str; 60] = [
     "diecinueve",
     "veinte",
     "ventiuno",
-    "ventidós",
+    "veintidós",
     "ventitrés",
     "venticuatro",
     "veinticinco",

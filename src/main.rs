@@ -117,11 +117,12 @@ async fn main() -> anyhow::Result<()> {
             #[cfg(feature = "llama")]
             {
                 let model_path = std::env::var("LLM_MODEL")
-                    .unwrap_or_else(|_| "/home/bmo/bmo-ai/models/qwen2.5-3b-q4km.gguf".to_string());
+                    .unwrap_or_else(|_| config.llm.model_path.to_string_lossy().into_owned());
                 tracing::info!("Loading CPU LLM ({}): {}", engine_choice, model_path);
                 Arc::new(std::sync::Mutex::new(llm::llama_cpp::LlamaCppEngine::new(
                     &model_path,
                     config.llm.system_prompt.clone(),
+                    config.llm.context_size,
                 )?))
             }
             #[cfg(not(feature = "llama"))]
@@ -133,7 +134,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // Share LLM with web UI chat
-    let conv = llm::ConversationManager::from_env(config.llm.system_prompt.clone());
+    let conv = llm::ConversationManager::new(config.llm.system_prompt.clone());
     *app_state.llm.write().await = Some(state::LlmHandle {
         engine: llm.clone(),
         conv: std::sync::Mutex::new(conv),
@@ -220,7 +221,8 @@ async fn main() -> anyhow::Result<()> {
 /// and the optional eWeLink credentials in env vars.
 async fn build_domotics(mqtt_config: &crate::config::MqttConfig) -> Option<domotics::Domotics> {
     // ── Zigbee2MQTT (local) ────────────────────────────────────────
-    let mut zigbee = domotics::ZigbeeClient::new(&mqtt_config.host, mqtt_config.port);
+    let mut zigbee =
+        domotics::ZigbeeClient::new(&mqtt_config.host, mqtt_config.port, &mqtt_config.client_id);
     if let Err(e) = zigbee.connect().await {
         tracing::warn!("zigbee2mqtt: {e}");
     } else {

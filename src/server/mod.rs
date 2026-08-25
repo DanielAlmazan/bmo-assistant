@@ -564,6 +564,11 @@ async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) ->
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
+/// Remove control tokens that some local chat models expose in plain output.
+fn clean_chat_response(response: String) -> String {
+    response.replace("<|im_end|>", "").trim().to_owned()
+}
+
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let (mut sender, mut receiver) = socket.split();
 
@@ -608,51 +613,76 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                             // Update state to Thinking
                             state2.set_state(BmoState::Thinking).await;
 
-                            let response = if let Some(handle) = state2.llm.read().await.as_ref() {
-                                let conv_history = handle.conv.lock().unwrap().history().to_vec();
-                                let mut engine = handle.engine.lock().unwrap();
-                                match engine.chat(user_msg, &conv_history) {
-                                    Ok(r) => {
-                                        handle
-                                            .conv
-                                            .lock()
-                                            .unwrap()
-                                            .add_user_message(user_msg.to_string());
-                                        handle
-                                            .conv
-                                            .lock()
-                                            .unwrap()
-                                            .add_assistant_message(r.clone());
-
-                                        // Play TTS audio in background
-                                        let tts_response = r.clone();
-                                        let state_for_tts = state2.clone();
-                                        tokio::spawn(async move {
-                                            if let Some(tts) =
-                                                state_for_tts.tts.read().await.as_ref()
-                                            {
-                                                if let Ok(wav) = tts.synthesize(&tts_response).await
-                                                {
-                                                    let tmp =
-                                                        std::env::temp_dir().join("bmo_chat.wav");
-                                                    let _ = std::fs::write(&tmp, &wav);
-                                                    let _ = std::process::Command::new("pw-play")
-                                                        .args(["--target", "hdmi_stereo"])
-                                                        .arg(tmp.to_string_lossy().as_ref())
-                                                        .stdout(std::process::Stdio::null())
-                                                        .stderr(std::process::Stdio::null())
-                                                        .status();
-                                                }
-                                            }
-                                        });
-
-                                        r
+                            let prepared_chat = {
+                                let llm = state2.llm.read().await;
+                                llm.as_ref().map(|handle| match handle.conv.lock() {
+                                    Ok(conversation) => Ok((
+                                        handle.engine.clone(),
+                                        conversation.system_prompt().to_string(),
+                                    )),
+                                    Err(error) => {
+                                        Err(format!("conversation lock poisoned: {error}"))
                                     }
-                                    Err(e) => format!("Error: {e}"),
-                                }
-                            } else {
-                                "LLM no disponible".to_string()
+                                })
                             };
+
+                            let response = match prepared_chat {
+                                Some(Ok((engine, system_prompt))) => {
+                                    match crate::tools::dispatch::chat_with_tools(
+                                        engine,
+                                        state2.tools.clone(),
+                                        &system_prompt,
+                                        user_msg,
+                                        &[],
+                                    )
+                                    .await
+                                    {
+                                        Ok(response) => clean_chat_response(response),
+                                        Err(error) => format!("Error: {error}"),
+                                    }
+                                }
+                                Some(Err(error)) => {
+                                    tracing::error!(%error, "failed to prepare web chat");
+                                    "Error interno de conversación".to_string()
+                                }
+                                None => "LLM no disponible".to_string(),
+                            };
+
+                            // Play the final response through the existing TTS sidecar without
+                            // delaying the WebSocket reply.
+                            let tts_response = response.clone();
+                            let state_for_tts = state2.clone();
+                            tokio::spawn(async move {
+                                if let Some(tts) = state_for_tts.tts.read().await.as_ref() {
+                                    match tts.synthesize(&tts_response).await {
+                                        Ok(wav) => {
+                                            let cache_dir = std::path::Path::new("data/cache/tts");
+                                            if let Err(error) = std::fs::create_dir_all(cache_dir) {
+                                                tracing::warn!(%error, "failed to create web chat TTS cache");
+                                                return;
+                                            }
+                                            let audio_path = cache_dir.join("bmo_chat.wav");
+                                            if let Err(error) = std::fs::write(&audio_path, &wav) {
+                                                tracing::warn!(%error, "failed to write web chat TTS audio");
+                                                return;
+                                            }
+                                            if let Err(error) =
+                                                std::process::Command::new("pw-play")
+                                                    .args(["--target", "hdmi_stereo"])
+                                                    .arg(audio_path.to_string_lossy().as_ref())
+                                                    .stdout(std::process::Stdio::null())
+                                                    .stderr(std::process::Stdio::null())
+                                                    .status()
+                                            {
+                                                tracing::warn!(%error, "failed to play web chat TTS audio");
+                                            }
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(%error, "web chat TTS synthesis failed")
+                                        }
+                                    }
+                                }
+                            });
 
                             // Update state to Speaking
                             state2.set_state(BmoState::Speaking).await;
@@ -695,6 +725,11 @@ mod tests {
                 confidence: 0.8,
             })
             .collect()
+    }
+
+    #[test]
+    fn clean_chat_response_removes_end_of_turn_marker() {
+        assert_eq!(clean_chat_response("Hola<|im_end|>  ".to_string()), "Hola");
     }
 
     #[test]

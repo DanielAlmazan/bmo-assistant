@@ -13,7 +13,9 @@ fn main() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("missing 640x640 RGB frame path"))?;
     anyhow::ensure!(args.next().is_none(), "unexpected extra arguments");
 
-    let detections = hailo::detect_cats_in_rgb_file(hef, rgb)?;
+    let frame = std::fs::read(rgb)?;
+    let mut detector = hailo::HailoYoloDetector::new(hef)?;
+    let detections = detector.detect_cats(&frame)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({

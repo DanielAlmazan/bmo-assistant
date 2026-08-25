@@ -8,12 +8,11 @@
 //! State transitions: Idle → Listening → Thinking → Speaking → Idle
 
 use crate::audio::{self, AudioEvent, AudioPipeline};
-use crate::config::{AppConfig, LlmConfig};
+use crate::config::AppConfig;
 use crate::llm::{ConversationManager, LlmEngine};
 use crate::state::{AppState, BmoState};
 use crate::stt::{self, SpeechToTextEngine};
 use crate::tts::TtsClient;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing;
@@ -25,7 +24,6 @@ pub struct Orchestrator {
     llm: Arc<std::sync::Mutex<dyn LlmEngine>>,
     conversation: ConversationManager,
     tts: TtsClient,
-    model_dir: PathBuf,
 }
 
 impl Orchestrator {
@@ -36,14 +34,7 @@ impl Orchestrator {
         llm: Arc<std::sync::Mutex<dyn LlmEngine>>,
         tts: TtsClient,
     ) -> Self {
-        let conversation = ConversationManager::from_env(config.llm.system_prompt.clone());
-        let model_dir = config
-            .llm
-            .model_path
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("/tmp/bmo-ai/models"));
-
+        let conversation = ConversationManager::new(config.llm.system_prompt.clone());
         Self {
             config,
             state,
@@ -51,12 +42,11 @@ impl Orchestrator {
             llm,
             conversation,
             tts,
-            model_dir,
         }
     }
 
     /// Run the main assistant loop.
-    pub async fn run(mut self) -> anyhow::Result<()> {
+    pub async fn run(self) -> anyhow::Result<()> {
         let (event_tx, mut event_rx) = mpsc::channel::<AudioEvent>(32);
 
         // Spawn audio pipeline in a blocking thread (cpal is synchronous)
@@ -126,8 +116,6 @@ impl Orchestrator {
                         }
                     };
 
-                    self.conversation.add_user_message(text.clone());
-
                     // 2. LLM: generate response (with optional tool dispatch).
                     //
                     // Same path as the Telegram bot: a registry-aware
@@ -135,14 +123,13 @@ impl Orchestrator {
                     // marker for. Empty registry = identical to the
                     // pre-tools behaviour.
                     let response = {
-                        let history = self.conversation.history().to_vec();
                         let system_prompt = self.conversation.system_prompt().to_string();
                         match crate::tools::dispatch::chat_with_tools(
                             self.llm.clone(),
                             self.state.tools.clone(),
                             &system_prompt,
                             &text,
-                            &history,
+                            &[],
                         )
                         .await
                         {
@@ -161,23 +148,23 @@ impl Orchestrator {
                         }
                     };
 
-                    self.conversation.add_assistant_message(response.clone());
-
                     // 3. TTS: synthesize speech
                     self.state.set_state(BmoState::Speaking).await;
                     match self.tts.synthesize(&response).await {
                         Ok(wav_bytes) => {
-                            // Write to temp file and play
-                            let tmp_path = std::env::temp_dir().join("bmo_response.wav");
-                            if let Err(e) = std::fs::write(&tmp_path, &wav_bytes) {
-                                tracing::error!("Failed to write TTS output: {e}");
+                            let cache_dir = std::path::Path::new("data/cache/tts");
+                            let output_path = cache_dir.join("bmo_response.wav");
+                            if let Err(error) = std::fs::create_dir_all(cache_dir) {
+                                tracing::error!(%error, "failed to create TTS cache directory");
+                            } else if let Err(error) = std::fs::write(&output_path, &wav_bytes) {
+                                tracing::error!(%error, "failed to write TTS output");
                             } else {
                                 tracing::info!(
                                     "TTS: {} bytes written to {}",
                                     wav_bytes.len(),
-                                    tmp_path.display()
+                                    output_path.display()
                                 );
-                                self.play_audio(&tmp_path);
+                                self.play_audio(&output_path);
                             }
                         }
                         Err(e) => {
@@ -197,9 +184,15 @@ impl Orchestrator {
     fn play_audio(&self, path: &std::path::Path) {
         // Simple playback via aplay (POSIX)
         let path_str = path.to_string_lossy().to_string();
+        let output_device = self
+            .config
+            .audio
+            .output_device
+            .clone()
+            .unwrap_or_else(|| "hdmi_stereo".to_string());
         std::thread::spawn(move || {
             if let Err(e) = std::process::Command::new("pw-play")
-                .args(["--target", "hdmi_stereo"])
+                .args(["--target", &output_device])
                 .arg(&path_str)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

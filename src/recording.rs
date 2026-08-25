@@ -46,14 +46,6 @@ pub struct CatEvent {
     pub confidence: f32,
 }
 
-/// Load persisted cat events, treating a missing catalogue as an empty one.
-pub fn list_cat_events(root: &Path) -> std::io::Result<Vec<CatEvent>> {
-    let _guard = catalogue_lock()
-        .lock()
-        .map_err(|_| std::io::Error::other("cat event catalogue lock poisoned"))?;
-    read_cat_events(root)
-}
-
 fn read_cat_events(root: &Path) -> std::io::Result<Vec<CatEvent>> {
     let path = root.join("cat-events.json");
     match fs::metadata(&path) {

@@ -159,6 +159,10 @@ impl Tool for GetTime {
         "Da la hora actual del sistema, el día de la semana, el día del mes, el mes, la fecha completa, y una narración lista en español (ej: \"son las ocho menos diez de la noche\"). Úsala cuando el usuario pregunte por la hora, el día de la semana, el día del mes, el mes, o la fecha actual. NO la uses para duraciones, fechas pasadas/futuras ni chitchat. Reconoce frases tipo \"qué hora es\", \"qué día de la semana\", \"qué día del mes\", \"qué mes\", \"qué fecha\"."
     }
 
+    fn router_description(&self) -> &'static str {
+        "Gets the current time, date, weekday, month, and day of month. Use it when the user asks for the current time, date, weekday, month, or day of month."
+    }
+
     fn parameter_schema(&self) -> &'static str {
         "ninguno — ignora los args"
     }
@@ -518,6 +522,7 @@ mod tests {
 /// run synchronously without pulling `tokio-test` as a dependency.
 /// `execute()` is async but never blocks; running it on a fresh
 /// current-thread runtime is plenty.
+#[cfg(test)]
 mod tokio_test {
     pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -536,6 +541,7 @@ mod tokio_test {
 /// Substring matching is robust enough here: these six suffixes
 /// don't appear in normal conversational Spanish outside of a
 /// time narration, so false positives are negligible.
+#[cfg(test)]
 fn is_time_narration(s: &str) -> bool {
     s.contains("de la mañana")
         || s.contains("de la tarde")

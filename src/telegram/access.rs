@@ -23,6 +23,7 @@ pub fn is_allowed(user_id: i64) -> bool {
 
 /// Returns a static reference to the current allowlist, useful for
 /// startup logging or admin tooling.
+#[cfg(test)]
 pub fn allowed_user_ids() -> &'static [i64] {
     ALLOWED_USER_IDS
 }

@@ -5,16 +5,13 @@ use cpal::{
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
-use tokio::sync::Notify;
-
-const MAX_BUFFER_SECS: usize = 10;
 
 #[derive(Error, Debug)]
 pub enum CaptureError {
-    #[error("No input device found")]
-    NoDevice,
     #[error("Default input device not available")]
     NoDefaultDevice,
+    #[error("Input device matching '{0}' was not found")]
+    DeviceNotFound(String),
     #[error("CPAL build error: {0}")]
     CpalBuild(#[from] cpal::BuildStreamError),
     #[error("CPAL play error: {0}")]
@@ -28,19 +25,10 @@ pub enum CaptureError {
 pub struct MicCapture {
     _stream: Stream,
     buffer: Arc<Mutex<VecDeque<i16>>>,
-    max_samples: usize,
-    close_notify: Arc<Notify>,
 }
 
 impl MicCapture {
-    pub fn list_devices() -> Vec<String> {
-        let host = cpal::default_host();
-        host.input_devices()
-            .map(|devices| devices.filter_map(|d| d.name().ok()).collect())
-            .unwrap_or_default()
-    }
-
-    pub fn find_device(name_hint: &str) -> Option<Device> {
+    fn find_device(name_hint: &str) -> Option<Device> {
         let host = cpal::default_host();
         let devices = host.input_devices().ok()?;
         let hint = name_hint.to_lowercase();
@@ -53,35 +41,47 @@ impl MicCapture {
             .next()
     }
 
-    pub fn start_default(capacity_secs: usize) -> Result<Self, CaptureError> {
+    fn start_default(max_samples: usize) -> Result<Self, CaptureError> {
         let host = cpal::default_host();
         let device = host
             .default_input_device()
             .ok_or(CaptureError::NoDefaultDevice)?;
-        Self::start(device, capacity_secs)
+        Self::start(device, max_samples)
     }
 
-    pub fn start(capture_device: Device, _capacity_secs: usize) -> Result<Self, CaptureError> {
+    /// Start the selected input device, or the system default when none is configured.
+    pub fn start_configured(
+        device_hint: Option<&str>,
+        max_samples: usize,
+    ) -> Result<Self, CaptureError> {
+        match device_hint.filter(|hint| !hint.trim().is_empty()) {
+            Some(hint) => Self::find_device(hint)
+                .ok_or_else(|| CaptureError::DeviceNotFound(hint.to_string()))
+                .and_then(|device| Self::start(device, max_samples)),
+            None => Self::start_default(max_samples),
+        }
+    }
+
+    pub fn start(capture_device: Device, max_samples: usize) -> Result<Self, CaptureError> {
         let config = capture_device
             .default_input_config()
             .map_err(|_| CaptureError::UnsupportedFormat)?;
         let channels = config.channels() as usize;
         let sample_rate: u32 = config.sample_rate().0;
-        let max_samples = sample_rate as usize * MAX_BUFFER_SECS;
+        let max_samples = max_samples.max(sample_rate as usize);
 
         tracing::info!(
-            "Mic: {} ({} Hz, {} ch, max {}s buffer)",
+            "Mic: {} ({} Hz, {} ch, {} samples / {:.1}s buffer)",
             capture_device.name().unwrap_or_default(),
             sample_rate,
             channels,
-            MAX_BUFFER_SECS,
+            max_samples,
+            max_samples as f64 / sample_rate as f64,
         );
 
         let buffer: Arc<Mutex<VecDeque<i16>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(max_samples)));
         let prod_buffer = buffer.clone();
-        let close_notify = Arc::new(Notify::new());
-        let close_notify_clone = close_notify.clone();
 
         let stream_config: StreamConfig = config.into();
         let stream = capture_device.build_input_stream(
@@ -114,8 +114,6 @@ impl MicCapture {
         Ok(Self {
             _stream: stream,
             buffer,
-            max_samples,
-            close_notify: close_notify_clone,
         })
     }
 
@@ -131,25 +129,8 @@ impl MicCapture {
         }
     }
 
-    pub fn read_f32(&mut self, buf: &mut [f32]) -> usize {
-        if let Ok(mut q) = self.buffer.lock() {
-            let n = q.len().min(buf.len());
-            for i in 0..n {
-                let sample = q.pop_front().unwrap_or(0);
-                buf[i] = sample as f32 / i16::MAX as f32;
-            }
-            n
-        } else {
-            0
-        }
-    }
-
     pub fn available(&self) -> usize {
         self.buffer.lock().map(|q| q.len()).unwrap_or(0)
-    }
-
-    pub fn close(&self) {
-        self.close_notify.notify_one();
     }
 }
 
@@ -175,8 +156,6 @@ fn read_u16_le<R: std::io::Read>(r: &mut R) -> Result<u16, std::io::Error> {
 /// physical microphone is connected.
 pub struct FileSource {
     buffer: Arc<Mutex<VecDeque<i16>>>,
-    sample_rate: u32,
-    done: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FileSource {
@@ -233,7 +212,6 @@ impl FileSource {
                     }
                 }
                 b"data" => {
-                    let num_samples = (chunk_size as usize) / (bits_per_sample as usize / 8);
                     match bits_per_sample {
                         16 => {
                             let mut raw = vec![0u8; chunk_size as usize];
@@ -290,8 +268,6 @@ impl FileSource {
 
         Ok(Self {
             buffer: Arc::new(Mutex::new(buffer)),
-            sample_rate,
-            done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -301,9 +277,6 @@ impl FileSource {
             for i in 0..n {
                 buf[i] = q.pop_front().unwrap_or(0);
             }
-            if n == 0 {
-                self.done.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
             n
         } else {
             0
@@ -312,14 +285,5 @@ impl FileSource {
 
     pub fn available(&self) -> usize {
         self.buffer.lock().map(|q| q.len()).unwrap_or(0)
-    }
-
-    pub fn close(&self) {
-        // No-op for file source
-    }
-
-    /// Whether the file has been fully consumed.
-    pub fn is_done(&self) -> bool {
-        self.done.load(std::sync::atomic::Ordering::Relaxed)
     }
 }

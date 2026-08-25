@@ -8,7 +8,6 @@ use tokio::sync::{RwLock, broadcast, watch};
 pub struct AppState {
     pub bmo_state: RwLock<BmoState>,
     pub state_tx: broadcast::Sender<BmoState>,
-    pub conversation: RwLock<Vec<ChatMessage>>,
     /// Latest JPEG camera frame for local/Tailscale viewers.
     pub camera_frame_tx: watch::Sender<Option<Arc<[u8]>>>,
 
@@ -52,7 +51,6 @@ impl AppState {
         Self {
             bmo_state: RwLock::new(BmoState::Idle),
             state_tx,
-            conversation: RwLock::new(Vec::new()),
             camera_frame_tx,
             llm: RwLock::new(None),
             tts: RwLock::new(None),
@@ -92,5 +90,4 @@ pub struct ChatMessage {
 pub enum MessageRole {
     User,
     Assistant,
-    System,
 }

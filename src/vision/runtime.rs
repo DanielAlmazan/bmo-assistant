@@ -51,15 +51,20 @@ struct CameraCapture {
 }
 
 impl CameraCapture {
-    fn new(fps: u32) -> Result<Self, VisionRuntimeError> {
+    fn new(fps: u32, camera_device: &str) -> Result<Self, VisionRuntimeError> {
         let source = std::env::var("BMO_CAMERA_SOURCE").unwrap_or_else(|_| "csi".to_string());
         let (input, rotation) = if source == "udp" {
             (
-                "udpsrc port=5600 caps=\"video/mpegts,systemstream=(boolean)true,packetsize=(int)188\" ! tsdemux ! h264parse ! avdec_h264",
+                "udpsrc port=5600 caps=\"video/mpegts,systemstream=(boolean)true,packetsize=(int)188\" ! tsdemux ! h264parse ! avdec_h264".to_string(),
                 "",
             )
+        } else if source == "v4l2" {
+            (format!("v4l2src device={camera_device}"), "")
         } else {
-            ("libcamerasrc", "videoflip video-direction=180 !")
+            (
+                "libcamerasrc".to_string(),
+                "videoflip video-direction=180 !",
+            )
         };
         let description = format!(
             "{input} ! videoconvert ! {rotation} videoscale ! videorate ! \
@@ -211,7 +216,7 @@ pub fn run(
 ) -> Result<(), VisionRuntimeError> {
     gst::init()?;
     let hef_path = config.model_dir.join(&config.object_model);
-    let mut camera = CameraCapture::new(config.camera_fps)?;
+    let mut camera = CameraCapture::new(config.camera_fps, &config.camera_device)?;
     let jpeg_encoder = JpegEncoder::new()?;
     let mut detector = HailoYoloDetector::new(hef_path)?;
     let mut gate = PresenceGate::new();
@@ -239,7 +244,7 @@ pub fn run(
                 );
                 drop(camera);
                 std::thread::sleep(RECONNECT_DELAY);
-                camera = CameraCapture::new(config.camera_fps)?;
+                camera = CameraCapture::new(config.camera_fps, &config.camera_device)?;
                 tracing::info!("camera stream reconnected");
                 continue;
             }

@@ -145,7 +145,7 @@ impl TelegramBot {
     /// optional voice note.
     async fn handle_message(&self, bot: &Bot, msg: Message) -> anyhow::Result<()> {
         let chat_id = msg.chat.id;
-        let user = msg.from().map(|u| u.id.0 as i64).unwrap_or(0);
+        let user = msg.from.as_ref().map(|user| user.id.0 as i64).unwrap_or(0);
 
         tracing::info!("Telegram update from {} in chat {}", user, chat_id.0);
 
@@ -213,27 +213,34 @@ impl TelegramBot {
         // (get_time, web_search, etc.) get executed. With an empty
         // tool registry this is identical to `engine.chat`.
         let response = if let Some(handle) = self.state.llm.read().await.as_ref() {
-            let history = handle.conv.lock().unwrap().history().to_vec();
-            let system_prompt = handle.conv.lock().unwrap().system_prompt().to_string();
-            let user_msg = text.clone();
-            match crate::tools::dispatch::chat_with_tools(
-                handle.engine.clone(),
-                self.state.tools.clone(),
-                &system_prompt,
-                &user_msg,
-                &history,
-            )
-            .await
-            {
-                Ok(r) => {
-                    let mut conv = handle.conv.lock().unwrap();
-                    conv.add_user_message(text.clone());
-                    conv.add_assistant_message(r.clone());
-                    r
+            let system_prompt = {
+                match handle.conv.lock() {
+                    Ok(conversation) => Ok(conversation.system_prompt().to_string()),
+                    Err(error) => Err(error.to_string()),
                 }
-                Err(e) => {
-                    tracing::error!("LLM error: {e}");
-                    "Error al procesar tu mensaje. Intenta de nuevo.".to_string()
+            };
+            match system_prompt {
+                Ok(system_prompt) => {
+                    let user_msg = text.clone();
+                    match crate::tools::dispatch::chat_with_tools(
+                        handle.engine.clone(),
+                        self.state.tools.clone(),
+                        &system_prompt,
+                        &user_msg,
+                        &[],
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(error) => {
+                            tracing::error!(%error, "LLM error");
+                            "Error al procesar tu mensaje. Intenta de nuevo.".to_string()
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "Telegram stateless context lock poisoned");
+                    "Error interno de conversación. Intenta de nuevo.".to_string()
                 }
             }
         } else {

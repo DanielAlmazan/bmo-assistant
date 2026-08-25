@@ -31,10 +31,15 @@ pub struct LlamaCppEngine {
     binary: PathBuf,
     model: PathBuf,
     system_prompt: String,
+    context_size: u32,
 }
 
 impl LlamaCppEngine {
-    pub fn new(model_path: impl Into<PathBuf>, system_prompt: String) -> Result<Self, LlmError> {
+    pub fn new(
+        model_path: impl Into<PathBuf>,
+        system_prompt: String,
+        context_size: usize,
+    ) -> Result<Self, LlmError> {
         let binary = PathBuf::from(
             std::env::var("LLAMA_BIN")
                 .unwrap_or_else(|_| "/home/bmo/bmo-ai/tools/llama-cli".to_string()),
@@ -58,6 +63,9 @@ impl LlamaCppEngine {
             binary,
             model,
             system_prompt,
+            context_size: u32::try_from(context_size).map_err(|_| {
+                LlmError::InferenceFailed("llm.context_size exceeds u32::MAX".to_string())
+            })?,
         })
     }
 
@@ -125,17 +133,8 @@ impl LlmEngine for LlamaCppEngine {
     fn chat(&mut self, user_message: &str, history: &[ChatMessage]) -> Result<String, LlmError> {
         // Single source of truth for prompt templating lives in `prompt`.
         let prompt = build_chat_prompt(&self.system_prompt, history, Some(user_message));
-        let inv = Invocation::new(prompt);
+        let inv = Invocation::new(prompt).with_context_size(self.context_size);
         self.run(inv)
-    }
-
-    fn complete(&mut self, prompt: &str) -> Result<String, LlmError> {
-        let inv = Invocation::new(prompt);
-        self.run(inv)
-    }
-
-    fn name(&self) -> &str {
-        "llama-cli"
     }
 }
 

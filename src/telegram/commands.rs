@@ -175,8 +175,6 @@ mod tests {
     fn dev(name: &str) -> DeviceInfo {
         DeviceInfo {
             name: name.to_string(),
-            source: "zigbee2mqtt",
-            state: None,
         }
     }
 

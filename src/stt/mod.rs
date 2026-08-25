@@ -12,8 +12,6 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum SttError {
-    #[error("Model not loaded")]
-    ModelNotLoaded,
     #[error("Transcription failed: {0}")]
     TranscriptionFailed(String),
     #[error("I/O error: {0}")]
@@ -25,21 +23,16 @@ pub trait SpeechToTextEngine: Send + Sync {
     /// Transcribe audio samples (16 kHz, mono, f32 normalized [-1, 1])
     /// to text. The language can be auto-detected or specified.
     fn transcribe(&self, audio: &[f32], language: Option<&str>) -> Result<String, SttError>;
-
-    /// Return the name/version of the engine.
-    fn name(&self) -> &str;
 }
 
 /// No-op engine for testing without a real STT backend.
+#[cfg(not(feature = "whisper"))]
 pub struct NoopSttEngine;
 
+#[cfg(not(feature = "whisper"))]
 impl SpeechToTextEngine for NoopSttEngine {
     fn transcribe(&self, _audio: &[f32], _language: Option<&str>) -> Result<String, SttError> {
         Ok(String::new())
-    }
-
-    fn name(&self) -> &str {
-        "noop"
     }
 }
 
@@ -52,6 +45,7 @@ pub fn i16_to_f32(samples: &[i16]) -> Vec<f32> {
 }
 
 /// Convert f32 audio samples back to i16.
+#[cfg(test)]
 pub fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
     samples
         .iter()
@@ -84,11 +78,11 @@ mod tests {
         assert!(clamped[3] < 0); // -0.5 → negative
     }
 
+    #[cfg(not(feature = "whisper"))]
     #[test]
     fn test_noop_engine() {
         let engine = NoopSttEngine;
         let result = engine.transcribe(&[0.0; 16000], Some("es")).unwrap();
         assert!(result.is_empty());
-        assert_eq!(engine.name(), "noop");
     }
 }

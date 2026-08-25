@@ -26,6 +26,9 @@ pub enum WakeWord {
 }
 
 impl WakeWord {
+    /// All supported wake words, using Spanish pronunciation rules.
+    pub const ALL: [Self; 3] = [Self::Bmo, Self::HeyBmo, Self::OyeBmo];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Bmo => "BMO",
@@ -33,6 +36,18 @@ impl WakeWord {
             Self::OyeBmo => "Oye, BMO",
         }
     }
+
+    /// Return whether a configuration value identifies this wake word.
+    pub fn matches_config(&self, value: &str) -> bool {
+        normalized_wake_word(value).eq(normalized_wake_word(self.as_str()))
+    }
+}
+
+fn normalized_wake_word(value: &str) -> impl Iterator<Item = char> + '_ {
+    value
+        .chars()
+        .filter(|character| !character.is_whitespace() && *character != ',')
+        .map(|character| character.to_ascii_lowercase())
 }
 
 /// Trait for wake word detection engines.

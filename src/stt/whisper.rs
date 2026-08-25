@@ -70,8 +70,4 @@ impl SpeechToTextEngine for WhisperStt {
 
         Ok(text.trim().to_string())
     }
-
-    fn name(&self) -> &str {
-        "whisper"
-    }
 }

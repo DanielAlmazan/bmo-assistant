@@ -76,10 +76,6 @@ pub fn build_chat_prompt(
                 p.push_str(&msg.content);
                 p.push_str(ASSISTANT_CLOSE);
             }
-            MessageRole::System => {
-                // System messages in history are merged at the top; we
-                // intentionally don't inject duplicates.
-            }
         }
     }
 
@@ -101,7 +97,6 @@ fn estimate_len(system: &str, history: &[ChatMessage], current_user: Option<&str
         n += match msg.role {
             MessageRole::User => USER_OPEN.len() + USER_CLOSE.len(),
             MessageRole::Assistant => ASSISTANT_OPEN.len() + ASSISTANT_CLOSE.len(),
-            MessageRole::System => 0,
         };
         n += msg.content.len();
     }
@@ -199,16 +194,9 @@ mod tests {
     }
 
     #[test]
-    fn system_role_history_messages_are_skipped() {
-        let h = vec![
-            ChatMessage {
-                role: MessageRole::System,
-                content: "ignore me".into(),
-            },
-            user("Hola"),
-        ];
+    fn history_contains_only_user_and_assistant_messages() {
+        let h = vec![user("Hola"), asst("Ey")];
         let p = build_chat_prompt(bmo(), &h, None);
-        assert!(!p.contains("ignore me"));
         assert!(p.contains("<|im_start|>user\nHola<|im_end|>\n"));
     }
 
