@@ -33,6 +33,9 @@ node_modules/
 *.wav
 *.log
 
+# Local one-off scripts
+/llamada_*.sh
+
 # External binaries (regenerable from build-deps)
 /tools/llama-cli
 /tools/llama-cli.*
