@@ -3,6 +3,11 @@
 Estado: pendiente para una sesión futura. Este plan no ha instalado, detenido
 ni reconfigurado ningún servicio.
 
+Nota de alcance (2026-08-25): el botón de micrófono de la página `/live`
+envía un walkie-talkie para reproducción; todavía no es una entrada de voz
+conversacional a STT/LLM. HTTPS sigue siendo requisito previo para esa futura
+función en navegadores.
+
 ## Objetivo
 
 - Acceder en casa mediante `https://bmo-pi.local`, sin pasar por Tailscale ni

@@ -1,5 +1,12 @@
 # BMO Hailo LLM — Sesión 2026-07-09
 
+> **Nota de vigencia (2026-08-25):** este documento conserva los logs y
+> benchmarks de la sesión. El cap `BMO_MAX_HISTORY` descrito abajo fue
+> reemplazado por contexto externo sin historial, y FunctionGemma se añadió
+> como router opcional para `get_time`. Consultar
+> [`estado-funcional-2026-08-25.md`](estado-funcional-2026-08-25.md) para el
+> estado operativo actual.
+
 > Resumen consolidado para volver con cabeza fría. Cubre el día completo de trabajo (sesión de ~30 horas en el agent Mavis).
 
 ## TL;DR

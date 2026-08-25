@@ -1,7 +1,11 @@
 # Plan: Acelerar BMO con la AI HAT (Hailo-10H, 40 TOPS)
 
-> **Estado**: Fases 0-3 completadas en la rama `feature/hailo-fc-v1-toolformat`. **Decisión pendiente**: qué modo de operación va a producción.
-> **Última actualización**: 2026-07-09 (sesión de 30 h resumida en `docs/hailo-llm-session-2026-07-09.md`).
+> **Estado**: Fases 0-6 implementadas o caracterizadas en la rama
+> `feature/hailo-fc-v1-toolformat`. **Decisión pendiente**: qué modo de
+> operación va a producción.
+> **Última actualización**: 2026-08-25. La sesión de 2026-07-09 conserva los
+> benchmarks; el estado funcional actual está en
+> [`estado-funcional-2026-08-25.md`](estado-funcional-2026-08-25.md).
 > **Autor**: Mavis (en pair con el dueño)
 
 ## Estado de fases
@@ -13,13 +17,15 @@
 | 2 — Shim `hailo_bmo_bridge` | C++ shim con subprocess wire-protocol | `tools/hailo-bmo-bridge/` (commit 8382d95) |
 | 3 — FC-v1 tool marker | XML `<<…>>` + bare-JSON + structured-prompt | commits 9b7b8cb + caf1e2b + ab995cb |
 | 4 — Optimización latency | Reuse generator (-43% per turn); max_tokens=128 | commit a895f98 |
-| 5 — Estabilización | `clean_user_visible`, `prompt_block_hailo_minimal`, `BMO_MAX_HISTORY` | (Pendiente commit 2026-07-09) |
+| 5 — Estabilización | `clean_user_visible`, prompt mínimo y contexto externo sin historial | Completada; `fa9a23b` sustituye el antiguo cap de historial |
+| 6 — Router FunctionGemma | Router Q8_0 opcional para `get_time` | Experimental; pendiente benchmark y corpus español |
 
 ## Fallos y soluciones documentadas
 
 - **` <<<…>>> ` markers** funcionan, pero FC-v1 a veces emite ` ```json ``` ` fence → `strip_markdown_fence()` helper añadido.
 - **FC-v1 invoca `get_time` en todo mensaje** cuando el prompt_block_hailo() verbose le dice "usa tools". Switch a `HAILO_LLM_MINIMAL_PROMPT=1` con `prompt_block_hailo_minimal()` (catálogo sin instrucciones).
-- **Contexto > 14 msgs degenera** en frase repetida (LRU del modelo 1.5B). `BMO_MAX_HISTORY` configurable (default 8, prod 6).
+- **Contexto acumulado degenera** en frase repetida. Se abandonó el historial
+  externo: cada entrada de Web, Telegram y voz se envía como turno aislado.
 - **`<|im_end|>` filtrado al user** → helper `clean_user_visible()` en `bot.rs` y `orchestrator.rs`.
 
 ## Hallazgos que cambiaron el rumbo
@@ -46,7 +52,9 @@
 ## Próxima sesión
 
 1. Decidir formalmente: **producción = CPU 3B legacy** o **producción = Hailo FC-v1 con disclaimers**.
-2. Si opción 1: actualizar `.env` (`LLM_ENGINE=cpu`), `feature/hailo-fc-v1-toolformat` merge a `feature/hailo-llm`, fin del experimento Hailo como path principal.
+2. Si opción 1: actualizar `.env` (`LLM_ENGINE=cpu`) y conservar Hailo como
+   ruta explícitamente experimental. La rama ya contiene el trabajo posterior
+   de FunctionGemma y contexto sin historial.
 3. Si opción 2: aceptar el trade-off calidad↔latencia, seguir iterando FC-v1 prompts.
 
 Tiempo esperado de cierre: **15-30 min** una vez decidida la opción.

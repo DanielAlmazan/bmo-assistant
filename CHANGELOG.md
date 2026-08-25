@@ -1,5 +1,45 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-08-25 — Chat sin historial, router FunctionGemma y auditoría de estado
+
+### Chat y herramientas
+
+- La conversación externa pasó a ser **sin historial** para Web, Telegram y
+  orquestador de voz. El HEF Hailo FC-v1 degeneraba al acumular turnos; cada
+  petición conserva el system prompt y el mensaje presente, pero no arrastra
+  respuestas anteriores.
+- Se añadió `src/tools/functiongemma.rs`: router opcional con FunctionGemma
+  270M Q8_0. Usa el formato oficial de function calling, salida limitada y
+  validación antes de ejecutar una herramienta.
+- La selección se habilita con `BMO_TOOL_ROUTER=functiongemma`. Su cobertura
+  demostrada es `get_time` en español mediante una descripción de router en
+  inglés y una pista semántica acotada. No se debe tratar como un router
+  multiherramienta listo para producción aún.
+- `get_time` devuelve su resumen determinista directamente, evitando una
+  segunda generación Hailo que podía inventar la hora.
+- La web limpia `<|im_end|>` y ahora muestra el estado del WebSocket: no
+  simula que el botón Enviar funciona si BMO no está conectado.
+
+### Calidad y configuración
+
+- Se retiraron los warnings de compilación; el conjunto completo
+  `llama,hailo-vision,hailo-llm` pasa `cargo check` y `cargo test` con 165
+  tests.
+- Se añadió `data/config.functiongemma-test.toml`, que desactiva visión para
+  aislar pruebas de LLM mientras la cámara está en uso por el grabador.
+- `.env` queda como configuración local ignorada por Git; contiene los
+  selectores de motor, modelo, perfil y router, nunca secretos en el
+  repositorio.
+
+### Auditoría funcional
+
+- Nueva fuente de verdad: `docs/estado-funcional-2026-08-25.md`.
+- La auditoría separa capacidades implementadas de capacidades operativas y
+  deja explícitos tres límites: wake word aún no implementado en producción,
+  visión y grabador CSI deben compartir la fuente UDP, e histéresis de gatos
+  todavía no usa los parámetros configurados.
+- Commit: `fa9a23b`.
+
 ## 2026-07-21 — Cámara remota y alertas de gatos
 
 - Nuevo servicio persistente `bmo-camera`: captura continua a 1920×1440/25 FPS y 5 Mbps, conserva como máximo 72 horas en `data/recordings/yyyy-mm-dd/` y publica HLS de baja latencia en `data/live/`.

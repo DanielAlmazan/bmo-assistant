@@ -1,5 +1,10 @@
 # Fase 1 — HEF + benchmark standalone
 
+> **Documento histórico de benchmark.** Los paths bajo `/tmp` que aparecen en
+> comandos de experimentación de julio no son rutas aceptables para runtime.
+> Los binarios y modelos de BMO deben residir en `tools/` y `models/`; ver
+> [`estado-funcional-2026-08-25.md`](estado-funcional-2026-08-25.md).
+
 > **Fecha**: 2026-07-08
 > **Estado**: completado, resultado positivo. Criterio de salida cumplido.
 > **HEF**: `Qwen2.5-1.5B-Instruct.hef` (1.64 GB), descargado del zoo oficial.
@@ -149,4 +154,3 @@ Cumplido. Lo que **no** esperábamos:
 - Latencia mejorada materialmente (7,3 → 4,2 s).
 - Pero **4,2 s no es competitivo frente al CPU 3B en calidad conversacional**, sólo en tool_call puro.
 - Para BMO conversacional, **CPU Pi + Qwen 2.5-3B** sigue siendo el path recomendado (~7-10 s/turno, 6 €/año luz, chitchat coherente, tool_call robusto vía prompt legacy `[[TOOL]]`).
-

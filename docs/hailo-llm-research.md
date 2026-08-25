@@ -1,5 +1,10 @@
 # Fase 0 — Research: candidatos LLM en Hailo-10H
 
+> **Documento histórico.** La investigación y las fuentes corresponden a
+> 2026-07-08/09. Las decisiones posteriores (contexto sin historial y router
+> FunctionGemma) están resumidas en
+> [`estado-funcional-2026-08-25.md`](estado-funcional-2026-08-25.md).
+
 > **Fecha**: 2026-07-08
 > **Estado**: completado, hallazgos abajo. Antes de Fase 1, decisión con el dueño sobre el modelo.
 > **Fuentes principales**:
@@ -200,4 +205,3 @@ A partir de hoy, scratch del agente va a `/home/bmo/bmo-ai/.dev-scratch/<topic>-
 | ¿System prompt para Hailo? | Mínimo (catálogo tool) por defecto. Verbose disponible como legacy via unset. |
 | **¿Producción final?** | **Pendiente decisión del dueño**: CPU 3B legacy (recomendado) vs Hailo FC-v1 con disclaimers. |
 | ¿Compra AI server dedicado? | Recomendado NO. Si compra, Beelink N100 o Mac Mini M2 > arch. |
-
