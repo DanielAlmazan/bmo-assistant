@@ -37,6 +37,9 @@ contiene el trabajo pendiente y `CHANGELOG.md` conserva el histórico.
 4. **Persistencia.** Ningún binario, modelo, configuración, caché ni archivo
    temporal de BMO debe depender de `/tmp`. Hay restos históricos que deben
    migrarse a `data/cache/` o rutas persistentes antes de declararlos listos.
+   La auditoría de runtime del 2026-08-28 corrigió las rutas activas de
+   configuración y scripts; las menciones restantes son históricas o ejemplos
+   de entrenamiento.
 
 ## Backlog priorizado
 
