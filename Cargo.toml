@@ -29,7 +29,6 @@ hound = "3.5"
 chrono = { version = "0.4", features = ["serde"] }
 bytes = "1"
 directories = "5"
-# pv_porcupine = { version = "0.0.0", optional = true }  # requires PICOVOICE_ACCESS_KEY env var
 whisper-rs = { version = "0.16", optional = true }
 gstreamer = { version = "0.24", optional = true }
 gstreamer-app = { version = "0.24", optional = true }
@@ -37,7 +36,6 @@ gstreamer-app = { version = "0.24", optional = true }
 # llama_cpp = { version = "0.3", optional = true, default-features = false, features = ["native"] }
 
 [features]
-porcupine = []
 whisper = ["dep:whisper-rs"]
 llama = ["dep:whisper-rs", "whisper"]
 # Hailo LLM: gates `src/llm/hailo.rs` (Rust wrapper around the
@@ -50,7 +48,7 @@ hailo-vision = ["dep:gstreamer", "dep:gstreamer-app"]
 hw-tests = []
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("porcupine", "whisper", "llama", "hailo-llm", "hailo-vision", "hw-tests"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("whisper", "llama", "hailo-llm", "hailo-vision", "hw-tests"))'] }
 
 [profile.release]
 opt-level = 3

@@ -1,5 +1,5 @@
 use cpal::{
-    Device, Stream, StreamConfig,
+    Device, SampleFormat, Stream, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use std::collections::VecDeque;
@@ -18,6 +18,8 @@ pub enum CaptureError {
     CpalPlay(#[from] cpal::PlayStreamError),
     #[error("Unsupported sample format")]
     UnsupportedFormat,
+    #[error("The configured target sample rate must be positive")]
+    InvalidTargetSampleRate,
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -41,73 +43,108 @@ impl MicCapture {
             .next()
     }
 
-    fn start_default(max_samples: usize) -> Result<Self, CaptureError> {
+    fn start_default(max_samples: usize, target_sample_rate: u32) -> Result<Self, CaptureError> {
         let host = cpal::default_host();
         let device = host
             .default_input_device()
             .ok_or(CaptureError::NoDefaultDevice)?;
-        Self::start(device, max_samples)
+        Self::start(device, max_samples, target_sample_rate)
     }
 
     /// Start the selected input device, or the system default when none is configured.
     pub fn start_configured(
         device_hint: Option<&str>,
         max_samples: usize,
+        target_sample_rate: u32,
     ) -> Result<Self, CaptureError> {
         match device_hint.filter(|hint| !hint.trim().is_empty()) {
             Some(hint) => Self::find_device(hint)
                 .ok_or_else(|| CaptureError::DeviceNotFound(hint.to_string()))
-                .and_then(|device| Self::start(device, max_samples)),
-            None => Self::start_default(max_samples),
+                .and_then(|device| Self::start(device, max_samples, target_sample_rate)),
+            None => Self::start_default(max_samples, target_sample_rate),
         }
     }
 
-    pub fn start(capture_device: Device, max_samples: usize) -> Result<Self, CaptureError> {
+    /// Start capture and convert the selected device to mono at `target_sample_rate`.
+    ///
+    /// Whisper and wake-word models consume 16 kHz mono audio. USB microphones often
+    /// expose 44.1 or 48 kHz stereo as their default format, so that conversion belongs
+    /// at the capture boundary rather than being assumed by downstream modules.
+    pub fn start(
+        capture_device: Device,
+        max_samples: usize,
+        target_sample_rate: u32,
+    ) -> Result<Self, CaptureError> {
+        if target_sample_rate == 0 {
+            return Err(CaptureError::InvalidTargetSampleRate);
+        }
         let config = capture_device
             .default_input_config()
             .map_err(|_| CaptureError::UnsupportedFormat)?;
         let channels = config.channels() as usize;
-        let sample_rate: u32 = config.sample_rate().0;
-        let max_samples = max_samples.max(sample_rate as usize);
+        let source_sample_rate: u32 = config.sample_rate().0;
+        let max_samples = max_samples.max(target_sample_rate as usize);
 
         tracing::info!(
             "Mic: {} ({} Hz, {} ch, {} samples / {:.1}s buffer)",
             capture_device.name().unwrap_or_default(),
-            sample_rate,
+            source_sample_rate,
             channels,
             max_samples,
-            max_samples as f64 / sample_rate as f64,
+            max_samples as f64 / target_sample_rate as f64,
         );
+        if source_sample_rate != target_sample_rate {
+            tracing::info!(
+                "Resampling microphone input from {} Hz to {} Hz",
+                source_sample_rate,
+                target_sample_rate
+            );
+        }
 
         let buffer: Arc<Mutex<VecDeque<i16>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(max_samples)));
         let prod_buffer = buffer.clone();
+        let resampler = Arc::new(Mutex::new(LinearResampler::new(
+            source_sample_rate,
+            target_sample_rate,
+        )));
 
+        let sample_format = config.sample_format();
         let stream_config: StreamConfig = config.into();
-        let stream = capture_device.build_input_stream(
-            &stream_config,
-            move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                if let Ok(mut buf) = prod_buffer.lock() {
-                    if channels == 1 {
-                        // Mono input: push all samples directly
-                        buf.extend(data.iter().copied());
-                    } else {
-                        // Multi-channel: downmix to mono (take first channel)
-                        for chunk in data.chunks(channels) {
-                            buf.push_back(chunk.first().copied().unwrap_or(0));
-                        }
-                    }
-                    // Enforce max buffer size: drop oldest samples
-                    while buf.len() > max_samples {
-                        buf.pop_front();
-                    }
-                }
-            },
-            |err| {
-                tracing::error!("Mic capture error: {err}");
-            },
-            None,
-        )?;
+        let error_callback = |err| tracing::error!("Mic capture error: {err}");
+        let stream = match sample_format {
+            SampleFormat::I16 => build_stream(
+                &capture_device,
+                &stream_config,
+                channels,
+                max_samples,
+                prod_buffer,
+                resampler,
+                |sample| sample,
+                error_callback,
+            )?,
+            SampleFormat::U16 => build_stream(
+                &capture_device,
+                &stream_config,
+                channels,
+                max_samples,
+                prod_buffer,
+                resampler,
+                |sample: u16| (sample as i32 - i16::MAX as i32 - 1) as i16,
+                error_callback,
+            )?,
+            SampleFormat::F32 => build_stream(
+                &capture_device,
+                &stream_config,
+                channels,
+                max_samples,
+                prod_buffer,
+                resampler,
+                |sample: f32| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16,
+                error_callback,
+            )?,
+            _ => return Err(CaptureError::UnsupportedFormat),
+        };
 
         stream.play()?;
 
@@ -131,6 +168,132 @@ impl MicCapture {
 
     pub fn available(&self) -> usize {
         self.buffer.lock().map(|q| q.len()).unwrap_or(0)
+    }
+}
+
+fn build_stream<T>(
+    device: &Device,
+    config: &StreamConfig,
+    channels: usize,
+    max_samples: usize,
+    buffer: Arc<Mutex<VecDeque<i16>>>,
+    resampler: Arc<Mutex<LinearResampler>>,
+    convert: impl Fn(T) -> i16 + Send + Sync + 'static,
+    error_callback: impl Fn(cpal::StreamError) + Send + 'static,
+) -> Result<Stream, cpal::BuildStreamError>
+where
+    T: cpal::SizedSample,
+{
+    device.build_input_stream(
+        config,
+        move |data: &[T], _: &cpal::InputCallbackInfo| {
+            let mut mono = Vec::with_capacity(data.len() / channels.max(1));
+            for frame in data.chunks(channels.max(1)) {
+                let sum: i64 = frame.iter().map(|sample| i64::from(convert(*sample))).sum();
+                mono.push((sum / frame.len().max(1) as i64) as i16);
+            }
+
+            let Ok(mut resampler) = resampler.lock() else {
+                tracing::warn!("Microphone resampler lock poisoned; dropping audio callback");
+                return;
+            };
+            let converted = resampler.process(&mono);
+            drop(resampler);
+
+            let Ok(mut queue) = buffer.lock() else {
+                tracing::warn!("Microphone buffer lock poisoned; dropping audio callback");
+                return;
+            };
+            queue.extend(converted);
+            while queue.len() > max_samples {
+                let _discarded = queue.pop_front();
+            }
+        },
+        error_callback,
+        None,
+    )
+}
+
+/// Streaming linear resampler for the capture boundary.
+///
+/// This intentionally favours predictable, low-overhead speech capture over
+/// hi-fi playback quality. It keeps enough state between cpal callbacks to
+/// avoid gaps or duplicated samples at callback boundaries.
+struct LinearResampler {
+    source_sample_rate: u32,
+    target_sample_rate: u32,
+    next_output_at: f64,
+    input_index: u64,
+    previous: Option<i16>,
+}
+
+impl LinearResampler {
+    fn new(source_sample_rate: u32, target_sample_rate: u32) -> Self {
+        Self {
+            source_sample_rate,
+            target_sample_rate,
+            next_output_at: 0.0,
+            input_index: 0,
+            previous: None,
+        }
+    }
+
+    fn process(&mut self, input: &[i16]) -> Vec<i16> {
+        if self.source_sample_rate == self.target_sample_rate {
+            self.input_index += input.len() as u64;
+            self.previous = input.last().copied().or(self.previous);
+            return input.to_vec();
+        }
+
+        let step = self.source_sample_rate as f64 / self.target_sample_rate as f64;
+        let mut output = Vec::with_capacity(
+            input.len() * self.target_sample_rate as usize / self.source_sample_rate as usize + 2,
+        );
+        for &current in input {
+            let current_index = self.input_index as f64;
+            if let Some(previous) = self.previous {
+                while self.next_output_at <= current_index {
+                    let fraction = (self.next_output_at - (current_index - 1.0)).clamp(0.0, 1.0);
+                    let sample = previous as f64 + (current as f64 - previous as f64) * fraction;
+                    output.push(sample.round() as i16);
+                    self.next_output_at += step;
+                }
+            } else if self.next_output_at == 0.0 {
+                output.push(current);
+                self.next_output_at += step;
+            }
+            self.previous = Some(current);
+            self.input_index += 1;
+        }
+        output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LinearResampler;
+
+    #[test]
+    fn resamples_one_second_to_target_rate() {
+        let input = vec![1_000i16; 44_100];
+        let mut resampler = LinearResampler::new(44_100, 16_000);
+        let output = resampler.process(&input);
+
+        assert_eq!(output.len(), 16_000);
+        assert!(output.iter().all(|sample| *sample == 1_000));
+    }
+
+    #[test]
+    fn preserves_output_across_callback_boundaries() {
+        let input: Vec<i16> = (0..4_410).map(|sample| sample as i16).collect();
+        let mut one_chunk = LinearResampler::new(44_100, 16_000);
+        let expected = one_chunk.process(&input);
+
+        let mut split_chunks = LinearResampler::new(44_100, 16_000);
+        let mut actual = split_chunks.process(&input[..1_234]);
+        actual.extend(split_chunks.process(&input[1_234..]));
+
+        assert_eq!(actual, expected);
     }
 }
 

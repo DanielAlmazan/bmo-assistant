@@ -8,7 +8,7 @@
 //! State transitions: Idle → Listening → Thinking → Speaking → Idle
 
 use crate::audio::{self, AudioEvent, AudioPipeline};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, WakeWordEngineKind};
 use crate::llm::{ConversationManager, LlmEngine};
 use crate::state::{AppState, BmoState};
 use crate::stt::{self, SpeechToTextEngine};
@@ -54,12 +54,7 @@ impl Orchestrator {
         let test_mode = std::env::var("BMO_TEST_MODE").unwrap_or_default() == "1";
         let test_file = std::env::var("BMO_TEST_FILE").ok();
 
-        let wake_engine: Box<dyn audio::wakeword::WakeWordEngine> = if test_mode {
-            tracing::info!("TEST MODE: wake word triggers on any speech");
-            Box::new(audio::wakeword::AlwaysOnEngine::new())
-        } else {
-            Box::new(audio::wakeword::NoopEngine)
-        };
+        let wake_engine = Self::build_wake_engine(&self.config, test_mode)?;
 
         std::thread::spawn(move || {
             let mut pipeline = AudioPipeline::new(audio_config, event_tx);
@@ -81,17 +76,16 @@ impl Orchestrator {
 
         while let Some(event) = event_rx.recv().await {
             match event {
-                AudioEvent::SpeechStarted => {
+                AudioEvent::WakeWordDetected { wake_word } => {
                     self.state.set_state(BmoState::Listening).await;
-                    tracing::debug!("State → Listening");
-                }
-                AudioEvent::SpeechEnded => {
-                    self.state.set_state(BmoState::Idle).await;
-                    tracing::debug!("State → Idle");
-                }
-                AudioEvent::WakeWordDetected { wake_word, audio } => {
                     tracing::info!(
-                        "Wake word '{}' detected, {} samples of audio",
+                        "Wake word '{}' detected; listening for the command",
+                        wake_word.as_str()
+                    );
+                }
+                AudioEvent::UtteranceReady { wake_word, audio } => {
+                    tracing::info!(
+                        "Command after '{}' ready, {} samples of audio",
                         wake_word.as_str(),
                         audio.len()
                     );
@@ -201,5 +195,37 @@ impl Orchestrator {
                 tracing::warn!("aplay failed: {e}");
             }
         });
+    }
+
+    fn build_wake_engine(
+        config: &AppConfig,
+        test_mode: bool,
+    ) -> anyhow::Result<Box<dyn audio::wakeword::WakeWordEngine>> {
+        if test_mode {
+            tracing::info!("TEST MODE: wake word triggers on any speech");
+            return Ok(Box::new(audio::wakeword::AlwaysOnEngine::new()));
+        }
+
+        match &config.wake_word.engine {
+            WakeWordEngineKind::Disabled => {
+                tracing::warn!(
+                    "Wake-word engine is disabled; local microphone commands are unavailable"
+                );
+                Ok(Box::new(audio::wakeword::NoopEngine))
+            }
+            WakeWordEngineKind::OpenWakeWord => {
+                let engine = audio::wakeword::OpenWakeWordEngine::new(
+                    &config.wake_word.openwakeword_python_path,
+                    &config.wake_word.openwakeword_worker_path,
+                    &config.wake_word.openwakeword_model_path,
+                    config.wake_word.sensitivity,
+                )?;
+                tracing::info!(
+                    sensitivity = config.wake_word.sensitivity,
+                    "Local OpenWakeWord detector enabled"
+                );
+                Ok(Box::new(engine))
+            }
+        }
     }
 }

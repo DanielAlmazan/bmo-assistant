@@ -9,9 +9,73 @@ pub struct AppConfig {
     pub tts: TtsConfig,
     pub vision: VisionConfig,
     #[serde(default)]
+    pub wake_word: WakeWordConfig,
+    #[serde(default)]
     pub telegram: TelegramConfig,
     pub llm: LlmConfig,
     pub wake_words: Vec<String>,
+}
+
+/// Runtime configuration for the wake-word engine.
+///
+/// The configured words use Spanish phonetics: BMO is pronounced «Bimo».
+#[derive(Clone, Debug, Deserialize)]
+pub struct WakeWordConfig {
+    #[serde(default)]
+    pub engine: WakeWordEngineKind,
+    #[serde(default = "default_openwakeword_python_path")]
+    pub openwakeword_python_path: PathBuf,
+    #[serde(default = "default_openwakeword_worker_path")]
+    pub openwakeword_worker_path: PathBuf,
+    #[serde(default = "default_openwakeword_model_path")]
+    pub openwakeword_model_path: PathBuf,
+    #[serde(default = "default_wake_word_sensitivity")]
+    pub sensitivity: f32,
+}
+
+impl Default for WakeWordConfig {
+    fn default() -> Self {
+        Self {
+            engine: WakeWordEngineKind::Disabled,
+            openwakeword_python_path: default_openwakeword_python_path(),
+            openwakeword_worker_path: default_openwakeword_worker_path(),
+            openwakeword_model_path: default_openwakeword_model_path(),
+            sensitivity: default_wake_word_sensitivity(),
+        }
+    }
+}
+
+/// Supported wake-word engines.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeWordEngineKind {
+    /// Do not activate the local microphone pipeline.
+    Disabled,
+    /// OpenWakeWord with a locally stored custom ONNX model.
+    #[serde(rename = "openwakeword")]
+    OpenWakeWord,
+}
+
+impl Default for WakeWordEngineKind {
+    fn default() -> Self {
+        Self::Disabled
+    }
+}
+
+fn default_wake_word_sensitivity() -> f32 {
+    0.65
+}
+
+fn default_openwakeword_python_path() -> PathBuf {
+    PathBuf::from("scripts/venv_wakeword/bin/python")
+}
+
+fn default_openwakeword_worker_path() -> PathBuf {
+    PathBuf::from("scripts/openwakeword_worker.py")
+}
+
+fn default_openwakeword_model_path() -> PathBuf {
+    PathBuf::from("models/wakewords/bmo_es.onnx")
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -26,6 +90,15 @@ pub struct AudioConfig {
     pub channels: u16,
     #[serde(default = "default_vad_threshold")]
     pub vad_threshold: f32,
+    /// Required quiet period before a new wake-word attempt.
+    #[serde(default = "default_wake_word_min_silence_ms")]
+    pub wake_word_min_silence_ms: u32,
+    /// Maximum duration after speech starts in which a wake word can match.
+    #[serde(default = "default_wake_word_detection_window_ms")]
+    pub wake_word_detection_window_ms: u32,
+    /// Optional low-frequency confirmation from the ReSpeaker XVF3800 USB API.
+    #[serde(default)]
+    pub respeaker_vad: RespeakerVadConfig,
 }
 
 fn default_sample_rate() -> u32 {
@@ -36,6 +109,40 @@ fn default_channels() -> u16 {
 }
 fn default_vad_threshold() -> f32 {
     0.05
+}
+fn default_wake_word_min_silence_ms() -> u32 {
+    700
+}
+fn default_wake_word_detection_window_ms() -> u32 {
+    1200
+}
+
+/// Optional low-frequency VAD confirmation from the ReSpeaker XVF3800 USB API.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RespeakerVadConfig {
+    /// Enables the monitor; local VAD remains the fallback when disabled or unavailable.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Auto-selected-beam energy above which the monitor reports speech.
+    #[serde(default)]
+    pub minimum_energy: f32,
+    /// Interval between read-only USB control requests.
+    #[serde(default = "default_respeaker_vad_poll_interval_ms")]
+    pub poll_interval_ms: u32,
+}
+
+impl Default for RespeakerVadConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            minimum_energy: 0.0,
+            poll_interval_ms: default_respeaker_vad_poll_interval_ms(),
+        }
+    }
+}
+
+fn default_respeaker_vad_poll_interval_ms() -> u32 {
+    200
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -201,6 +308,23 @@ impl AppConfig {
             (0.0..=1.0).contains(&self.audio.vad_threshold),
             "audio.vad_threshold must be in [0, 1]"
         );
+        anyhow::ensure!(
+            (50..=5_000).contains(&self.audio.wake_word_min_silence_ms),
+            "audio.wake_word_min_silence_ms must be in [50, 5000]"
+        );
+        anyhow::ensure!(
+            (100..=5_000).contains(&self.audio.wake_word_detection_window_ms),
+            "audio.wake_word_detection_window_ms must be in [100, 5000]"
+        );
+        anyhow::ensure!(
+            self.audio.respeaker_vad.minimum_energy.is_finite()
+                && self.audio.respeaker_vad.minimum_energy >= 0.0,
+            "audio.respeaker_vad.minimum_energy must be finite and non-negative"
+        );
+        anyhow::ensure!(
+            (20..=1_000).contains(&self.audio.respeaker_vad.poll_interval_ms),
+            "audio.respeaker_vad.poll_interval_ms must be in [20, 1000]"
+        );
         anyhow::ensure!(self.server.port > 0, "server.port must be positive");
         anyhow::ensure!(
             !self.mqtt.client_id.trim().is_empty(),
@@ -234,6 +358,10 @@ impl AppConfig {
                     .any(|wake_word| wake_word.matches_config(configured))
             }),
             "wake_words must contain only BMO, Hey BMO, or Oye BMO"
+        );
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&self.wake_word.sensitivity),
+            "wake_word.sensitivity must be in [0, 1]"
         );
         anyhow::ensure!(
             self.llm.context_size > 0,
@@ -278,6 +406,23 @@ sample_rate = 0
 [llm]
 "#;
         let config: AppConfig = toml::from_str(toml_str).unwrap();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn test_validation_rejects_invalid_respeaker_vad_poll_interval() {
+        let toml_str = r#"
+wake_words = ["BMO"]
+[audio]
+[audio.respeaker_vad]
+poll_interval_ms = 1
+[server]
+[mqtt]
+[tts]
+[vision]
+[llm]
+"#;
+        let config: AppConfig = toml::from_str(toml_str).expect("test configuration must parse");
         assert!(config.validate().is_err());
     }
 

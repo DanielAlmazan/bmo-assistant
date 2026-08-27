@@ -12,6 +12,7 @@
 
 # Python venvs
 /scripts/*_venv/
+/scripts/venv_wakeword/
 
 # Node: pnpm only (per AGENTS.md)
 node_modules/
@@ -32,6 +33,7 @@ node_modules/
 # Throwaway debug recordings and logs
 *.wav
 *.log
+:memory:.ses
 
 # Local one-off scripts
 /llamada_*.sh

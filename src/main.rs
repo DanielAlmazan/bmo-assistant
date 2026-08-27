@@ -27,10 +27,12 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("Starting BMO Home AI Assistant");
 
-    // Load secrets from .env in the project directory
-    let env_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
-    if let Err(e) = dotenvy::from_filename(&env_path) {
-        tracing::warn!("Failed to load {}: {e}", env_path.display());
+    // Load runtime secrets/settings from `.env` relative to the current
+    // working directory. Do not embed CARGO_MANIFEST_DIR here: cross-built
+    // binaries may be compiled in a container whose path does not exist on
+    // the target device.
+    if let Err(error) = dotenvy::dotenv() {
+        tracing::debug!(%error, "No .env loaded from the current directory");
     }
 
     let config = AppConfig::load()?;

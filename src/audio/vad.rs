@@ -24,6 +24,10 @@ pub struct Vad {
 
     /// Counter for consecutive speech frames.
     speech_count: usize,
+
+    /// RMS of the most recently processed frame, retained for the wake-word
+    /// pre-silence gate without a second pass over the PCM samples.
+    last_rms: f32,
 }
 
 impl Vad {
@@ -48,17 +52,30 @@ impl Vad {
             silent_count: 0,
             min_speech_frames,
             speech_count: 0,
+            last_rms: 0.0,
         }
     }
 
-    /// Process a frame of audio samples (f32, normalized [-1, 1]).
+    /// Process 16-bit PCM directly, avoiding a per-frame conversion/allocation in
+    /// the always-on microphone pipeline.
     ///
-    /// Returns `true` when the VAD detects the START of a speech segment
-    /// (rising edge trigger). The caller should check `is_speaking()` to
-    /// know if we are currently in speech.
-    pub fn process(&mut self, samples: &[f32]) -> bool {
-        let rms = rms(samples);
+    /// Returns `true` when the VAD detects the start of a speech segment.
+    pub fn process_i16(&mut self, samples: &[i16]) -> bool {
+        if samples.is_empty() {
+            return self.process_rms(0.0);
+        }
+        let sum_sq: f64 = samples
+            .iter()
+            .map(|sample| {
+                let normalized = *sample as f64 / i16::MAX as f64;
+                normalized * normalized
+            })
+            .sum();
+        self.process_rms((sum_sq / samples.len() as f64).sqrt() as f32)
+    }
 
+    fn process_rms(&mut self, rms: f32) -> bool {
+        self.last_rms = rms;
         if self.speaking {
             if rms < self.silence_threshold {
                 self.silent_count += 1;
@@ -93,15 +110,13 @@ impl Vad {
     pub fn is_speaking(&self) -> bool {
         self.speaking
     }
-}
 
-/// Root Mean Square of normalized audio samples.
-fn rms(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
+    /// Returns whether the most recently processed frame is below the silence
+    /// threshold. This is intentionally independent of the VAD end-of-speech
+    /// debounce so a wake word can be armed after the actual pause duration.
+    pub fn is_current_frame_silent(&self) -> bool {
+        self.last_rms < self.silence_threshold
     }
-    let sum_sq: f32 = samples.iter().map(|s| s * s).sum();
-    (sum_sq / samples.len() as f32).sqrt()
 }
 
 #[cfg(test)]
@@ -111,9 +126,9 @@ mod tests {
     #[test]
     fn test_silence_no_trigger() {
         let mut vad = Vad::new(0.05, 0.02, 5, 3);
-        let silence = vec![0.0f32; 160];
+        let silence = vec![0i16; 160];
         for _ in 0..100 {
-            let triggered = vad.process(&silence);
+            let triggered = vad.process_i16(&silence);
             assert!(!triggered);
             assert!(!vad.is_speaking());
         }
@@ -122,11 +137,13 @@ mod tests {
     #[test]
     fn test_loud_signal_triggers() {
         let mut vad = Vad::new(0.05, 0.02, 5, 3);
-        let loud: Vec<f32> = (0..160).map(|i| (i as f32 * 0.01).sin() * 0.9).collect();
+        let loud: Vec<i16> = (0..160)
+            .map(|i| ((i as f32 * 0.01).sin() * 0.9 * i16::MAX as f32) as i16)
+            .collect();
 
         let mut triggered = false;
         for _ in 0..20 {
-            if vad.process(&loud) {
+            if vad.process_i16(&loud) {
                 triggered = true;
             }
         }
@@ -137,18 +154,20 @@ mod tests {
     #[test]
     fn test_end_of_speech() {
         let mut vad = Vad::new(0.05, 0.02, 3, 2);
-        let loud: Vec<f32> = (0..160).map(|i| (i as f32 * 0.01).sin() * 0.9).collect();
-        let silence = vec![0.0f32; 160];
+        let loud: Vec<i16> = (0..160)
+            .map(|i| ((i as f32 * 0.01).sin() * 0.9 * i16::MAX as f32) as i16)
+            .collect();
+        let silence = vec![0i16; 160];
 
         // Trigger speech
         for _ in 0..5 {
-            vad.process(&loud);
+            vad.process_i16(&loud);
         }
         assert!(vad.is_speaking());
 
         // Send silence — should eventually stop
         for _ in 0..10 {
-            vad.process(&silence);
+            vad.process_i16(&silence);
         }
         assert!(!vad.is_speaking());
     }
@@ -156,15 +175,17 @@ mod tests {
     #[test]
     fn test_too_short_utterance_ignored() {
         let mut vad = Vad::new(0.05, 0.02, 5, 10);
-        let brief: Vec<f32> = (0..160).map(|i| (i as f32 * 0.01).sin() * 0.9).collect();
-        let silence = vec![0.0f32; 160];
+        let brief: Vec<i16> = (0..160)
+            .map(|i| ((i as f32 * 0.01).sin() * 0.9 * i16::MAX as f32) as i16)
+            .collect();
+        let silence = vec![0i16; 160];
 
         // Brief burst — only 2 frames, less than min_speech_frames
         for _ in 0..2 {
-            vad.process(&brief);
+            vad.process_i16(&brief);
         }
         for _ in 0..10 {
-            vad.process(&silence);
+            vad.process_i16(&silence);
         }
         assert!(!vad.is_speaking());
     }
