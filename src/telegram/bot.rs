@@ -10,7 +10,7 @@
 //! All real logic lives in those modules. This file is a state machine:
 //! receive a message, classify the intent, dispatch, reply.
 
-use std::sync::Arc;
+use std::{process::Stdio, sync::Arc};
 
 use teloxide::{
     prelude::*,
@@ -40,6 +40,7 @@ fn clean_user_visible(text: &str) -> String {
 
 use super::access::is_allowed;
 use super::commands::parse_switch_command;
+use super::media::TelegramMediaFiles;
 use super::transcribe::resolve_message_text;
 
 /// Send `text` as a reply that Telegram renders cited on `msg`.
@@ -152,7 +153,10 @@ impl TelegramBot {
         // Allowlist — reply early with denial if blocked.
         if !is_allowed(user) {
             tracing::warn!("Telegram: blocked user {} (chat {})", user, chat_id.0);
-            let _ = reply_text(bot, &msg, "Acceso denegado. Este bot es privado.").await;
+            if let Err(error) = reply_text(bot, &msg, "Acceso denegado. Este bot es privado.").await
+            {
+                tracing::warn!(%error, "failed to send Telegram access denial");
+            }
             return Ok(());
         }
 
@@ -160,12 +164,18 @@ impl TelegramBot {
         let text = match resolve_message_text(bot, &msg, &self.whisper_model).await {
             Ok(Some(t)) => t,
             Ok(None) => {
-                let _ = reply_text(bot, &msg, "Tipo de mensaje no soportado.").await;
+                if let Err(error) = reply_text(bot, &msg, "Tipo de mensaje no soportado.").await {
+                    tracing::warn!(%error, "failed to send Telegram unsupported-message reply");
+                }
                 return Ok(());
             }
             Err(e) => {
                 tracing::warn!("Telegram: resolve_text error: {e}");
-                let _ = reply_text(bot, &msg, "Error procesando el audio. Intenta de nuevo.").await;
+                if let Err(error) =
+                    reply_text(bot, &msg, "Error procesando el audio. Intenta de nuevo.").await
+                {
+                    tracing::warn!(%error, "failed to send Telegram audio-error reply");
+                }
                 return Ok(());
             }
         };
@@ -179,13 +189,20 @@ impl TelegramBot {
 
         // Quick-help command.
         if text == "/start" || text == "/start@bmo_ejemplo_bot" {
-            let _ = reply_text(bot, &msg, "¡Hola! Soy BMO. Pregúntame lo que quieras.").await;
+            if let Err(error) =
+                reply_text(bot, &msg, "¡Hola! Soy BMO. Pregúntame lo que quieras.").await
+            {
+                tracing::warn!(%error, "failed to send Telegram greeting");
+            }
             return Ok(());
         }
 
-        let _ = bot
+        if let Err(error) = bot
             .send_chat_action(chat_id, teloxide::types::ChatAction::Typing)
-            .await;
+            .await
+        {
+            tracing::warn!(%error, "failed to send Telegram typing action");
+        }
 
         // 1. Try direct domotic control (intercept before LLM).
         if let Some(domotics) = self.state.domotics.read().await.clone() {
@@ -198,7 +215,10 @@ impl TelegramBot {
                 match domotics.set(&name, on).await {
                     Ok(_) => {
                         let verb = if on { "Encendido" } else { "Apagado" };
-                        let _ = reply_text(bot, &msg, format!("✓ {verb}: {name}")).await;
+                        if let Err(error) = reply_text(bot, &msg, format!("✓ {verb}: {name}")).await
+                        {
+                            tracing::warn!(%error, "failed to send Telegram device-control reply");
+                        }
                         return Ok(());
                     }
                     Err(e) => tracing::warn!("device control failed: {e}"),
@@ -247,33 +267,53 @@ impl TelegramBot {
             "LLM no disponible.".to_string()
         };
 
-        let _ = reply_text(bot, &msg, clean_user_visible(&response)).await;
+        if let Err(error) = reply_text(bot, &msg, clean_user_visible(&response)).await {
+            tracing::warn!(%error, "failed to send Telegram text reply");
+        }
 
         // 3. Optional voice note.
         if let Some(tts) = self.state.tts.read().await.as_ref() {
-            if let Ok(wav) = tts.synthesize(&response).await {
-                let wav_path = std::env::temp_dir().join(format!("tg_{}.wav", chat_id.0));
-                let ogg_path = wav_path.with_extension("ogg");
-                let _ = std::fs::write(&wav_path, &wav);
-                let _ = std::process::Command::new("ffmpeg")
-                    .args([
-                        "-y",
-                        "-v",
-                        "error",
-                        "-i",
-                        wav_path.to_str().unwrap_or(""),
-                        "-c:a",
-                        "libopus",
-                        "-b:a",
-                        "16k",
-                        ogg_path.to_str().unwrap_or(""),
-                    ])
-                    .output();
-                if ogg_path.exists() {
-                    let _ = reply_voice(bot, &msg, &ogg_path).await;
-                    let _ = std::fs::remove_file(&ogg_path);
+            match tts.synthesize(&response).await {
+                Ok(wav) => {
+                    let media = TelegramMediaFiles::new("outgoing", chat_id.0, msg.id.0)
+                        .await
+                        .map_err(|error| anyhow::anyhow!("create Telegram media cache: {error}"))?;
+                    if let Err(error) = tokio::fs::write(media.wav_path(), &wav).await {
+                        tracing::warn!(%error, "failed to write Telegram TTS WAV");
+                        return Ok(());
+                    }
+
+                    match tokio::process::Command::new("ffmpeg")
+                        .arg("-y")
+                        .arg("-v")
+                        .arg("error")
+                        .arg("-i")
+                        .arg(media.wav_path())
+                        .arg("-c:a")
+                        .arg("libopus")
+                        .arg("-b:a")
+                        .arg("16k")
+                        .arg(media.ogg_path())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .await
+                    {
+                        Ok(status) if status.success() => {
+                            if let Err(error) = reply_voice(bot, &msg, media.ogg_path()).await {
+                                tracing::warn!(%error, "failed to send Telegram voice reply");
+                            }
+                        }
+                        Ok(status) => tracing::warn!(
+                            %status,
+                            "ffmpeg failed to encode Telegram voice reply"
+                        ),
+                        Err(error) => {
+                            tracing::warn!(%error, "failed to launch ffmpeg for Telegram voice reply")
+                        }
+                    }
                 }
-                let _ = std::fs::remove_file(&wav_path);
+                Err(error) => tracing::warn!(%error, "Telegram TTS synthesis failed"),
             }
         }
 

@@ -12,13 +12,23 @@
 
 use std::path::Path;
 
-use teloxide::{net::Download, prelude::*, types::File as TgFile};
+#[cfg(feature = "whisper")]
+use std::process::Stdio;
+
+use teloxide::prelude::*;
+
+#[cfg(feature = "whisper")]
+use teloxide::{net::Download, types::File as TgFile};
+#[cfg(feature = "whisper")]
 use tokio::io::AsyncWriteExt;
 
 #[cfg(feature = "whisper")]
 use crate::stt::SpeechToTextEngine;
 #[cfg(feature = "whisper")]
 use crate::stt::whisper::WhisperStt;
+
+#[cfg(feature = "whisper")]
+use super::media::TelegramMediaFiles;
 
 /// Resolve a Telegram `msg` to text.
 #[cfg(feature = "whisper")]
@@ -60,8 +70,11 @@ pub async fn resolve_message_text(
         .await
         .map_err(|e| format!("tg get_file: {e}"))?;
 
-    let ogg_path = std::env::temp_dir().join(format!("tg_voice_{}.ogg", msg.id.0));
-    let wav_path = ogg_path.with_extension("wav");
+    let media = TelegramMediaFiles::new("incoming", msg.chat.id.0, msg.id.0)
+        .await
+        .map_err(|e| format!("create Telegram media cache: {e}"))?;
+    let ogg_path = media.ogg_path();
+    let wav_path = media.wav_path();
 
     let mut ogg_file = tokio::fs::File::create(&ogg_path)
         .await
@@ -69,38 +82,41 @@ pub async fn resolve_message_text(
     bot.download_file(&tg_file.path, &mut ogg_file)
         .await
         .map_err(|e| format!("download: {e}"))?;
-    ogg_file.flush().await.ok();
+    ogg_file
+        .flush()
+        .await
+        .map_err(|e| format!("flush ogg: {e}"))?;
     drop(ogg_file);
 
-    let ffmpeg_out = std::process::Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-i",
-            ogg_path.to_str().unwrap_or(""),
-            "-ar",
-            "16000",
-            "-ac",
-            "1",
-            "-f",
-            "wav",
-            wav_path.to_str().unwrap_or(""),
-        ])
-        .output()
+    let ffmpeg_status = tokio::process::Command::new("ffmpeg")
+        .arg("-y")
+        .arg("-v")
+        .arg("error")
+        .arg("-i")
+        .arg(ogg_path)
+        .arg("-ar")
+        .arg("16000")
+        .arg("-ac")
+        .arg("1")
+        .arg("-f")
+        .arg("wav")
+        .arg(wav_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
         .map_err(|e| format!("ffmpeg: {e}"))?;
-    if !ffmpeg_out.status.success() {
-        let _ = std::fs::remove_file(&ogg_path);
-        return Err(format!(
-            "ffmpeg failed: {}",
-            String::from_utf8_lossy(&ffmpeg_out.stderr)
-        ));
+    if !ffmpeg_status.success() {
+        return Err(format!("ffmpeg failed with status {ffmpeg_status}"));
     }
 
     let stt = WhisperStt::new(whisper_model).map_err(|e| format!("whisper init: {e}"))?;
 
     let mut reader = hound::WavReader::open(&wav_path).map_err(|e| format!("wav open: {e}"))?;
-    let samples: Vec<i16> = reader.samples::<i16>().map(|s| s.unwrap_or(0)).collect();
+    let samples: Vec<i16> = reader
+        .samples::<i16>()
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("wav samples: {e}"))?;
     let samples_f32: Vec<f32> = samples
         .iter()
         .map(|s| *s as f32 / i16::MAX as f32)
@@ -109,8 +125,6 @@ pub async fn resolve_message_text(
         .transcribe(&samples_f32, Some("es"))
         .map_err(|e| format!("whisper: {e}"))?;
 
-    let _ = std::fs::remove_file(&ogg_path);
-    let _ = std::fs::remove_file(&wav_path);
     tracing::info!("Telegram: transcribed voice → {text:?}");
     Ok(Some(text))
 }
