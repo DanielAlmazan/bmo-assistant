@@ -41,6 +41,8 @@ sidecar_url = "http://127.0.0.1:5005"
 
 [vision]
 camera_device = "/dev/video0"
+# Si bmo-camera ya posee la CSI, usar `BMO_CAMERA_SOURCE=udp` para consumir
+# su relay MPEG-TS en 127.0.0.1:5600 sin abrir la cámara por segunda vez.
 model_dir = "models"
 object_model = "hailo/yolov8s-coco.hef"
 face_model = "face_detection.hef"

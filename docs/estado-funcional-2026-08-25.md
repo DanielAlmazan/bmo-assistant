@@ -28,12 +28,12 @@ contiene el trabajo pendiente y `CHANGELOG.md` conserva el histórico.
    `docs/voz-local.md`.
 2. **Una sola dueña de la cámara CSI.** El grabador y la visión no pueden abrir
    CSI simultáneamente. El grabador ya retransmite a `udp://127.0.0.1:5600`;
-   visión debe consumir esa fuente con `BMO_CAMERA_SOURCE=udp` cuando el
-   grabador esté activo. El perfil `data/config.functiongemma-test.toml`
-   desactiva visión deliberadamente durante las pruebas de LLM.
-3. **Histéresis de mascotas pendiente.** La configuración declara
-   `cat_enter_frames` y `cat_exit_frames`, pero el runtime cambia presencia por
-   un solo frame. Hay que aplicarla antes de confiar en alertas anti-spam.
+   visión dispone de `BMO_CAMERA_SOURCE=udp` para evitar abrir la CSI dos veces.
+   Falta validación integrada con el servicio de grabación antes de convertirlo
+   en el valor operativo por defecto.
+3. **Histéresis de mascotas.** El runtime requiere detecciones consecutivas
+   mediante `cat_enter_frames` y `cat_exit_frames`, evitando alertas por
+   detecciones aisladas.
 4. **Persistencia.** Ningún binario, modelo, configuración, caché ni archivo
    temporal de BMO debe depender de `/tmp`. Hay restos históricos que deben
    migrarse a `data/cache/` o rutas persistentes antes de declararlos listos.

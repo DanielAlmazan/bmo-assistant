@@ -184,6 +184,10 @@ fn app_source(
 #[derive(Debug)]
 struct PresenceGate {
     present: bool,
+    detected_frames: u32,
+    absent_frames: u32,
+    enter_frames: u32,
+    exit_frames: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,18 +197,46 @@ enum PresenceTransition {
 }
 
 impl PresenceGate {
-    fn new() -> Self {
-        Self { present: false }
+    fn new(enter_frames: u32, exit_frames: u32) -> Self {
+        Self {
+            present: false,
+            detected_frames: 0,
+            absent_frames: 0,
+            enter_frames: enter_frames.max(1),
+            exit_frames: exit_frames.max(1),
+        }
     }
 
     fn observe(&mut self, detected: bool) -> Option<PresenceTransition> {
-        let transition = match (self.present, detected) {
-            (false, true) => Some(PresenceTransition::Entered),
-            (true, false) => Some(PresenceTransition::Exited),
-            _ => None,
-        };
-        self.present = detected;
-        transition
+        if self.present {
+            if detected {
+                self.absent_frames = 0;
+                return None;
+            }
+
+            self.absent_frames = self.absent_frames.saturating_add(1);
+            if self.absent_frames < self.exit_frames {
+                return None;
+            }
+
+            self.present = false;
+            self.absent_frames = 0;
+            return Some(PresenceTransition::Exited);
+        }
+
+        if !detected {
+            self.detected_frames = 0;
+            return None;
+        }
+
+        self.detected_frames = self.detected_frames.saturating_add(1);
+        if self.detected_frames < self.enter_frames {
+            return None;
+        }
+
+        self.present = true;
+        self.detected_frames = 0;
+        Some(PresenceTransition::Entered)
     }
 }
 
@@ -219,7 +251,7 @@ pub fn run(
     let mut camera = CameraCapture::new(config.camera_fps, &config.camera_device)?;
     let jpeg_encoder = JpegEncoder::new()?;
     let mut detector = HailoYoloDetector::new(hef_path)?;
-    let mut gate = PresenceGate::new();
+    let mut gate = PresenceGate::new(config.cat_enter_frames, config.cat_exit_frames);
     let event_root = crate::recording::event_root();
     let retention_hours = crate::recording::retention_hours();
     let mut events =
@@ -330,14 +362,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn presence_gate_emits_only_on_absent_to_present_transition() {
-        let mut gate = PresenceGate::new();
+    fn presence_gate_requires_configured_streaks() {
+        let mut gate = PresenceGate::new(2, 3);
         assert_eq!(gate.observe(false), None);
+        assert_eq!(gate.observe(true), None);
         assert_eq!(gate.observe(true), Some(PresenceTransition::Entered));
         assert_eq!(gate.observe(true), None);
-        assert_eq!(gate.observe(false), Some(PresenceTransition::Exited));
         assert_eq!(gate.observe(false), None);
+        assert_eq!(gate.observe(false), None);
+        assert_eq!(gate.observe(false), Some(PresenceTransition::Exited));
+    }
+
+    #[test]
+    fn presence_gate_resets_partial_streaks() {
+        let mut gate = PresenceGate::new(3, 2);
+        assert_eq!(gate.observe(true), None);
+        assert_eq!(gate.observe(false), None);
+        assert_eq!(gate.observe(true), None);
+        assert_eq!(gate.observe(true), None);
         assert_eq!(gate.observe(true), Some(PresenceTransition::Entered));
+        assert_eq!(gate.observe(false), None);
+        assert_eq!(gate.observe(true), None);
     }
 
     #[test]
