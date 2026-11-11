@@ -20,10 +20,27 @@
         .user::before { content: 'Tú: '; color: #60A5FA; }
         .bmo::before { content: 'BMO: '; color: #4ADE80; }
         .user, .bmo { margin-bottom: 4px; }
+        /* Discreet navigation: barely visible over the face until used. */
+        #menu { position: fixed; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); z-index: 10; font-family: system-ui, sans-serif; }
+        #menu-toggle { width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,0.35); color: #fff; font-size: 22px; line-height: 44px; cursor: pointer; opacity: .45; transition: opacity .15s; }
+        #menu-toggle:hover, #menu-toggle:focus-visible, #menu.open #menu-toggle { opacity: 1; }
+        #menu-list { display: none; position: absolute; top: 52px; right: 0; min-width: 190px; padding: 6px; border-radius: 12px; background: rgba(16,24,23,0.92); box-shadow: 0 6px 20px rgba(0,0,0,.35); list-style: none; }
+        #menu.open #menu-list { display: block; }
+        #menu-list a { display: block; padding: 11px 12px; border-radius: 8px; color: #e8f4ef; text-decoration: none; font-size: 16px; }
+        #menu-list a:hover, #menu-list a:focus-visible { background: #17352e; outline: none; }
     </style>
 </head>
 <body>
     <img id="face" src="faces/Rosto-01.svg" alt="BMO">
+
+    <nav id="menu" aria-label="Menú">
+        <button id="menu-toggle" type="button" aria-expanded="false" aria-controls="menu-list" title="Menú">☰</button>
+        <ul id="menu-list">
+            <li><a href="/live">Directo</a></li>
+            <li><a href="/review">Grabaciones</a></li>
+            <li><a href="/ajustes">Ajustes</a></li>
+        </ul>
+    </nav>
 
     <div id="chat-ui">
         <div id="chat-log"></div>
@@ -86,6 +103,23 @@
             ws.send(JSON.stringify({ action: 'chat', message: t }));
             chatInput.value = '';
         }
+
+        const menu = document.getElementById('menu');
+        const menuToggle = document.getElementById('menu-toggle');
+        function setMenu(open) {
+            menu.classList.toggle('open', open);
+            menuToggle.setAttribute('aria-expanded', String(open));
+        }
+        menuToggle.addEventListener('click', (e) => {
+            e.stopPropagation();
+            setMenu(!menu.classList.contains('open'));
+        });
+        document.addEventListener('click', (e) => {
+            if (!menu.contains(e.target)) setMenu(false);
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') setMenu(false);
+        });
 
         chatSend.onclick = sendChat;
         chatInput.onkeydown = (e) => {
