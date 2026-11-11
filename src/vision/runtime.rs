@@ -13,7 +13,7 @@ use gstreamer_app as gst_app;
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 
-use crate::{config::VisionConfig, telegram::alerts::CatAlert};
+use crate::{config::VisionConfig, settings::RuntimeSettings, telegram::alerts::CatAlert};
 
 use super::hailo::{Detection, HailoVisionError, HailoYoloDetector};
 
@@ -238,6 +238,13 @@ impl PresenceGate {
         self.detected_frames = 0;
         Some(PresenceTransition::Entered)
     }
+
+    /// Forget any presence or partial streak, e.g. when detection is paused.
+    fn reset(&mut self) {
+        self.present = false;
+        self.detected_frames = 0;
+        self.absent_frames = 0;
+    }
 }
 
 /// Run camera capture and inference until the process shuts down.
@@ -245,6 +252,7 @@ pub fn run(
     config: VisionConfig,
     frame_tx: watch::Sender<Option<Arc<[u8]>>>,
     alert_tx: mpsc::Sender<CatAlert>,
+    settings: watch::Receiver<RuntimeSettings>,
 ) -> Result<(), VisionRuntimeError> {
     gst::init()?;
     let hef_path = config.model_dir.join(&config.object_model);
@@ -265,6 +273,10 @@ pub fn run(
     let mut active_event_id: Option<String> = None;
     let mut last_status_log = Instant::now() - Duration::from_secs(10);
     let mut last_catalogue_maintenance = Instant::now();
+    let mut detection_enabled = settings.borrow().cat_detection;
+    if !detection_enabled {
+        tracing::info!("cat detection paused by runtime settings");
+    }
 
     loop {
         let rgb = match camera.next_frame() {
@@ -284,6 +296,30 @@ pub fn run(
         };
         let jpeg = jpeg_encoder.encode(&rgb)?;
         frame_tx.send_replace(Some(jpeg.clone()));
+
+        let wants_detection = settings.borrow().cat_detection;
+        if wants_detection != detection_enabled {
+            detection_enabled = wants_detection;
+            if detection_enabled {
+                tracing::info!("cat detection resumed by runtime settings");
+            } else {
+                tracing::info!("cat detection paused by runtime settings");
+                gate.reset();
+                // Close the open event: nothing will observe the cat leaving.
+                if let Some(active_id) = active_event_id.take() {
+                    if let Some(event) = events.iter_mut().find(|event| event.id == active_id) {
+                        event.ended_at = Some(Utc::now());
+                    }
+                    if let Err(error) = crate::recording::save_cat_events(&event_root, &events) {
+                        tracing::warn!(%error, "failed to persist cat event catalogue");
+                    }
+                }
+            }
+        }
+        if !detection_enabled {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
 
         let detections = detector.detect_cats(&rgb)?;
         let max_confidence = highest_confidence(&detections, 0.0);
@@ -371,6 +407,17 @@ mod tests {
         assert_eq!(gate.observe(false), None);
         assert_eq!(gate.observe(false), None);
         assert_eq!(gate.observe(false), Some(PresenceTransition::Exited));
+    }
+
+    #[test]
+    fn presence_gate_reset_requires_a_fresh_entry_streak() {
+        let mut gate = PresenceGate::new(2, 2);
+        assert_eq!(gate.observe(true), None);
+        assert_eq!(gate.observe(true), Some(PresenceTransition::Entered));
+        gate.reset();
+        assert_eq!(gate.observe(false), None);
+        assert_eq!(gate.observe(true), None);
+        assert_eq!(gate.observe(true), Some(PresenceTransition::Entered));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::{process::Stdio, sync::Arc};
 
 use teloxide::{
     prelude::*,
-    types::{InputFile, ReplyParameters},
+    types::{CallbackQuery, InputFile, ReplyParameters},
 };
 
 use crate::state::AppState;
@@ -41,6 +41,7 @@ fn clean_user_visible(text: &str) -> String {
 use super::access::is_allowed;
 use super::commands::parse_switch_command;
 use super::media::TelegramMediaFiles;
+use super::settings_menu::{self, SettingsCommand};
 use super::transcribe::resolve_message_text;
 
 /// Send `text` as a reply that Telegram renders cited on `msg`.
@@ -132,13 +133,122 @@ impl TelegramBot {
                 use teloxide::types::UpdateKind;
                 offset = (update.id.0 as i32).saturating_add(1);
 
-                if let UpdateKind::Message(msg) = update.kind {
-                    if let Err(e) = self.handle_message(&bot, msg).await {
-                        tracing::warn!("Telegram: handle_message: {e}");
+                match update.kind {
+                    UpdateKind::Message(msg) => {
+                        if let Err(e) = self.handle_message(&bot, msg).await {
+                            tracing::warn!("Telegram: handle_message: {e}");
+                        }
                     }
+                    UpdateKind::CallbackQuery(query) => {
+                        if let Err(e) = self.handle_callback(&bot, query).await {
+                            tracing::warn!("Telegram: handle_callback: {e}");
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
+    }
+
+    fn vision_available(&self) -> bool {
+        self.state
+            .vision_available
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Show the settings menu, or apply `/horario` / `/intervalo` and then
+    /// show it. Errors are reported to the user, never propagated.
+    async fn handle_settings_command(
+        &self,
+        bot: &Bot,
+        msg: &Message,
+        command: Result<SettingsCommand, String>,
+    ) {
+        let command = match command {
+            Ok(command) => command,
+            Err(message) => {
+                if let Err(error) = reply_text(bot, msg, message).await {
+                    tracing::warn!(%error, "failed to send Telegram settings usage");
+                }
+                return;
+            }
+        };
+        let settings = match settings_menu::command_patch(&command, &self.state.settings.current())
+        {
+            None => self.state.settings.current(),
+            Some(patch) => match self.state.settings.update(&patch).await {
+                Ok(settings) => settings,
+                Err(error) => {
+                    tracing::warn!(%error, "Telegram settings update rejected");
+                    if let Err(error) =
+                        reply_text(bot, msg, format!("No se pudo guardar: {error}")).await
+                    {
+                        tracing::warn!(%error, "failed to send Telegram settings error");
+                    }
+                    return;
+                }
+            },
+        };
+        if let Err(error) = bot
+            .send_message(
+                msg.chat.id,
+                settings_menu::summary_text(&settings, self.vision_available()),
+            )
+            .reply_parameters(ReplyParameters::new(msg.id))
+            .reply_markup(settings_menu::keyboard(&settings))
+            .await
+        {
+            tracing::warn!(%error, "failed to send Telegram settings menu");
+        }
+    }
+
+    /// Apply a settings button press and refresh the menu in place.
+    async fn handle_callback(&self, bot: &Bot, query: CallbackQuery) -> anyhow::Result<()> {
+        let user = query.from.id.0 as i64;
+        if !is_allowed(user) {
+            tracing::warn!("Telegram: blocked callback from user {user}");
+            bot.answer_callback_query(query.id.clone())
+                .text("Acceso denegado.")
+                .await?;
+            return Ok(());
+        }
+        let Some(patch) = query
+            .data
+            .as_deref()
+            .and_then(|data| settings_menu::callback_patch(data, &self.state.settings.current()))
+        else {
+            bot.answer_callback_query(query.id.clone()).await?;
+            return Ok(());
+        };
+        let settings = match self.state.settings.update(&patch).await {
+            Ok(settings) => settings,
+            Err(error) => {
+                tracing::warn!(%error, "Telegram settings button rejected");
+                bot.answer_callback_query(query.id.clone())
+                    .text(format!("No se pudo guardar: {error}"))
+                    .show_alert(true)
+                    .await?;
+                return Ok(());
+            }
+        };
+        tracing::info!(user, "runtime settings changed from Telegram");
+        bot.answer_callback_query(query.id.clone())
+            .text("Guardado ✓")
+            .await?;
+        if let Some(message) = &query.message {
+            if let Err(error) = bot
+                .edit_message_text(
+                    message.chat().id,
+                    message.id(),
+                    settings_menu::summary_text(&settings, self.vision_available()),
+                )
+                .reply_markup(settings_menu::keyboard(&settings))
+                .await
+            {
+                tracing::warn!(%error, "failed to refresh Telegram settings menu");
+            }
+        }
+        Ok(())
     }
 
     /// Handle a single Telegram message: allowlist check, resolve text,
@@ -194,6 +304,12 @@ impl TelegramBot {
             {
                 tracing::warn!(%error, "failed to send Telegram greeting");
             }
+            return Ok(());
+        }
+
+        // Runtime settings commands (`/ajustes`, `/horario`, `/intervalo`).
+        if let Some(command) = settings_menu::parse_settings_command(&text) {
+            self.handle_settings_command(bot, &msg, command).await;
             return Ok(());
         }
 

@@ -5,6 +5,7 @@ mod llm;
 mod orchestrator;
 mod recording;
 mod server;
+mod settings;
 mod state;
 mod stt;
 mod telegram;
@@ -54,7 +55,9 @@ async fn main() -> anyhow::Result<()> {
         tools_registry.names().join(", ")
     );
 
-    let app_state = Arc::new(AppState::with_tools(tools_registry));
+    // User-editable feature toggles, persisted under `data/`.
+    let settings_store = Arc::new(settings::SettingsStore::load_default());
+    let app_state = Arc::new(AppState::with_tools(tools_registry, settings_store.clone()));
 
     // ── STT engine ──────────────────────────────────────────────────────
     let stt: Arc<dyn stt::SpeechToTextEngine> = {
@@ -160,14 +163,26 @@ async fn main() -> anyhow::Result<()> {
         let (alert_tx, alert_rx) = tokio::sync::mpsc::channel(8);
         let vision_config = config.vision.clone();
         let frame_tx = app_state.camera_frame_tx.clone();
+        let vision_settings = settings_store.subscribe();
+        app_state
+            .vision_available
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let vision_state = app_state.clone();
         let vision_task = tokio::task::spawn_blocking(move || {
-            if let Err(error) = vision::runtime::run(vision_config, frame_tx, alert_tx) {
+            if let Err(error) =
+                vision::runtime::run(vision_config, frame_tx, alert_tx, vision_settings)
+            {
                 tracing::error!(%error, "vision runtime stopped");
             }
+            vision_state
+                .vision_available
+                .store(false, std::sync::atomic::Ordering::Relaxed);
         });
         let telegram_token = config.telegram.bot_token.clone();
+        let alert_settings = settings_store.subscribe();
         let cat_alert_task = tokio::spawn(async move {
-            telegram::alerts::run_cat_alert_notifier(telegram_token, alert_rx).await;
+            telegram::alerts::run_cat_alert_notifier(telegram_token, alert_rx, alert_settings)
+                .await;
         });
         (Some(vision_task), Some(cat_alert_task))
     } else {

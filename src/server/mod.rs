@@ -1,5 +1,6 @@
 //! Axum HTTP + WebSocket server.
 
+use crate::settings::{RuntimeSettings, SettingsError, SettingsPatch};
 use crate::state::{AppState, BmoState};
 use crate::{config::ServerConfig, recording};
 use axum::{
@@ -104,6 +105,8 @@ impl AppServer {
         let state = self.app_state.clone();
         Router::new()
             .route("/api/state", get(get_state))
+            .route("/api/settings", get(get_settings).patch(patch_settings))
+            .route("/ajustes", get(settings_page))
             .route("/api/recordings", get(list_recordings))
             .route("/api/cat-events", get(list_cat_events))
             .route("/api/recordings/{date}/{filename}", get(recording_file))
@@ -189,7 +192,7 @@ async fn live_playlist() -> Result<Response, StatusCode> {
 
 async fn live_page() -> Html<&'static str> {
     Html(
-        r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BMO · Directo</title><style>:root{color-scheme:dark;font-family:system-ui}body{margin:0;background:#101817;color:#e8f4ef;display:grid;place-items:center;min-height:100vh}main{width:min(94vw,1000px)}video{width:100%;background:#050807;border-radius:18px}a{color:#8de4c8}.muted{color:#a7c7bd}.controls{display:flex;gap:.8rem;align-items:center;flex-wrap:wrap}.ptt{border:0;border-radius:999px;padding:1rem 1.4rem;background:#168b68;color:white;font-weight:700;font-size:1rem;touch-action:none;user-select:none;cursor:pointer}.ptt.recording{background:#c43d4f;transform:scale(.98)}.ptt:disabled{opacity:.55;cursor:not-allowed}</style><script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20"></script></head><body><main><p><a href="/camera">← Cámara</a> · <a href="/review">Revisar grabaciones</a></p><h1>Directo</h1><video id="live" controls autoplay muted playsinline></video><div class="controls"><button id="sound" type="button">Activar sonido</button><button id="go-live" type="button">Ir al directo</button><button id="ptt" class="ptt" type="button">🎙️ Mantén para hablar</button></div><p id="ptt-status" class="muted">El directo se silenciará mientras grabas.</p><p id="status" class="muted">Conectando al directo…</p></main><script>const video=document.querySelector('#live'),url='/api/live/index.m3u8',status=document.querySelector('#status'),sound=document.querySelector('#sound'),goLive=document.querySelector('#go-live'),ptt=document.querySelector('#ptt'),pttStatus=document.querySelector('#ptt-status');let recorder=null,stream=null,chunks=[],pressed=false,wasMuted=true,limit=null;function seekToLive(){if(video.seekable.length)video.currentTime=Math.max(0,video.seekable.end(video.seekable.length-1)-1.5)}goLive.onclick=seekToLive;sound.onclick=()=>{video.muted=false;video.play().catch(()=>{});sound.textContent='Sonido activado'};async function startTalking(event){event.preventDefault();if(recorder||ptt.disabled)return;pressed=true;wasMuted=video.muted;video.muted=true;ptt.classList.add('recording');ptt.textContent='🔴 Hablando… suelta para enviar';pttStatus.textContent='Grabando; el directo está silenciado.';try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});const preferred=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(MediaRecorder.isTypeSupported);recorder=preferred?new MediaRecorder(stream,{mimeType:preferred}):new MediaRecorder(stream);chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=sendRecording;recorder.start(250);limit=setTimeout(stopTalking,20000);if(!pressed)stopTalking()}catch(error){resetTalking();pttStatus.textContent=window.isSecureContext?'No se pudo acceder al micrófono.':'El micrófono web requiere HTTPS.'}}function stopTalking(event){if(event)event.preventDefault();pressed=false;if(recorder&&recorder.state==='recording')recorder.stop();else if(!recorder)resetTalking()}function resetTalking(){clearTimeout(limit);limit=null;if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;recorder=null;video.muted=wasMuted;ptt.classList.remove('recording');ptt.disabled=false;ptt.textContent='🎙️ Mantén para hablar'}async function sendRecording(){const mime=recorder.mimeType||'audio/webm',blob=new Blob(chunks,{type:mime});ptt.disabled=true;pttStatus.textContent='Enviando a BMO…';resetTalking();ptt.disabled=true;try{const response=await fetch('/api/walkie-talkie',{method:'POST',headers:{'Content-Type':mime},body:blob});if(!response.ok)throw new Error();pttStatus.textContent='Mensaje reproducido por HDMI.'}catch(_){pttStatus.textContent='No se pudo reproducir el mensaje.'}finally{ptt.disabled=false}}ptt.addEventListener('pointerdown',startTalking);window.addEventListener('pointerup',stopTalking);window.addEventListener('pointercancel',stopTalking);ptt.addEventListener('contextmenu',event=>event.preventDefault());ptt.addEventListener('keydown',event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat)startTalking(event)});ptt.addEventListener('keyup',event=>{if(event.key===' '||event.key==='Enter')stopTalking(event)});if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=url;video.addEventListener('loadedmetadata',()=>{seekToLive()},{once:true});status.textContent='Directo con baja latencia.'}else if(window.Hls&&Hls.isSupported()){const hls=new Hls({lowLatencyMode:true,liveSyncDuration:1.5,liveMaxLatencyDuration:5,maxLiveSyncPlaybackRate:1.2,maxBufferLength:4,backBufferLength:30});hls.loadSource(url);hls.attachMedia(video);hls.on(Hls.Events.MANIFEST_PARSED,()=>{seekToLive();status.textContent='Directo con baja latencia.';video.play().catch(()=>{})});hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)status.textContent='No se pudo conectar al directo.'})}else{status.innerHTML='Este navegador no soporta HLS. <a href="/camera">Abrir vista rápida</a>';}</script></body></html>"#,
+        r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BMO · Directo</title><style>:root{color-scheme:dark;font-family:system-ui}body{margin:0;background:#101817;color:#e8f4ef;display:grid;place-items:center;min-height:100vh}main{width:min(94vw,1000px)}video{width:100%;background:#050807;border-radius:18px}a{color:#8de4c8}.muted{color:#a7c7bd}.controls{display:flex;gap:.8rem;align-items:center;flex-wrap:wrap}.ptt{border:0;border-radius:999px;padding:1rem 1.4rem;background:#168b68;color:white;font-weight:700;font-size:1rem;touch-action:none;user-select:none;cursor:pointer}.ptt.recording{background:#c43d4f;transform:scale(.98)}.ptt:disabled{opacity:.55;cursor:not-allowed}</style><script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20"></script></head><body><main><p><a href="/camera">← Cámara</a> · <a href="/review">Revisar grabaciones</a> · <a href="/ajustes">Ajustes</a></p><h1>Directo</h1><video id="live" controls autoplay muted playsinline></video><div class="controls"><button id="sound" type="button">Activar sonido</button><button id="go-live" type="button">Ir al directo</button><button id="ptt" class="ptt" type="button">🎙️ Mantén para hablar</button></div><p id="ptt-status" class="muted">El directo se silenciará mientras grabas.</p><p id="status" class="muted">Conectando al directo…</p></main><script>const video=document.querySelector('#live'),url='/api/live/index.m3u8',status=document.querySelector('#status'),sound=document.querySelector('#sound'),goLive=document.querySelector('#go-live'),ptt=document.querySelector('#ptt'),pttStatus=document.querySelector('#ptt-status');let recorder=null,stream=null,chunks=[],pressed=false,wasMuted=true,limit=null;function seekToLive(){if(video.seekable.length)video.currentTime=Math.max(0,video.seekable.end(video.seekable.length-1)-1.5)}goLive.onclick=seekToLive;sound.onclick=()=>{video.muted=false;video.play().catch(()=>{});sound.textContent='Sonido activado'};async function startTalking(event){event.preventDefault();if(recorder||ptt.disabled)return;pressed=true;wasMuted=video.muted;video.muted=true;ptt.classList.add('recording');ptt.textContent='🔴 Hablando… suelta para enviar';pttStatus.textContent='Grabando; el directo está silenciado.';try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});const preferred=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(MediaRecorder.isTypeSupported);recorder=preferred?new MediaRecorder(stream,{mimeType:preferred}):new MediaRecorder(stream);chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=sendRecording;recorder.start(250);limit=setTimeout(stopTalking,20000);if(!pressed)stopTalking()}catch(error){resetTalking();pttStatus.textContent=window.isSecureContext?'No se pudo acceder al micrófono.':'El micrófono web requiere HTTPS.'}}function stopTalking(event){if(event)event.preventDefault();pressed=false;if(recorder&&recorder.state==='recording')recorder.stop();else if(!recorder)resetTalking()}function resetTalking(){clearTimeout(limit);limit=null;if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;recorder=null;video.muted=wasMuted;ptt.classList.remove('recording');ptt.disabled=false;ptt.textContent='🎙️ Mantén para hablar'}async function sendRecording(){const mime=recorder.mimeType||'audio/webm',blob=new Blob(chunks,{type:mime});ptt.disabled=true;pttStatus.textContent='Enviando a BMO…';resetTalking();ptt.disabled=true;try{const response=await fetch('/api/walkie-talkie',{method:'POST',headers:{'Content-Type':mime},body:blob});if(!response.ok)throw new Error();pttStatus.textContent='Mensaje reproducido por HDMI.'}catch(_){pttStatus.textContent='No se pudo reproducir el mensaje.'}finally{ptt.disabled=false}}ptt.addEventListener('pointerdown',startTalking);window.addEventListener('pointerup',stopTalking);window.addEventListener('pointercancel',stopTalking);ptt.addEventListener('contextmenu',event=>event.preventDefault());ptt.addEventListener('keydown',event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat)startTalking(event)});ptt.addEventListener('keyup',event=>{if(event.key===' '||event.key==='Enter')stopTalking(event)});if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=url;video.addEventListener('loadedmetadata',()=>{seekToLive()},{once:true});status.textContent='Directo con baja latencia.'}else if(window.Hls&&Hls.isSupported()){const hls=new Hls({lowLatencyMode:true,liveSyncDuration:1.5,liveMaxLatencyDuration:5,maxLiveSyncPlaybackRate:1.2,maxBufferLength:4,backBufferLength:30});hls.loadSource(url);hls.attachMedia(video);hls.on(Hls.Events.MANIFEST_PARSED,()=>{seekToLive();status.textContent='Directo con baja latencia.';video.play().catch(()=>{})});hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)status.textContent='No se pudo conectar al directo.'})}else{status.innerHTML='Este navegador no soporta HLS. <a href="/camera">Abrir vista rápida</a>';}</script></body></html>"#,
     )
 }
 
@@ -332,7 +335,7 @@ async fn review_page() -> Html<&'static str> {
 </head>
 <body>
 <main>
-  <p><a href="/camera">← Cámara</a> · <a href="/live">Ver directo</a></p>
+  <p><a href="/camera">← Cámara</a> · <a href="/live">Ver directo</a> · <a href="/ajustes">Ajustes</a></p>
   <h1>Revisar grabaciones</h1>
   <p class="muted">El archivo y sus eventos comparten el periodo de conservación configurado. Los bloques son de una hora.</p>
   <video id="player" controls playsinline></video>
@@ -452,6 +455,49 @@ async fn camera_stream(State(state): State<Arc<AppState>>) -> Response {
         HeaderValue::from_static("no-store, no-cache, must-revalidate"),
     );
     response
+}
+
+#[derive(Debug, Serialize)]
+struct SettingsResponse {
+    settings: RuntimeSettings,
+    /// `false` when the vision runtime is not running (disabled in
+    /// `config.toml`, built without `hailo-vision`, or crashed), in which
+    /// case cat toggles are stored but have no effect yet.
+    vision_available: bool,
+}
+
+fn settings_response(state: &AppState, settings: RuntimeSettings) -> SettingsResponse {
+    SettingsResponse {
+        settings,
+        vision_available: state
+            .vision_available
+            .load(std::sync::atomic::Ordering::Relaxed),
+    }
+}
+
+async fn get_settings(State(state): State<Arc<AppState>>) -> Json<SettingsResponse> {
+    Json(settings_response(&state, state.settings.current()))
+}
+
+async fn patch_settings(
+    State(state): State<Arc<AppState>>,
+    Json(patch): Json<SettingsPatch>,
+) -> Result<Json<SettingsResponse>, (StatusCode, String)> {
+    match state.settings.update(&patch).await {
+        Ok(settings) => Ok(Json(settings_response(&state, settings))),
+        Err(SettingsError::Invalid(message)) => Err((StatusCode::UNPROCESSABLE_ENTITY, message)),
+        Err(error) => {
+            tracing::error!(%error, "failed to update runtime settings");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "no se pudieron guardar los ajustes".to_string(),
+            ))
+        }
+    }
+}
+
+async fn settings_page() -> Html<&'static str> {
+    Html(include_str!("settings_page.html"))
 }
 
 async fn get_state(State(s): State<Arc<AppState>>) -> impl IntoResponse {

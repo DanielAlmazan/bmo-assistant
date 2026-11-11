@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BMO · Ajustes</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui}
+    body{margin:0;background:#101817;color:#e8f4ef;min-height:100vh}
+    main{width:min(94vw,640px);margin:2rem auto}
+    a{color:#8de4c8}
+    section{padding:1rem 1.1rem;margin:1rem 0;border:1px solid #31564c;border-radius:14px}
+    h2{font-size:1.05rem;margin:0 0 .6rem}
+    .row{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.55rem 0}
+    .row+.row{border-top:1px solid #1f3a33}
+    .row label{flex:1}
+    .hint{display:block;color:#a7c7bd;font-size:.85rem;margin-top:.15rem}
+    .muted{color:#a7c7bd}
+    .warn{background:#3a2d12;border:1px solid #8a6a25;color:#f1d79a;border-radius:10px;padding:.7rem .9rem}
+    .times{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+    input[type=time],select{background:#17352e;color:#e8f4ef;border:1px solid #4c947e;border-radius:8px;padding:.4rem .5rem;font:inherit}
+    input:disabled,select:disabled{opacity:.45}
+    .switch{position:relative;width:3.1rem;height:1.75rem;flex:none}
+    .switch input{opacity:0;width:100%;height:100%;margin:0;position:absolute;cursor:pointer;z-index:1}
+    .switch span{position:absolute;inset:0;background:#2a3a36;border-radius:999px;transition:background .15s}
+    .switch span::after{content:"";position:absolute;width:1.35rem;height:1.35rem;left:.2rem;top:.2rem;background:#e8f4ef;border-radius:50%;transition:transform .15s}
+    .switch input:checked+span{background:#168b68}
+    .switch input:checked+span::after{transform:translateX(1.35rem)}
+    .switch input:focus-visible+span{outline:2px solid #8de4c8;outline-offset:2px}
+    #status{min-height:1.4em}
+    #status.error{color:#ff9aa8}
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="/live">← Directo</a> · <a href="/review">Revisar grabaciones</a></p>
+  <h1>Ajustes</h1>
+  <p id="vision-warning" class="warn" hidden>La visión no está en marcha (desactivada en <code>config.toml</code> o detenida). Los ajustes se guardan, pero no tendrán efecto hasta que arranque.</p>
+
+  <section>
+    <h2>🐈 Gatos</h2>
+    <div class="row">
+      <label for="cat_detection">Detección de gatos<span class="hint">Analiza la cámara con la Hailo y registra los eventos en «Revisar». Apagada, el directo sigue funcionando.</span></label>
+      <span class="switch"><input type="checkbox" id="cat_detection"><span></span></span>
+    </div>
+    <div class="row">
+      <label for="cat_alerts">Avisos por Telegram<span class="hint">Envía una foto al grupo cuando entra un gato en el plano.</span></label>
+      <span class="switch"><input type="checkbox" id="cat_alerts"><span></span></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>🔔 Cuándo avisar</h2>
+    <div class="row">
+      <label for="schedule_enabled">Limitar a un horario<span class="hint">Fuera de esta franja los gatos se siguen registrando, pero no se avisa. Si el fin es anterior al inicio, la franja cruza la medianoche.</span></label>
+      <span class="switch"><input type="checkbox" id="schedule_enabled"><span></span></span>
+    </div>
+    <div class="row">
+      <div class="times">
+        <label for="schedule_start">De</label><input type="time" id="schedule_start" step="60">
+        <label for="schedule_end">a</label><input type="time" id="schedule_end" step="60">
+      </div>
+    </div>
+    <div class="row">
+      <label for="cooldown">Tiempo mínimo entre avisos<span class="hint">Evita una ráfaga de mensajes si el gato entra y sale varias veces.</span></label>
+      <select id="cooldown">
+        <option value="0">Sin límite</option>
+        <option value="5">5 min</option>
+        <option value="10">10 min</option>
+        <option value="15">15 min</option>
+        <option value="30">30 min</option>
+        <option value="60">1 h</option>
+        <option value="120">2 h</option>
+      </select>
+    </div>
+  </section>
+
+  <p id="status" class="muted" role="status">Cargando…</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const fields = ['cat_detection','cat_alerts','schedule_enabled','schedule_start','schedule_end','cooldown'];
+const status = $('status');
+
+function setStatus(text, error = false) {
+  status.textContent = text;
+  status.className = error ? 'error' : 'muted';
+}
+
+function render({settings, vision_available}) {
+  $('vision-warning').hidden = vision_available;
+  $('cat_detection').checked = settings.cat_detection;
+  $('cat_alerts').checked = settings.cat_alerts;
+  $('schedule_enabled').checked = settings.alert_schedule.enabled;
+  $('schedule_start').value = settings.alert_schedule.start;
+  $('schedule_end').value = settings.alert_schedule.end;
+  const cooldown = $('cooldown');
+  const value = String(settings.alert_cooldown_minutes);
+  if (![...cooldown.options].some(option => option.value === value)) {
+    cooldown.add(new Option(`${value} min`, value));
+  }
+  cooldown.value = value;
+  const alertsOff = !settings.cat_alerts;
+  $('schedule_enabled').disabled = alertsOff;
+  $('cooldown').disabled = alertsOff;
+  $('schedule_start').disabled = alertsOff || !settings.alert_schedule.enabled;
+  $('schedule_end').disabled = alertsOff || !settings.alert_schedule.enabled;
+}
+
+async function load() {
+  try {
+    const response = await fetch('/api/settings', {cache: 'no-store'});
+    if (!response.ok) throw new Error(await response.text());
+    render(await response.json());
+    setStatus('Los cambios se guardan automáticamente.');
+  } catch (error) {
+    setStatus('No se pudieron cargar los ajustes.', true);
+  }
+}
+
+async function save(patch) {
+  fields.forEach(id => $(id).disabled = true);
+  setStatus('Guardando…');
+  try {
+    const response = await fetch('/api/settings', {
+      method: 'PATCH',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(patch),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    render(await response.json());
+    setStatus('Guardado ✓');
+  } catch (error) {
+    setStatus(`No se pudo guardar: ${error.message || 'error desconocido'}`, true);
+    await load();
+    return;
+  } finally {
+    ['cat_detection','cat_alerts'].forEach(id => $(id).disabled = false);
+  }
+}
+
+function schedulePatch() {
+  return {alert_schedule: {
+    enabled: $('schedule_enabled').checked,
+    start: $('schedule_start').value,
+    end: $('schedule_end').value,
+  }};
+}
+
+$('cat_detection').addEventListener('change', e => save({cat_detection: e.target.checked}));
+$('cat_alerts').addEventListener('change', e => save({cat_alerts: e.target.checked}));
+$('schedule_enabled').addEventListener('change', () => save(schedulePatch()));
+$('schedule_start').addEventListener('change', () => save(schedulePatch()));
+$('schedule_end').addEventListener('change', () => save(schedulePatch()));
+$('cooldown').addEventListener('change', e => save({alert_cooldown_minutes: Number(e.target.value)}));
+load();
+</script>
+</body>
+</html>
