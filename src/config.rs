@@ -9,9 +9,73 @@ pub struct AppConfig {
     pub tts: TtsConfig,
     pub vision: VisionConfig,
     #[serde(default)]
+    pub wake_word: WakeWordConfig,
+    #[serde(default)]
     pub telegram: TelegramConfig,
     pub llm: LlmConfig,
     pub wake_words: Vec<String>,
+}
+
+/// Runtime configuration for the wake-word engine.
+///
+/// The configured words use Spanish phonetics: BMO is pronounced «Bimo».
+#[derive(Clone, Debug, Deserialize)]
+pub struct WakeWordConfig {
+    #[serde(default)]
+    pub engine: WakeWordEngineKind,
+    #[serde(default = "default_openwakeword_python_path")]
+    pub openwakeword_python_path: PathBuf,
+    #[serde(default = "default_openwakeword_worker_path")]
+    pub openwakeword_worker_path: PathBuf,
+    #[serde(default = "default_openwakeword_model_path")]
+    pub openwakeword_model_path: PathBuf,
+    #[serde(default = "default_wake_word_sensitivity")]
+    pub sensitivity: f32,
+}
+
+impl Default for WakeWordConfig {
+    fn default() -> Self {
+        Self {
+            engine: WakeWordEngineKind::Disabled,
+            openwakeword_python_path: default_openwakeword_python_path(),
+            openwakeword_worker_path: default_openwakeword_worker_path(),
+            openwakeword_model_path: default_openwakeword_model_path(),
+            sensitivity: default_wake_word_sensitivity(),
+        }
+    }
+}
+
+/// Supported wake-word engines.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeWordEngineKind {
+    /// Do not activate the local microphone pipeline.
+    Disabled,
+    /// OpenWakeWord with a locally stored custom ONNX model.
+    #[serde(rename = "openwakeword")]
+    OpenWakeWord,
+}
+
+impl Default for WakeWordEngineKind {
+    fn default() -> Self {
+        Self::Disabled
+    }
+}
+
+fn default_wake_word_sensitivity() -> f32 {
+    0.65
+}
+
+fn default_openwakeword_python_path() -> PathBuf {
+    PathBuf::from("scripts/venv_wakeword/bin/python")
+}
+
+fn default_openwakeword_worker_path() -> PathBuf {
+    PathBuf::from("scripts/openwakeword_worker.py")
+}
+
+fn default_openwakeword_model_path() -> PathBuf {
+    PathBuf::from("models/wakewords/bmo_es.onnx")
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -26,11 +90,60 @@ pub struct AudioConfig {
     pub channels: u16,
     #[serde(default = "default_vad_threshold")]
     pub vad_threshold: f32,
+    /// Required quiet period before a new wake-word attempt.
+    #[serde(default = "default_wake_word_min_silence_ms")]
+    pub wake_word_min_silence_ms: u32,
+    /// Maximum duration after speech starts in which a wake word can match.
+    #[serde(default = "default_wake_word_detection_window_ms")]
+    pub wake_word_detection_window_ms: u32,
+    /// Optional low-frequency confirmation from the ReSpeaker XVF3800 USB API.
+    #[serde(default)]
+    pub respeaker_vad: RespeakerVadConfig,
 }
 
-fn default_sample_rate() -> u32 { 16000 }
-fn default_channels() -> u16 { 1 }
-fn default_vad_threshold() -> f32 { 0.05 }
+fn default_sample_rate() -> u32 {
+    16000
+}
+fn default_channels() -> u16 {
+    1
+}
+fn default_vad_threshold() -> f32 {
+    0.05
+}
+fn default_wake_word_min_silence_ms() -> u32 {
+    700
+}
+fn default_wake_word_detection_window_ms() -> u32 {
+    1200
+}
+
+/// Optional low-frequency VAD confirmation from the ReSpeaker XVF3800 USB API.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RespeakerVadConfig {
+    /// Enables the monitor; local VAD remains the fallback when disabled or unavailable.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Auto-selected-beam energy above which the monitor reports speech.
+    #[serde(default)]
+    pub minimum_energy: f32,
+    /// Interval between read-only USB control requests.
+    #[serde(default = "default_respeaker_vad_poll_interval_ms")]
+    pub poll_interval_ms: u32,
+}
+
+impl Default for RespeakerVadConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            minimum_energy: 0.0,
+            poll_interval_ms: default_respeaker_vad_poll_interval_ms(),
+        }
+    }
+}
+
+fn default_respeaker_vad_poll_interval_ms() -> u32 {
+    200
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ServerConfig {
@@ -42,9 +155,15 @@ pub struct ServerConfig {
     pub web_dir: PathBuf,
 }
 
-fn default_host() -> String { "0.0.0.0".into() }
-fn default_port() -> u16 { 8080 }
-fn default_web_dir() -> PathBuf { PathBuf::from("web") }
+fn default_host() -> String {
+    "0.0.0.0".into()
+}
+fn default_port() -> u16 {
+    8080
+}
+fn default_web_dir() -> PathBuf {
+    PathBuf::from("web")
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct MqttConfig {
@@ -56,9 +175,15 @@ pub struct MqttConfig {
     pub client_id: String,
 }
 
-fn default_mqtt_host() -> String { "localhost".into() }
-fn default_mqtt_port() -> u16 { 1883 }
-fn default_mqtt_client_id() -> String { "bmo-assistant".into() }
+fn default_mqtt_host() -> String {
+    "localhost".into()
+}
+fn default_mqtt_port() -> u16 {
+    1883
+}
+fn default_mqtt_client_id() -> String {
+    "bmo-assistant".into()
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct TtsConfig {
@@ -66,7 +191,9 @@ pub struct TtsConfig {
     pub sidecar_url: String,
 }
 
-fn default_sidecar_url() -> String { "http://127.0.0.1:5005".into() }
+fn default_sidecar_url() -> String {
+    "http://127.0.0.1:5005".into()
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct VisionConfig {
@@ -76,14 +203,42 @@ pub struct VisionConfig {
     pub model_dir: PathBuf,
     #[serde(default = "default_object_model")]
     pub object_model: String,
-    #[serde(default = "default_face_model")]
-    pub face_model: String,
+    #[serde(default = "default_vision_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_camera_fps")]
+    pub camera_fps: u32,
+    #[serde(default = "default_cat_confidence")]
+    pub cat_confidence: f32,
+    #[serde(default = "default_cat_enter_frames")]
+    pub cat_enter_frames: u32,
+    #[serde(default = "default_cat_exit_frames")]
+    pub cat_exit_frames: u32,
 }
 
-fn default_camera_device() -> String { "/dev/video0".into() }
-fn default_model_dir() -> PathBuf { PathBuf::from("models") }
-fn default_object_model() -> String { "yolov8.hef".into() }
-fn default_face_model() -> String { "face_detection.hef".into() }
+fn default_camera_device() -> String {
+    "/dev/video0".into()
+}
+fn default_model_dir() -> PathBuf {
+    PathBuf::from("models")
+}
+fn default_object_model() -> String {
+    "hailo/yolov8s-coco.hef".into()
+}
+fn default_vision_enabled() -> bool {
+    false
+}
+fn default_camera_fps() -> u32 {
+    5
+}
+fn default_cat_confidence() -> f32 {
+    0.35
+}
+fn default_cat_enter_frames() -> u32 {
+    2
+}
+fn default_cat_exit_frames() -> u32 {
+    10
+}
 
 /// Telegram bot configuration.
 ///
@@ -108,13 +263,17 @@ pub struct LlmConfig {
     pub system_prompt: String,
 }
 
-fn default_llm_path() -> PathBuf { PathBuf::from("models/llm.gguf") }
-fn default_context_size() -> usize { 4096 }
+fn default_llm_path() -> PathBuf {
+    PathBuf::from("models/llm.gguf")
+}
+fn default_context_size() -> usize {
+    4096
+}
 fn default_system_prompt() -> String {
     // Single source of truth lives in `llm::prompt::BMO_SYSTEM_PROMPT`.
     // This delegation keeps config behavior consistent with the Rust
     // constant without redefining the persona in two places.
-    crate::llm::prompt::BMO_SYSTEM_PROMPT.to_string()
+    crate::llm::prompt::default_prompt()
 }
 
 impl AppConfig {
@@ -122,8 +281,7 @@ impl AppConfig {
     ///
     /// Config path: `$BMO_CONFIG` or `config.toml` (default).
     pub fn load() -> anyhow::Result<Self> {
-        let config_path = std::env::var("BMO_CONFIG")
-            .unwrap_or_else(|_| "config.toml".to_string());
+        let config_path = std::env::var("BMO_CONFIG").unwrap_or_else(|_| "config.toml".to_string());
 
         let content = std::fs::read_to_string(&config_path)?;
         let mut config: Self = toml::from_str(&content)?;
@@ -141,14 +299,74 @@ impl AppConfig {
 
     /// Validate configuration values.
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(self.audio.sample_rate > 0,
-            "audio.sample_rate must be positive");
-        anyhow::ensure!((0.0..=1.0).contains(&self.audio.vad_threshold),
-            "audio.vad_threshold must be in [0, 1]");
-        anyhow::ensure!(self.server.port > 0,
-            "server.port must be positive");
-        anyhow::ensure!(!self.wake_words.is_empty(),
-            "wake_words must not be empty");
+        anyhow::ensure!(
+            self.audio.sample_rate > 0,
+            "audio.sample_rate must be positive"
+        );
+        anyhow::ensure!(self.audio.channels > 0, "audio.channels must be positive");
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&self.audio.vad_threshold),
+            "audio.vad_threshold must be in [0, 1]"
+        );
+        anyhow::ensure!(
+            (50..=5_000).contains(&self.audio.wake_word_min_silence_ms),
+            "audio.wake_word_min_silence_ms must be in [50, 5000]"
+        );
+        anyhow::ensure!(
+            (100..=5_000).contains(&self.audio.wake_word_detection_window_ms),
+            "audio.wake_word_detection_window_ms must be in [100, 5000]"
+        );
+        anyhow::ensure!(
+            self.audio.respeaker_vad.minimum_energy.is_finite()
+                && self.audio.respeaker_vad.minimum_energy >= 0.0,
+            "audio.respeaker_vad.minimum_energy must be finite and non-negative"
+        );
+        anyhow::ensure!(
+            (20..=1_000).contains(&self.audio.respeaker_vad.poll_interval_ms),
+            "audio.respeaker_vad.poll_interval_ms must be in [20, 1000]"
+        );
+        anyhow::ensure!(self.server.port > 0, "server.port must be positive");
+        anyhow::ensure!(
+            !self.mqtt.client_id.trim().is_empty(),
+            "mqtt.client_id must not be empty"
+        );
+        anyhow::ensure!(
+            !self.vision.camera_device.trim().is_empty(),
+            "vision.camera_device must not be empty"
+        );
+        anyhow::ensure!(
+            (1..=30).contains(&self.vision.camera_fps),
+            "vision.camera_fps must be in [1, 30]"
+        );
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&self.vision.cat_confidence),
+            "vision.cat_confidence must be in [0, 1]"
+        );
+        anyhow::ensure!(
+            self.vision.cat_enter_frames > 0,
+            "vision.cat_enter_frames must be positive"
+        );
+        anyhow::ensure!(
+            self.vision.cat_exit_frames > 0,
+            "vision.cat_exit_frames must be positive"
+        );
+        anyhow::ensure!(!self.wake_words.is_empty(), "wake_words must not be empty");
+        anyhow::ensure!(
+            self.wake_words.iter().all(|configured| {
+                crate::audio::wakeword::WakeWord::ALL
+                    .iter()
+                    .any(|wake_word| wake_word.matches_config(configured))
+            }),
+            "wake_words must contain only BMO, Hey BMO, or Oye BMO"
+        );
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&self.wake_word.sensitivity),
+            "wake_word.sensitivity must be in [0, 1]"
+        );
+        anyhow::ensure!(
+            self.llm.context_size > 0,
+            "llm.context_size must be positive"
+        );
         tracing::info!("Configuration validated successfully");
         Ok(())
     }
@@ -187,7 +405,24 @@ sample_rate = 0
 [vision]
 [llm]
 "#;
-        let mut config: AppConfig = toml::from_str(toml_str).unwrap();
+        let config: AppConfig = toml::from_str(toml_str).unwrap();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn test_validation_rejects_invalid_respeaker_vad_poll_interval() {
+        let toml_str = r#"
+wake_words = ["BMO"]
+[audio]
+[audio.respeaker_vad]
+poll_interval_ms = 1
+[server]
+[mqtt]
+[tts]
+[vision]
+[llm]
+"#;
+        let config: AppConfig = toml::from_str(toml_str).expect("test configuration must parse");
         assert!(config.validate().is_err());
     }
 

@@ -42,10 +42,7 @@ fn trim_perf_block(s: &str) -> &str {
 /// Cut `s` at the first EOS-like token. Returns the slice BEFORE the
 /// token; if no token is present, returns the whole input.
 fn truncate_at_eos(s: &str) -> &str {
-    let pos = EOS_TOKENS
-        .iter()
-        .filter_map(|tok| s.find(tok))
-        .min();
+    let pos = EOS_TOKENS.iter().filter_map(|tok| s.find(tok)).min();
     match pos {
         Some(p) => &s[..p],
         None => s,
@@ -83,10 +80,7 @@ fn join_clean(s: &str) -> String {
 
 /// Pick the last non-noise line of `s`. Safety-net fallback.
 fn last_clean_line(s: &str) -> Option<&str> {
-    s.lines()
-        .rev()
-        .map(str::trim)
-        .find(|l| !is_noise_line(l))
+    s.lines().rev().map(str::trim).find(|l| !is_noise_line(l))
 }
 
 /// Strip any trailing literal EOS marker (case-insensitive) glued to the
@@ -229,10 +223,7 @@ main: ... diagnostics ...
 <|im_end|>
 llama_perf_sampler_print: ...";
         let got = extract_completion(s);
-        assert!(
-            got.starts_with("Mi respuesta útil."),
-            "got: {got:?}"
-        );
+        assert!(got.starts_with("Mi respuesta útil."), "got: {got:?}");
         assert!(!got.contains("<|im_end|>"));
     }
 
@@ -265,9 +256,7 @@ llama_perf_sampler_print: ...";
     #[test]
     fn strips_glued_end_of_text_marker_capitalizations() {
         for variant in ["[End of Text]", "[END OF TEXT]", "[end of TEXT]"] {
-            let s = format!(
-                "main: ...\n\nMi respuesta útil. {variant}\nllama_perf_sampler_print:"
-            );
+            let s = format!("main: ...\n\nMi respuesta útil. {variant}\nllama_perf_sampler_print:");
             let got = extract_completion(&s);
             assert_eq!(got, "Mi respuesta útil.", "variant: {variant}");
         }

@@ -55,7 +55,11 @@ struct ApiResp<T> {
 }
 
 impl EwelinkClient {
-    pub fn new(email: impl Into<String>, password: impl Into<String>, region: impl Into<String>) -> Self {
+    pub fn new(
+        email: impl Into<String>,
+        password: impl Into<String>,
+        region: impl Into<String>,
+    ) -> Self {
         Self {
             email: email.into(),
             password: password.into(),
@@ -105,6 +109,9 @@ impl EwelinkClient {
         let data = resp
             .data
             .ok_or_else(|| anyhow::anyhow!("eWeLink login: no data in response"))?;
+        if let Some(region) = data.region {
+            self.region = region;
+        }
         self.at = Some(data.at);
         self.api_key = data.user.and_then(|u| u.apikey);
         Ok(())
@@ -128,13 +135,13 @@ impl EwelinkClient {
             .await?;
 
         if resp.error != 0 {
-            anyhow::bail!("eWeLink list devices error: {} ({:?})", resp.error, resp.msg);
+            anyhow::bail!(
+                "eWeLink list devices error: {} ({:?})",
+                resp.error,
+                resp.msg
+            );
         }
         Ok(resp.data.unwrap_or_default())
-    }
-
-    pub async fn toggle(&self, device_id: &str) -> anyhow::Result<()> {
-        self.set_switch(device_id, "toggle").await
     }
 
     pub async fn set_switch(&self, device_id: &str, state: &str) -> anyhow::Result<()> {
@@ -162,11 +169,7 @@ impl EwelinkClient {
             .await?;
 
         if resp.error != 0 {
-            anyhow::bail!(
-                "eWeLink set switch error: {} ({:?})",
-                resp.error,
-                resp.msg
-            );
+            anyhow::bail!("eWeLink set switch error: {} ({:?})", resp.error, resp.msg);
         }
         Ok(())
     }
@@ -195,17 +198,22 @@ fn sha1_hex(input: &str) -> String {
         let ml = msg.len() * 8;
         let mut buf = msg.to_vec();
         buf.push(0x80);
-        while buf.len() % 64 != 56 { buf.push(0); }
+        while buf.len() % 64 != 56 {
+            buf.push(0);
+        }
         buf.extend_from_slice(&(ml as u64).to_be_bytes());
         for chunk in buf.chunks(64) {
             let mut w = [0u32; 80];
             for i in 0..16 {
                 w[i] = u32::from_be_bytes([
-                    chunk[i*4], chunk[i*4+1], chunk[i*4+2], chunk[i*4+3],
+                    chunk[i * 4],
+                    chunk[i * 4 + 1],
+                    chunk[i * 4 + 2],
+                    chunk[i * 4 + 3],
                 ]);
             }
             for i in 16..80 {
-                w[i] = (w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]).rotate_left(1);
+                w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
             }
             let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
             for i in 0..80 {
@@ -215,8 +223,17 @@ fn sha1_hex(input: &str) -> String {
                     40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
                     _ => (b ^ c ^ d, 0xCA62C1D6),
                 };
-                let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[i]);
-                e = d; d = c; c = b.rotate_left(30); b = a; a = t;
+                let t = a
+                    .rotate_left(5)
+                    .wrapping_add(f)
+                    .wrapping_add(e)
+                    .wrapping_add(k)
+                    .wrapping_add(w[i]);
+                e = d;
+                d = c;
+                c = b.rotate_left(30);
+                b = a;
+                a = t;
             }
             h[0] = h[0].wrapping_add(a);
             h[1] = h[1].wrapping_add(b);
@@ -226,11 +243,14 @@ fn sha1_hex(input: &str) -> String {
         }
         let mut out = [0u8; 20];
         for (i, &v) in h.iter().enumerate() {
-            out[i*4..i*4+4].copy_from_slice(&v.to_be_bytes());
+            out[i * 4..i * 4 + 4].copy_from_slice(&v.to_be_bytes());
         }
         out
     }
-    sha1(input.as_bytes()).iter().map(|b| format!("{:02x}", b)).collect()
+    sha1(input.as_bytes())
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }
 
 #[cfg(unix)]

@@ -22,26 +22,33 @@ cpal = "0.15"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 regex = "1"
 rumqttc = "0.24"
-teloxide = { version = "0.13", features = ["macros", "ctrlc_handler", "full"] }
+teloxide = { version = "0.13", features = ["macros", "ctrlc_handler"] }
 uuid = { version = "1", features = ["v4"] }
 futures = "0.3"
 hound = "3.5"
 chrono = { version = "0.4", features = ["serde"] }
 bytes = "1"
 directories = "5"
-# pv_porcupine = { version = "0.0.0", optional = true }  # requires PICOVOICE_ACCESS_KEY env var
 whisper-rs = { version = "0.16", optional = true }
+gstreamer = { version = "0.24", optional = true }
+gstreamer-app = { version = "0.24", optional = true }
 # llama_cpp crate removed: LlamaCppEngine now uses subprocess (llama-completion)
 # llama_cpp = { version = "0.3", optional = true, default-features = false, features = ["native"] }
 
 [features]
-porcupine = []
 whisper = ["dep:whisper-rs"]
 llama = ["dep:whisper-rs", "whisper"]
+# Hailo LLM: gates `src/llm/hailo.rs` (Rust wrapper around the
+# `hailo_bmo_bridge` C++ subprocess). OFF by default — opt-in via
+# `--features hailo-llm`. Combines cleanly with `llama` so the
+# binary can compile both engines and pick at runtime via
+# `LLM_ENGINE=hailo|cpu`.
+hailo-llm = []
+hailo-vision = ["dep:gstreamer", "dep:gstreamer-app"]
 hw-tests = []
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("porcupine", "whisper", "llama", "hw-tests"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("whisper", "llama", "hailo-llm", "hailo-vision", "hw-tests"))'] }
 
 [profile.release]
 opt-level = 3

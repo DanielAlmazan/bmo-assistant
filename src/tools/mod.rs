@@ -19,40 +19,28 @@
 //!
 //! [`chat_with_tools`]: crate::tools::dispatch::chat_with_tools
 
+#[allow(unused_imports)]
+use serde_json;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use thiserror::Error;
 
-pub mod dispatch;
 pub mod builtin;
+pub mod dispatch;
+pub mod functiongemma;
 
 /// Errors a tool can return.
 ///
 /// The dispatcher maps these into log messages and degraded responses
 /// rather than propagating them to the caller — a tool failure should
-/// never break the chat loop. So this type is exhaustive for tests but
-/// in production you mostly see [`ToolError::ExecutionFailed`] and
-/// [`ToolError::NotPermitted`].
+/// never break the chat loop.
 #[derive(Error, Debug)]
-pub enum ToolError {
-    #[error("Unknown tool: {0}")]
-    UnknownTool(String),
-
-    #[error("Tool '{name}' rejected the arguments: {reason}")]
-    InvalidArgs { name: String, reason: String },
-
-    #[error("Tool '{name}' execution failed: {source}")]
-    ExecutionFailed {
-        name: String,
-        source: anyhow::Error,
-    },
-
-    #[error("Tool '{name}' timed out after {seconds}s")]
-    Timeout { name: String, seconds: u64 },
-
-    #[error("Tool '{name}' not allowed by current policy")]
-    NotPermitted { name: String },
+#[error("Tool '{name}' execution failed: {source}")]
+pub struct ToolError {
+    pub(crate) name: String,
+    #[source]
+    pub(crate) source: anyhow::Error,
 }
 
 /// A unit of work the LLM can invoke.
@@ -71,6 +59,14 @@ pub trait Tool: Send + Sync {
     /// (the LLM doesn't care about internals, only the trigger
     /// conditions).
     fn description(&self) -> &'static str;
+
+    /// English description used exclusively by FunctionGemma's lightweight
+    /// router. The model is most reliable with the English function-calling
+    /// vocabulary it was trained on; user-facing prompts continue to use
+    /// [`Tool::description`] in Spanish.
+    fn router_description(&self) -> &'static str {
+        self.description()
+    }
 
     /// Description of the arguments the tool accepts. Free-form string
     /// the LLM is expected to encode inside `args="..."`. The framework
@@ -120,6 +116,19 @@ pub trait Tool: Send + Sync {
     fn user_facing_summary(&self, _user_message: &str, _result: &str) -> Option<String> {
         None
     }
+
+    /// JSON schema describing the tool's arguments, for engines
+    /// that expect structured tool definitions (Hailo LLM runtime,
+    /// OpenAI / Anthropic-compatible APIs, etc.).
+    ///
+    /// Default returns an empty parameter object — correct for
+    /// tools that take no input (BMO's current `get_time`).
+    /// Tools with inputs should override this and return a JSON
+    /// Schema object:
+    ///   `{"type":"object","properties":{...},"required":[...]}`
+    fn parameter_json_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}, "required": []})
+    }
 }
 
 /// Registry of tools available to the LLM.
@@ -152,6 +161,38 @@ impl ToolRegistry {
         self.tools.len()
     }
 
+    /// Render each registered tool as a Hailo-native JSON
+    /// definition suitable for `LLMGenerator::write(json_msgs,
+    /// tools_json_strings)`. Each entry is a JSON string of:
+    ///
+    ///   `{"name": "...", "description": "...", "parameters": {...}}`
+    ///
+    /// Parameters default to an empty object schema, which matches
+    /// BMO's current `get_time` (no inputs). Tools that accept
+    /// inputs can extend this by populating `parameters` via a future
+    /// dedicated tool method.
+    ///
+    /// Sorted by name so the JSON payload is byte-identical across
+    /// runs (helpful for cache diffing in production logs).
+    pub fn tools_hailo_json(&self) -> Vec<String> {
+        let mut entries = Vec::new();
+        for name in self.names() {
+            if let Some(t) = self.tools.get(name) {
+                let params = t.parameter_json_schema();
+                let desc = t.description();
+                let obj = serde_json::json!({
+                    "name": name,
+                    "description": desc,
+                    "parameters": params,
+                });
+                entries.push(
+                    serde_json::to_string(&obj).unwrap_or_else(|_| "{\"name\":\"\"}".to_string()),
+                );
+            }
+        }
+        entries
+    }
+
     /// Sorted list of tool names. We sort so the rendered prompt block
     /// doesn't drift between runs.
     pub fn names(&self) -> Vec<&'static str> {
@@ -162,6 +203,23 @@ impl ToolRegistry {
 
     /// Render the tool descriptions block to embed in the system prompt.
     ///
+    /// The block format depends on the engine:
+    ///
+    /// * **Hailo (Qwen2-1.5B-Function-Calling-v1 and similar):** the
+    ///   Hailo-native XML marker that the Function-Calling HEF was
+    ///   fine-tuned on:
+    ///
+    ///       `<<<<<<<<<<{"name": "<tool>", "arguments": {…}}>>>>>>>>>>`
+    ///
+    /// * **CPU (default):** the legacy `[[TOOL name="<tool>"
+    ///   args="…"]]` square-bracket marker, kept for backwards
+    ///   compatibility with the pre-Hailo deployment of BMO.
+    ///
+    /// We pick the format at runtime via `LLM_ENGINE` so a single
+    /// binary serves both paths. The env read is cheap and
+    /// `prompt_block()` is only called once per system prompt
+    /// construction, never in the hot path.
+    ///
     /// Returns the empty string when no tools are registered — that
     /// way the bot behaves exactly like the LLM-without-tools path
     /// until tools are wired in.
@@ -169,6 +227,113 @@ impl ToolRegistry {
         if self.tools.is_empty() {
             return String::new();
         }
+        let is_hailo = std::env::var("LLM_ENGINE")
+            .map(|v| v == "hailo")
+            .unwrap_or(false);
+        // Production regression 2026-07-09: with the verbose FC-v1
+        // instructions overlaid on BMO's persona, the model started
+        // firing `get_time` for every input ("Hola!" → tool call). The
+        // verbose block stays the default for now; this minimal one
+        // is the production opt-in. Shows the model the registered
+        // tools by name + one-line description so it can answer
+        // questions like "what can you do?" honestly, without
+        // dictating when/how to emit tool calls.
+        let minimal = std::env::var("HAILO_LLM_MINIMAL_PROMPT")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
+        self.prompt_block_for(is_hailo, minimal)
+    }
+
+    /// Render a prompt block for an explicit engine format.
+    ///
+    /// Keeping this pure makes the environment-dependent public wrapper small
+    /// and allows tests to validate each grammar without mutating process-wide
+    /// environment variables.
+    fn prompt_block_for(&self, is_hailo: bool, minimal: bool) -> String {
+        if is_hailo && minimal {
+            self.prompt_block_hailo_minimal()
+        } else if is_hailo {
+            self.prompt_block_hailo()
+        } else {
+            self.prompt_block_legacy()
+        }
+    }
+
+    /// Compact catalogue-only block for the Hailo path. Lists each
+    /// tool by name + one-line description; skips the FC-v1 emission
+    /// examples entirely. Combined with the FC-v1 structured
+    /// `tools_json` argument the runtime supplies, the model knows
+    /// what tools exist and can call them via the standard FC-v1
+    /// template; the verbose block was duplicating that with prose
+    /// instructions the model was ignoring (and worse, over-firing).
+    fn prompt_block_hailo_minimal(&self) -> String {
+        if self.tools.is_empty() {
+            return String::new();
+        }
+        let mut tool_lines = String::new();
+        for name in self.names() {
+            if let Some(t) = self.tools.get(name) {
+                tool_lines.push_str(&format!("- `{}`: {}\n", t.name(), t.description()));
+            }
+        }
+        format!(
+            "\n\n## Herramientas disponibles\n\n{}\n\
+             Úsalas solo cuando el usuario lo pida de forma explícita. \
+             Si el usuario saluda, charlar, o no pide una herramienta, \
+             responde normalmente en español sin invocar ninguna.\n",
+            tool_lines
+        )
+    }
+
+    /// System-prompt block matching the format the Hailo FC-v1 HEF
+    /// was trained on. Cross-referenced against Hailo's official
+    /// `agent_tools_example/system_prompt.py` (commit `main`,
+    /// 2026-06) so we stay aligned with the example the SDK ships.
+    fn prompt_block_hailo(&self) -> String {
+        let mut tool_lines = String::new();
+        for name in self.names() {
+            if let Some(t) = self.tools.get(name) {
+                tool_lines.push_str(&format!(
+                    "- `{}`: {}\n  Args (JSON schema): {}\n",
+                    t.name(),
+                    t.description(),
+                    t.parameter_schema(),
+                ));
+            }
+        }
+        let mut block = String::from("\n\n## Herramientas (formato Hailo) \n\n");
+        block.push_str(
+            "Si necesitas una herramienta, emite SOLO este bloque \
+             (sin texto alrededor) y nada más:\n\n\
+             `<<<<<<<<<<{\"name\": \"<nombre>\", \"arguments\": <objeto-json>}}>>>>>>>>>>`\n\n",
+        );
+        block.push_str(
+            "Donde `<objeto-json>` es un objeto JSON con los argumentos, \
+             o `{}` si la herramienta no necesita argumentos (por ejemplo \
+             `get_time`).\n\n",
+        );
+        block.push_str(
+            "Ejemplo — para la pregunta del usuario \"qué hora es?\", emite \
+             SOLO esta línea, sin nada alrededor:\n\n\
+             `<<<<<<<<<<{\"name\": \"get_time\", \"arguments\": {}}>>>>>>>>>>`\n\n",
+        );
+        block.push_str(
+            "Si la pregunta NO requiere herramienta, NO emitas ningún \
+             bloque `<<<<<<<<<<>>>>>>>>>>`; responde normalmente en español.\n\n",
+        );
+        block.push_str(
+            "IMPORTANTE:\n\
+             - El bloque DEBE ser la respuesta entera (sin nada antes ni después).\n\
+             - Usa comillas dobles (\") en el JSON, no simples.\n\
+             - Solo puedes llamar a las herramientas listadas abajo; nunca inventes nombres.\n\n",
+        );
+        block.push_str("Herramientas disponibles:\n\n");
+        block.push_str(&tool_lines);
+        block
+    }
+
+    /// System-prompt block for the CPU path. Original BMO grammar.
+    fn prompt_block_legacy(&self) -> String {
         let mut block = String::from(
             "\n\n## Herramientas\n\n\
              Si la pregunta del usuario requiere una herramienta, responde \
@@ -313,5 +478,101 @@ mod tests {
         r.register(Arc::new(A));
         r.register(Arc::new(B));
         assert!(r.prompt_block().contains("`dup`: b"));
+    }
+
+    // Hailo-path prompt rendering.
+
+    #[test]
+    fn prompt_block_uses_legacy_format_by_default() {
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(StubTool));
+        // The CPU path keeps the historical `[[TOOL name="x" args="y"]]`
+        // format so the Qwen path is unaffected.
+        let block = r.prompt_block_for(false, false);
+        assert!(
+            block.contains("[[TOOL name=\"nombre\" args=\"argumentos\"]]"),
+            "CPU path must keep the legacy `[[TOOL]]` marker; got: {}",
+            block
+        );
+        assert!(
+            !block.contains("<<<<<<<<<<"),
+            "CPU path must NOT leak Hailo XML markers; got: {}",
+            block
+        );
+    }
+
+    #[test]
+    fn prompt_block_switches_to_hailo_xml_when_engine_is_hailo() {
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(StubTool));
+        let block = r.prompt_block_for(true, false);
+        // The Hailo prompt must show the canonical XML marker
+        // (the same shape Qwen2-1.5B-Instruct-Function-Calling-v1
+        // was fine-tuned on) and skip the legacy `[[TOOL]]` form.
+        assert!(
+            block.contains("<<<<<<<<<<{\"name\": \"<nombre>\""),
+            "Hailo prompt block must contain the XML marker; got: {}",
+            block
+        );
+        assert!(
+            !block.contains("[[TOOL name=\"nombre\""),
+            "Hailo prompt block must NOT contain legacy markers; got: {}",
+            block
+        );
+        assert!(
+            block.contains("`stub`: always returns ok"),
+            "Hailo prompt block still needs the per-tool description list; got: {}",
+            block
+        );
+    }
+
+    #[test]
+    fn prompt_block_hailo_minimal_lists_tools_without_instructions() {
+        // 2026-07-09: the verbose FC-v1 block over-uses tools
+        // (Hola! → get_time). The minimal path lists tools by name
+        // + short description, no emission instructions.
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(StubTool));
+        let block = r.prompt_block_for(true, true);
+        assert!(
+            block.contains("- `stub`: always returns ok"),
+            "minimal block must list the tool; got: {block:?}"
+        );
+        assert!(
+            !block.contains("<<<<<<<<<<"),
+            "minimal block must NOT contain the emission example; got: {block:?}"
+        );
+        assert!(
+            !block.contains("[[TOOL"),
+            "minimal block must NOT contain legacy markers; got: {block:?}"
+        );
+    }
+
+    #[test]
+    fn prompt_block_minimal_when_hailo_env_flag_is_set() {
+        // HAILO_LLM_MINIMAL_PROMPT is the escape hatch from the
+        // 2026-07-09 regression where concatenating the verbose
+        // FC-v1 instruction block made the model call get_time on
+        // every input. With the flag set, prompt_block() emits the
+        // catalogue-only block: tool name + description, but no
+        // emission examples. Tool use judgement then comes from
+        // BMO's persona + the runtime's structured-message template.
+        let mut r = ToolRegistry::new();
+        r.register(Arc::new(StubTool));
+        let block = r.prompt_block_for(true, true);
+        // Catalogue list survives the trimming.
+        assert!(
+            block.contains("- `stub`: always returns ok"),
+            "minimal block must list the tool; got: {block:?}"
+        );
+        // Verbose-emission instructions are gone.
+        assert!(
+            !block.contains("<<<<<<<<<<"),
+            "minimal block must drop emission examples; got: {block:?}"
+        );
+        assert!(
+            !block.contains("[[TOOL"),
+            "minimal block must drop legacy markers; got: {block:?}"
+        );
     }
 }

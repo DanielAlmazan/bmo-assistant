@@ -90,12 +90,15 @@ impl Scope {
         // Day of week — "día de la semana", "qué día es", or just
         // "qué día" without "del mes". The "del mes" branch below
         // overrides this for day-of-month queries.
-        if contains_any(&t, &[
-            "día de la semana",
-            "qué día de la semana",
-            "qué día es",
-            "qué día estamos",
-        ]) {
+        if contains_any(
+            &t,
+            &[
+                "día de la semana",
+                "qué día de la semana",
+                "qué día es",
+                "qué día estamos",
+            ],
+        ) {
             s.weekday = true;
         }
         // Day of month — explicit "día del mes" or "qué número".
@@ -143,7 +146,6 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| haystack.contains(n))
 }
 
-
 #[async_trait]
 impl Tool for GetTime {
     fn name(&self) -> &'static str {
@@ -155,6 +157,10 @@ impl Tool for GetTime {
         // day of week, day of month, month, full date — five trigger
         // phrasings the user can use.
         "Da la hora actual del sistema, el día de la semana, el día del mes, el mes, la fecha completa, y una narración lista en español (ej: \"son las ocho menos diez de la noche\"). Úsala cuando el usuario pregunte por la hora, el día de la semana, el día del mes, el mes, o la fecha actual. NO la uses para duraciones, fechas pasadas/futuras ni chitchat. Reconoce frases tipo \"qué hora es\", \"qué día de la semana\", \"qué día del mes\", \"qué mes\", \"qué fecha\"."
+    }
+
+    fn router_description(&self) -> &'static str {
+        "Gets the current time, date, weekday, month, and day of month. Use it when the user asks for the current time, date, weekday, month, or day of month."
     }
 
     fn parameter_schema(&self) -> &'static str {
@@ -193,8 +199,8 @@ impl Tool for GetTime {
         // the same value might be referenced from multiple branches
         // (e.g. scope.date_full peeks at weekday+day_of_month+month).
         let mut parts: Vec<String> = Vec::new();
-        let narration = extract_field(result, "narración:")
-            .map(|s| s.trim_matches('"').trim().to_string());
+        let narration =
+            extract_field(result, "narración:").map(|s| s.trim_matches('"').trim().to_string());
         let weekday = extract_field(result, "día:");
         let month = extract_field(result, "mes:");
         let day_of_month = extract_field(result, "día del mes:");
@@ -300,7 +306,8 @@ mod tests {
         let after_prefix = &out["Hora actual: ".len()..];
         let time_part = after_prefix.split(" — ").next().unwrap();
         assert!(
-            time_part.len() >= 8 && time_part.as_bytes()[2] == b':'
+            time_part.len() >= 8
+                && time_part.as_bytes()[2] == b':'
                 && time_part.as_bytes()[5] == b':',
             "expected HH:MM:SS shape, got {time_part:?}"
         );
@@ -337,8 +344,13 @@ mod tests {
             "rendered must be a Spanish time narration, got: {rendered:?}"
         );
         let weekdays = [
-            "lunes", "martes", "miércoles", "jueves", "viernes",
-            "sábado", "domingo",
+            "lunes",
+            "martes",
+            "miércoles",
+            "jueves",
+            "viernes",
+            "sábado",
+            "domingo",
         ];
         for wd in weekdays {
             assert!(
@@ -392,8 +404,13 @@ mod tests {
         let lower = rendered.to_lowercase();
         assert!(is_time_narration(&lower));
         let weekdays = [
-            "lunes", "martes", "miércoles", "jueves", "viernes",
-            "sábado", "domingo",
+            "lunes",
+            "martes",
+            "miércoles",
+            "jueves",
+            "viernes",
+            "sábado",
+            "domingo",
         ];
         assert!(
             weekdays.iter().any(|w| lower.contains(w)),
@@ -421,8 +438,18 @@ mod tests {
             "date_full reply leaked time narration: {rendered:?}"
         );
         let months = [
-            "enero", "febrero", "marzo", "abril", "mayo", "junio",
-            "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+            "enero",
+            "febrero",
+            "marzo",
+            "abril",
+            "mayo",
+            "junio",
+            "julio",
+            "agosto",
+            "septiembre",
+            "octubre",
+            "noviembre",
+            "diciembre",
         ];
         assert!(
             months.iter().any(|m| lower.contains(m)),
@@ -445,8 +472,13 @@ mod tests {
             "ambiguous message should fall back to time narration, got: {rendered:?}"
         );
         let weekdays = [
-            "lunes", "martes", "miércoles", "jueves", "viernes",
-            "sábado", "domingo",
+            "lunes",
+            "martes",
+            "miércoles",
+            "jueves",
+            "viernes",
+            "sábado",
+            "domingo",
         ];
         for wd in weekdays {
             assert!(
@@ -455,8 +487,7 @@ mod tests {
             );
         }
         assert!(
-            !lower.contains("estamos a ")
-                && !lower.contains("mes de"),
+            !lower.contains("estamos a ") && !lower.contains("mes de"),
             "default-fallback reply leaked day/month: {rendered:?}"
         );
     }
@@ -491,6 +522,7 @@ mod tests {
 /// run synchronously without pulling `tokio-test` as a dependency.
 /// `execute()` is async but never blocks; running it on a fresh
 /// current-thread runtime is plenty.
+#[cfg(test)]
 mod tokio_test {
     pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -509,6 +541,7 @@ mod tokio_test {
 /// Substring matching is robust enough here: these six suffixes
 /// don't appear in normal conversational Spanish outside of a
 /// time narration, so false positives are negligible.
+#[cfg(test)]
 fn is_time_narration(s: &str) -> bool {
     s.contains("de la mañana")
         || s.contains("de la tarde")

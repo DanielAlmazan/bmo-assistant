@@ -1,0 +1,4 @@
+# Allow the `plugdev` group to read the XVF3800 vendor control interface.
+# This is needed by BMO's read-only speech-energy monitor; it does not grant
+# access to other USB devices and avoids running BMO itself as root.
+SUBSYSTEM=="usb", ATTR{idVendor}=="2886", ATTR{idProduct}=="001a", MODE="0660", GROUP="plugdev"

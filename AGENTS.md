@@ -51,8 +51,10 @@ web/            — Static frontend (HTML/CSS/JS/WASM), BMO animated face, WebRT
 - **NPU is Hailo-10H (ID 1e60:45c4), NOT Hailo-8L.** 40 TOPS via PCIe Gen 3 on M.2.
 - HailoRT SDK (C API only). No Rust crate exists — you must write FFI bindings.
 - Models must be compiled to `.hef` format with Hailo Dataflow Compiler (DFC).
-- The NPU handles vision only: object detection, face recognition, image classification.
-- LLM and TTS run on CPU.
+- **Primary use: vision** (object detection, face recognition, image classification).
+- **Experimental LLM path** (Hailo-10H NPU): `Qwen2-1.5B-Instruct-Function-Calling-v1` HEF via subprocess shim `tools/hailo-bmo-bridge/`. **~4.2 s/turn** with LLMGenerator reuse (commit a895f98). Off by default; enable with `--features hailo-llm` build flag + `LLM_ENGINE=hailo` + `HAILO_LLM_HEF=.../Qwen2-1.5B-Instruct-Function-Calling-v1.hef`. See `docs/hailo-llm-session-2026-07-09.md` for production tuning details.
+- **Production default for LLM**: CPU `Qwen 2.5-3B Q4_K M` via llama-cli subprocess. Hailo LLM kept as `--features hailo-llm` opt-in. See `docs/hailo-llm-plan.md` for the production decision path (FC-v1 was triaged and its chitchat-quality ceiling was documented; CPU 3B is recommended unless latency < 4 s matters more than conversation coherence).
+- TTS runs on CPU (Python sidecar).
 - **Current status**: HailoRT 5.3.0 installed. Module `hailo1x_pci`, device `/dev/h1x-0`, firmware 5.3.0. Python bindings in `scripts/tts_venv` (Python 3.13 venv). Model Zoo GenAI 5.3.0 installed. Firmware path: `/lib/firmware/hailo/hailo10h/`.
 
 ### Python sidecar mandatory for TTS

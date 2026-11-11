@@ -35,13 +35,14 @@ impl Invocation {
         }
     }
 
+    #[cfg(test)]
     pub fn with_max_tokens(mut self, n: u32) -> Self {
         self.max_tokens = n;
         self
     }
 
-    pub fn with_threads(mut self, t: u32) -> Self {
-        self.n_threads = t;
+    pub fn with_context_size(mut self, n: u32) -> Self {
+        self.context_size = n;
         self
     }
 
@@ -58,7 +59,7 @@ impl Invocation {
     /// | `--temp T`                 | sampling temperature                        |
     /// | `-c CONTEXT`               | KV-cache / context window                   |
     /// | `-ngl 0`                   | force CPU (Pi has no working GPU for ggml)  |
-    /// | `-no-cnv`                  | disable auto chat mode (must!)              |
+    /// | `--single-turn`             | exit after one response                     |
     /// | `--no-display-prompt`      | so stdout = completion only                 |
     /// | `-p PROMPT`                | the actual prompt                           |
     pub fn build_args(&self, binary: &Path, model: &Path) -> Vec<OsString> {
@@ -79,7 +80,7 @@ impl Invocation {
             a(&self.context_size.to_string()),
             a("-ngl"),
             a("0"),
-            a("-no-cnv"),
+            a("--single-turn"),
             a("--no-display-prompt"),
             a("-p"),
             a(&self.prompt),
@@ -119,8 +120,8 @@ mod tests {
             .map(|o| o.to_string_lossy().into_owned())
             .collect();
 
-        // Must disable conversation mode for our injection-style prompts.
-        assert!(s.contains(&"-no-cnv".to_string()));
+        // The subprocess must exit after one generated response.
+        assert!(s.contains(&"--single-turn".to_string()));
         // Must not echo the prompt into stdout.
         assert!(s.contains(&"--no-display-prompt".to_string()));
         // Must keep GPU off so we don't pay the offload tax.

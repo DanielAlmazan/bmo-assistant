@@ -31,12 +31,14 @@ pub struct LlamaCppEngine {
     binary: PathBuf,
     model: PathBuf,
     system_prompt: String,
+    context_size: u32,
 }
 
 impl LlamaCppEngine {
     pub fn new(
         model_path: impl Into<PathBuf>,
         system_prompt: String,
+        context_size: usize,
     ) -> Result<Self, LlmError> {
         let binary = PathBuf::from(
             std::env::var("LLAMA_BIN")
@@ -61,6 +63,9 @@ impl LlamaCppEngine {
             binary,
             model,
             system_prompt,
+            context_size: u32::try_from(context_size).map_err(|_| {
+                LlmError::InferenceFailed("llm.context_size exceeds u32::MAX".to_string())
+            })?,
         })
     }
 
@@ -71,8 +76,7 @@ impl LlamaCppEngine {
     fn run(&self, inv: Invocation) -> Result<String, LlmError> {
         let args: Vec<OsString> = inv.build_args(&self.binary, &self.model);
         // `args[0]` is the binary path; Command::new takes it separately.
-        let cmd_argv: Vec<&std::ffi::OsStr> =
-            args.iter().skip(1).map(|o| o.as_os_str()).collect();
+        let cmd_argv: Vec<&std::ffi::OsStr> = args.iter().skip(1).map(|o| o.as_os_str()).collect();
 
         let output = Command::new(&self.binary)
             .args(&cmd_argv)
@@ -126,24 +130,11 @@ impl LlamaCppEngine {
 }
 
 impl LlmEngine for LlamaCppEngine {
-    fn chat(
-        &mut self,
-        user_message: &str,
-        history: &[ChatMessage],
-    ) -> Result<String, LlmError> {
+    fn chat(&mut self, user_message: &str, history: &[ChatMessage]) -> Result<String, LlmError> {
         // Single source of truth for prompt templating lives in `prompt`.
         let prompt = build_chat_prompt(&self.system_prompt, history, Some(user_message));
-        let inv = Invocation::new(prompt);
+        let inv = Invocation::new(prompt).with_context_size(self.context_size);
         self.run(inv)
-    }
-
-    fn complete(&mut self, prompt: &str) -> Result<String, LlmError> {
-        let inv = Invocation::new(prompt);
-        self.run(inv)
-    }
-
-    fn name(&self) -> &str {
-        "llama-cli"
     }
 }
 
@@ -172,8 +163,14 @@ mod tests {
         // just exercise the prompt assembly by patching out the engine
         // internals — see the llm::prompt tests for the real coverage.
         let history = vec![
-            ChatMessage { role: MessageRole::User, content: "Hola".into() },
-            ChatMessage { role: MessageRole::Assistant, content: "Ey".into() },
+            ChatMessage {
+                role: MessageRole::User,
+                content: "Hola".into(),
+            },
+            ChatMessage {
+                role: MessageRole::Assistant,
+                content: "Ey".into(),
+            },
         ];
         let p = build_chat_prompt(&sys(), &history, Some("Dime la hora"));
         assert!(p.contains("<|im_start|>user\nHola<|im_end|>"));

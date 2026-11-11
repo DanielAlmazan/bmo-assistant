@@ -1,23 +1,23 @@
-//! Wake word detection.
+//! Wake-word detection.
 //!
 //! ## Spanish pronunciation
 //! The three wake words MUST use Spanish phonetics:
-//! - "BMO"   → suena "Bimo"  [ˈbi.mo]
-//! - "Hey, BMO" → suena "Hey, Bimo"
-//! - "Oye, BMO" → suena "Oye, Bimo"
+//! - "BMO" → «Bimo» [ˈbi.mo]
+//! - "Hey, BMO" → «Hey, Bimo»
+//! - "Oye, BMO" → «Oye, Bimo»
 //!
-//! ## Engines
-//! - **Porcupine**: Picovoice Porcupine v3 (recommended). Create custom .ppn files
-//!   in the Picovoice Console using Spanish phonetics. Requires `pv_porcupine` crate
-//!   and a free Picovoice developer account (for non-commercial use).
-//! - **OpenWakeWord**: Free alternative, ONNX-based. Train locally with Spanish audio.
-//!
-//! Currently this module provides the trait and a no-op placeholder.
+//! The production engine is OpenWakeWord. It is executed locally in a small
+//! Python worker because its maintained inference API is Python-based. Rust
+//! owns microphone capture and sends it 16-bit, mono, 16 kHz PCM only.
 
-#[cfg(feature = "porcupine")]
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
 
-/// Result of a wake word detection.
+const OPEN_WAKE_WORD_FRAME_SAMPLES: usize = 1_280;
+
+/// Result of a wake-word detection.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WakeWord {
     Bmo,
@@ -26,6 +26,10 @@ pub enum WakeWord {
 }
 
 impl WakeWord {
+    /// All supported wake words, using Spanish pronunciation rules.
+    pub const ALL: [Self; 3] = [Self::Bmo, Self::HeyBmo, Self::OyeBmo];
+
+    /// Human-readable wake-word label.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Bmo => "BMO",
@@ -33,19 +37,30 @@ impl WakeWord {
             Self::OyeBmo => "Oye, BMO",
         }
     }
+
+    /// Return whether a configuration value identifies this wake word.
+    pub fn matches_config(&self, value: &str) -> bool {
+        normalized_wake_word(value).eq(normalized_wake_word(self.as_str()))
+    }
 }
 
-/// Trait for wake word detection engines.
+fn normalized_wake_word(value: &str) -> impl Iterator<Item = char> + '_ {
+    value
+        .chars()
+        .filter(|character| !character.is_whitespace() && *character != ',')
+        .map(|character| character.to_ascii_lowercase())
+}
+
+/// Trait for wake-word detection engines.
 pub trait WakeWordEngine: Send + Sync {
-    /// Process an audio frame (16 kHz, mono, i16 or f32 samples).
-    /// Returns the detected wake word, or None.
+    /// Process 16 kHz mono PCM and return a detection, if any.
     fn process(&mut self, samples: &[i16]) -> Option<WakeWord>;
 
-    /// Reset internal state (e.g. after a detection).
+    /// Reset internal state after a detection.
     fn reset(&mut self);
 }
 
-/// No-op engine for testing without a real wake word detector.
+/// Disabled engine used when local voice activation has not been provisioned.
 pub struct NoopEngine;
 
 impl WakeWordEngine for NoopEngine {
@@ -57,14 +72,12 @@ impl WakeWordEngine for NoopEngine {
 }
 
 /// Test engine that fires on the first speech frame detected by VAD.
-///
-/// Useful for testing the full pipeline without a wake word model.
-/// Set via env `BMO_TEST_MODE=1`.
 pub struct AlwaysOnEngine {
     fired: bool,
 }
 
 impl AlwaysOnEngine {
+    /// Create a one-shot test engine.
     pub fn new() -> Self {
         Self { fired: false }
     }
@@ -72,94 +85,193 @@ impl AlwaysOnEngine {
 
 impl WakeWordEngine for AlwaysOnEngine {
     fn process(&mut self, _samples: &[i16]) -> Option<WakeWord> {
-        if !self.fired {
+        if self.fired {
+            None
+        } else {
             self.fired = true;
             Some(WakeWord::Bmo)
-        } else {
-            None
         }
     }
 
-    fn reset(&mut self) {
-        // Don't reset — stay quiet after first fire to avoid spam
-    }
+    fn reset(&mut self) {}
 }
 
-/// Porcupine-based wake word engine.
-///
-/// ## Setup
-/// 1. Create an account at <https://picovoice.ai/>
-/// 2. Go to Porcupine Console, create 3 custom wake words:
-///    - "Bimo"       (label = "BMO")
-///    - "Hey, Bimo"  (label = "Hey, BMO")
-///    - "Oye, Bimo"  (label = "Oye, BMO")
-/// 3. Use Spanish (es) as the target language for all three.
-/// 4. Download the `.ppn` files.
-/// 5. Place them in `models/wakewords/` or configure the path.
-/// 6. Set `PICOVOICE_ACCESS_KEY` in `secrets.env`.
-///
-/// The bmo-ai Cargo.toml has `pv_porcupine` guarded behind the `porcupine` feature.
-#[cfg(feature = "porcupine")]
-pub struct PorcupineEngine {
-    porcupine: pv_porcupine::Porcupine,
-    keyword_to_word: Vec<WakeWord>,
+/// Local OpenWakeWord engine backed by a persistent Python worker.
+pub struct OpenWakeWordEngine {
+    worker: Mutex<OpenWakeWordWorker>,
+    pending_samples: Vec<i16>,
+    failed: bool,
 }
 
-#[cfg(feature = "porcupine")]
-impl PorcupineEngine {
+impl OpenWakeWordEngine {
+    /// Start the local worker for one custom OpenWakeWord model.
     pub fn new(
-        access_key: &str,
-        keyword_paths: &[std::path::PathBuf],
-        sensitivities: &[f32],
+        python_path: &Path,
+        worker_path: &Path,
+        model_path: &Path,
+        threshold: f32,
     ) -> anyhow::Result<Self> {
-        use anyhow::Context;
+        anyhow::ensure!(
+            python_path.is_file(),
+            "OpenWakeWord Python executable does not exist: {}",
+            python_path.display()
+        );
+        anyhow::ensure!(
+            worker_path.is_file(),
+            "OpenWakeWord worker does not exist: {}",
+            worker_path.display()
+        );
+        anyhow::ensure!(
+            model_path.is_file(),
+            "OpenWakeWord ONNX model does not exist: {}",
+            model_path.display()
+        );
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&threshold),
+            "OpenWakeWord threshold must be in [0, 1]"
+        );
 
-        let porcupine = pv_porcupine::PorcupineBuilder::new_with_keyword_paths(
-            access_key,
-            keyword_paths,
-        )
-        .sensitivities(sensitivities)
-        .init()
-        .context("Failed to initialize Porcupine")?;
+        let python_path = python_path.canonicalize()?;
+        let worker_path = worker_path.canonicalize()?;
+        let model_path = model_path.canonicalize()?;
+        let cache_dir = Path::new("data/cache/openwakeword");
+        std::fs::create_dir_all(cache_dir)?;
+        let cache_dir = cache_dir.canonicalize()?;
 
-        let keyword_to_word = keyword_paths
-            .iter()
-            .map(|p| {
-                let stem = p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
-                match stem {
-                    s if s.contains("Hola_BMO_es") || s.contains("bmo_es") => WakeWord::Bmo,
-                    s if s.contains("Hey_BMO_es") || s.contains("hey_bmo") => WakeWord::HeyBmo,
-                    s if s.contains("Oye_BMO_es") || s.contains("oye_bmo") => WakeWord::OyeBmo,
-                    _ => WakeWord::Bmo,
-                }
-            })
-            .collect();
+        let mut command = Command::new(python_path);
+        command
+            .arg(worker_path)
+            .arg("--model")
+            .arg(model_path)
+            .arg("--threshold")
+            .arg(threshold.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .current_dir(cache_dir);
+        let mut child = command.spawn().map_err(|error| {
+            anyhow::anyhow!("Failed to start local OpenWakeWord worker: {error}")
+        })?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("OpenWakeWord worker stdin is unavailable"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("OpenWakeWord worker stdout is unavailable"))?;
+        let mut worker = OpenWakeWordWorker {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        };
+        worker.wait_until_ready()?;
 
         Ok(Self {
-            porcupine,
-            keyword_to_word,
+            worker: Mutex::new(worker),
+            pending_samples: Vec::with_capacity(OPEN_WAKE_WORD_FRAME_SAMPLES * 2),
+            failed: false,
         })
     }
 }
 
-#[cfg(feature = "porcupine")]
-impl WakeWordEngine for PorcupineEngine {
+impl WakeWordEngine for OpenWakeWordEngine {
     fn process(&mut self, samples: &[i16]) -> Option<WakeWord> {
-        let frame_length = self.porcupine.frame_length();
-        for chunk in samples.chunks(frame_length) {
-            if chunk.len() == frame_length {
-                if let Ok(idx) = self.porcupine.process(chunk) {
-                    if idx >= 0 && (idx as usize) < self.keyword_to_word.len() {
-                        return Some(self.keyword_to_word[idx as usize].clone());
-                    }
+        if self.failed {
+            return None;
+        }
+        self.pending_samples.extend_from_slice(samples);
+        while self.pending_samples.len() >= OPEN_WAKE_WORD_FRAME_SAMPLES {
+            let frame: Vec<i16> = self
+                .pending_samples
+                .drain(..OPEN_WAKE_WORD_FRAME_SAMPLES)
+                .collect();
+            let Ok(mut worker) = self.worker.lock() else {
+                tracing::error!("OpenWakeWord worker lock poisoned; dropping audio frame");
+                continue;
+            };
+            match worker.process_frame(&frame) {
+                Ok(true) => {
+                    self.pending_samples.clear();
+                    return Some(WakeWord::Bmo);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.failed = true;
+                    tracing::error!(%error, "OpenWakeWord worker failed; detector disabled until restart")
                 }
             }
         }
         None
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        self.pending_samples.clear();
+    }
+}
+
+struct OpenWakeWordWorker {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl OpenWakeWordWorker {
+    fn wait_until_ready(&mut self) -> anyhow::Result<()> {
+        let mut response = String::new();
+        let read = self.stdout.read_line(&mut response)?;
+        anyhow::ensure!(read > 0, "OpenWakeWord worker closed stdout during startup");
+        anyhow::ensure!(
+            response.trim() == "READY",
+            "OpenWakeWord worker failed to initialize: {response:?}"
+        );
+        Ok(())
+    }
+
+    fn process_frame(&mut self, samples: &[i16]) -> anyhow::Result<bool> {
+        if let Some(status) = self.child.try_wait()? {
+            anyhow::bail!("OpenWakeWord worker exited unexpectedly: {status}");
+        }
+        let mut bytes = Vec::with_capacity(samples.len() * std::mem::size_of::<i16>());
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        self.stdin.write_all(&bytes)?;
+        self.stdin.flush()?;
+
+        let mut response = String::new();
+        let read = self.stdout.read_line(&mut response)?;
+        anyhow::ensure!(read > 0, "OpenWakeWord worker closed stdout");
+        match response.trim() {
+            "0" => Ok(false),
+            "1" => Ok(true),
+            other => anyhow::bail!("Unexpected OpenWakeWord worker response: {other:?}"),
+        }
+    }
+}
+
+impl Drop for OpenWakeWordWorker {
+    fn drop(&mut self) {
+        if let Err(error) = self.child.kill() {
+            if error.kind() != std::io::ErrorKind::InvalidInput {
+                tracing::warn!(%error, "Failed to stop OpenWakeWord worker");
+            }
+        }
+        if let Err(error) = self.child.wait() {
+            tracing::warn!(%error, "Failed to reap OpenWakeWord worker");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wake_word_configuration_accepts_spanish_forms() {
+        assert!(WakeWord::Bmo.matches_config("BMO"));
+        assert!(WakeWord::HeyBmo.matches_config("Hey BMO"));
+        assert!(WakeWord::OyeBmo.matches_config("Oye, BMO"));
+        assert!(!WakeWord::Bmo.matches_config("Be eme o"));
+    }
 }

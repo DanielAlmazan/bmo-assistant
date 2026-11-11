@@ -3,12 +3,13 @@ use crate::llm::{ConversationManager, LlmEngine};
 use crate::tools::ToolRegistry;
 use crate::tts::TtsClient;
 use std::sync::{Arc, Mutex};
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{RwLock, broadcast, watch};
 
 pub struct AppState {
     pub bmo_state: RwLock<BmoState>,
     pub state_tx: broadcast::Sender<BmoState>,
-    pub conversation: RwLock<Vec<ChatMessage>>,
+    /// Latest JPEG camera frame for local/Tailscale viewers.
+    pub camera_frame_tx: watch::Sender<Option<Arc<[u8]>>>,
 
     /// Optional LLM engine + conversation manager for chat via Web UI.
     pub llm: RwLock<Option<LlmHandle>>,
@@ -25,6 +26,9 @@ pub struct AppState {
     /// runs. Stored as `Arc` (not `RwLock`) because registration is
     /// a startup-time event, not a per-message one.
     pub tools: Arc<ToolRegistry>,
+
+    /// Serializes browser walkie-talkie playback on the HDMI output.
+    pub(crate) walkie_talkie_lock: tokio::sync::Mutex<()>,
 }
 
 pub struct LlmHandle {
@@ -43,14 +47,16 @@ impl AppState {
     /// tools are added).
     pub fn with_tools(tools: Arc<ToolRegistry>) -> Self {
         let (state_tx, _) = broadcast::channel(32);
+        let (camera_frame_tx, _) = watch::channel(None);
         Self {
             bmo_state: RwLock::new(BmoState::Idle),
             state_tx,
-            conversation: RwLock::new(Vec::new()),
+            camera_frame_tx,
             llm: RwLock::new(None),
             tts: RwLock::new(None),
             domotics: RwLock::new(None),
             tools,
+            walkie_talkie_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -84,5 +90,4 @@ pub struct ChatMessage {
 pub enum MessageRole {
     User,
     Assistant,
-    System,
 }

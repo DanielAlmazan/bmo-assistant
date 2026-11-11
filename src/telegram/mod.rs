@@ -8,7 +8,10 @@
 //! | `bot`       | long-polling loop + per-message orchestration            |
 
 pub mod access;
+#[cfg(feature = "hailo-vision")]
+pub mod alerts;
 pub mod commands;
+mod media;
 mod transcribe;
 
 pub mod bot;

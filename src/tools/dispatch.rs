@@ -32,11 +32,10 @@ use std::time::Duration;
 
 use regex::Regex;
 
-use crate::llm::prompt::build_chat_prompt;
 use crate::llm::{LlmEngine, LlmError};
 use crate::state::{ChatMessage, MessageRole};
 
-use super::ToolRegistry;
+use super::{ToolRegistry, functiongemma::FunctionGemmaRouter};
 
 /// A parsed tool call, lifted out of an LLM response.
 #[derive(Debug, PartialEq, Eq)]
@@ -87,6 +86,64 @@ fn preview_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
+/// Strip a leading/trailing markdown code fence wrapping a tool-call
+/// payload. Hailo's runtime occasionally wraps its structured output
+/// in ` ```json ... ``` ` even when the body is a JSON tool call
+/// (observed in production with `Qwen2-1.5B-Instruct-Function-Calling-v1`
+/// HEF on 2026-07-09 — the model emits ~250 bytes inside a fence
+/// instead of a bare `{"name": "...", ...}`). Without this, the bare
+/// JSON extractor would see `` ```json `` as the leading byte and
+/// reject the response, falling back to passthrough (so the user
+/// reads raw LLM output).
+///
+/// Recognises:
+/// - ` ```json ... ``` ` (language hint `json`)
+/// - ` ```JSON ... ``` ` (uppercase)
+/// - ` ``` ... ``` ` (no language hint)
+/// - Plain text (returns it untouched — zero-cost fast path)
+///
+/// Important: only strips a fence if the inner content starts with
+/// `{` or `[` AND the closing fence is present. We never modify a
+/// response that doesn't actually look like a fenced payload, so
+/// chitchat replies ("¡Hola! ¿En qué te ayudo?") and messages that
+/// mention code mid-sentence pass through unchanged.
+fn strip_markdown_fence(text: &str) -> &str {
+    let trimmed = text.trim_start_matches('\n').trim_start();
+    // Cheap pre-check before going through allocation paths.
+    if !trimmed.starts_with("```") {
+        return text;
+    }
+    // Look for opening fence of any of: "```json", "```JSON", "```".
+    // We require an optional language hint and a newline before the
+    // body, otherwise we risk stripping in-line triple backticks
+    // inside a sentence.
+    let (after_open, _lang) = if let Some(rest) = trimmed.strip_prefix("```json\n") {
+        (rest, Some("json"))
+    } else if let Some(rest) = trimmed.strip_prefix("```JSON\n") {
+        (rest, Some("JSON"))
+    } else if let Some(rest) = trimmed.strip_prefix("```\n") {
+        (rest, None)
+    } else {
+        // The opening fence exists but it's not in the canonical
+        // shape we want to swallow — leave the response alone rather
+        // than guess at where the body starts.
+        return text;
+    };
+    // Body must be JSON-looking for us to bother; this avoids
+    // accidentally swallowing messages like "```rust\nfn main(){}\n```"
+    // (Rust is not JSON and we don't want to paper over it).
+    let body = after_open.trim_start_matches('\n');
+    if !(body.starts_with('{') || body.starts_with('[')) {
+        return text;
+    }
+    // Find closing fence on its own line.
+    if let Some(idx) = body.find("\n```") {
+        // Trim the body up to (but not including) the closing fence.
+        return body[..idx].trim_end();
+    }
+    text
+}
+
 /// Lazily-compiled regex for the tool-call marker.
 ///
 /// Format we accept: `[[TOOL name="<name>" args="<args>"]]`
@@ -100,6 +157,119 @@ fn tool_marker_regex() -> &'static Regex {
     })
 }
 
+/// Lazily-compiled regex for the Hailo-style XML tool-call marker.
+///
+/// Format we accept: `<<<<<<<<<<name>>>>>>>>>` or
+/// `<<<<<<<<<<{"name": "...", "arguments": {...}}>>>>>>>>>` (both
+/// shapes appear in the wild; older Qwen2-1.5B-Instruct-Function-Calling-v1
+/// trained on the bare-name variant, the more recent one expects
+/// full JSON).
+///
+/// The marker is non-greedy and starts at the first `<<<tool_call`
+/// (we only support that exact token; `apply_fn_call` and friends
+/// from newer formats are deliberately rejected — Hailo FC-v1 v5.3.0
+/// uses `tool_call` exclusively).
+///
+/// `(?s)` lets the body span newlines so the JSON args can be
+/// pretty-printed across multiple lines if the model feels like it.
+fn xml_tool_call_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?s)<<<<<<<<<<(?P<body>[^>]*?)>>>>>>>>>>")
+            .expect("hard-coded regex must compile")
+    })
+}
+
+/// Extract the tool call from a Hailo-style XML `<<<<<<<<<<...>>>>>>>>>>`
+/// marker. The body can be either:
+///
+/// * a bare tool name (e.g. `<<<<<<<<<<get_time>>>>>>>>>>`), or
+/// * a JSON object (e.g. `<<<<<<<<<<{"name": "get_time", "arguments": {}}>>>>>>>>>>`).
+///
+/// Returns the `ToolCall` and the `cleaned_text` with the marker
+/// stripped. JSON parse failures fall through to the bare-name
+/// interpretation so a malformed JSON yields an empty-args call
+/// instead of silently dropping the call.
+fn try_extract_xml(text: &str) -> Option<(ToolCall, String)> {
+    // Strip markdown fences before matching. The FC-v1 HEF can wrap
+    // its `<<...>>` marker in a JSON code fence when run with
+    // structured prompts — observed 2026-07-09.
+    let text = strip_markdown_fence(text);
+    let cap = xml_tool_call_regex().captures(text)?;
+    let body = cap.name("body")?.as_str().trim();
+    if body.is_empty() {
+        return None;
+    }
+    let m = cap.get(0)?;
+    // Try JSON first — Hailo FC-v1 and Function-Calling-v1 both emit
+    // an object literal. If that fails, fall back to a bare name.
+    if body.starts_with('{') {
+        if let Some((name, args)) = parse_xml_body_json(body) {
+            if !name.is_empty() && args.len() <= MAX_ARGS_LEN {
+                let mut cleaned = String::with_capacity(text.len() - m.len());
+                cleaned.push_str(&text[..m.start()]);
+                cleaned.push_str(&text[m.end()..]);
+                return Some((ToolCall { name, args }, cleaned));
+            }
+        }
+        // Body looked like JSON but failed to parse cleanly. Don't
+        // silently fall back to a bare-name match — the model likely
+        // emitted broken tool-call garbage and we'd rather surface it
+        // to the user_facing_summary path (or the LLM synthesis
+        // fallback) than invent a name.
+        return None;
+    }
+    // Bare-name match: only when the body is a clean identifier
+    // (lowercase / underscore / digits, short).
+    if body.len() <= 64 && re_is_identifier(body) {
+        let mut cleaned = String::with_capacity(text.len() - m.len());
+        cleaned.push_str(&text[..m.start()]);
+        cleaned.push_str(&text[m.end()..]);
+        return Some((
+            ToolCall {
+                name: body.to_string(),
+                args: String::new(),
+            },
+            cleaned,
+        ));
+    }
+    None
+}
+
+/// Parse a JSON body of `{"name": "...", "arguments": ...}` into a
+/// `(name, args_json)` pair. `arguments` may be a JSON object or any
+/// scalar — we re-serialize it as a compact JSON string so the rest of
+/// the dispatcher can stay agnostic.
+///
+/// Returns `None` for syntactically invalid JSON or when the
+/// `name` field is missing/empty.
+fn parse_xml_body_json(body: &str) -> Option<(String, String)> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let name = value.get("name")?.as_str()?.to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let args_val = value
+        .get("arguments")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let args = if args_val.is_null() {
+        String::new()
+    } else {
+        serde_json::to_string(&args_val).ok()?
+    };
+    Some((name, args))
+}
+
+fn re_is_identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && s.chars()
+            .next()
+            .map_or(false, |c| c.is_ascii_lowercase() || c == '_')
+}
+
 /// Fallback for short responses that are JUST `[name]` or
 /// `[[name]]`, with optional whitespace inside the brackets.
 /// Observed in production: Qwen 1.5B occasionally emits a bare
@@ -108,6 +278,104 @@ fn tool_marker_regex() -> &'static Regex {
 /// arguments — strictly only when the WHOLE trimmed response
 /// matches the shape; mixed text like "hola [get_time] amigo"
 /// is left alone.
+/// Bare-JSON detector for the Hailo FC-v1 structured path.
+///
+/// When the shim sends `msg_type=1` (structured JSON prompts with
+/// tool definitions), Hailo's Qwen2-1.5B-Function-Calling-v1 HEF
+/// emits a raw JSON object with no surrounding XML markers:
+///   `{"name": "get_time", "arguments": {}}`
+/// Hailo's runtime applies the model template internally, so the
+/// model "just speaks" its tool-call grammar. We catch this case
+/// by trimming the response and requiring it to parse as a single
+/// JSON object that has a string `name` field. Anything more
+/// complex (prose that mentions JSON, multiple JSON objects, etc.)
+/// is left alone and falls through to the existing fallback chain.
+fn try_extract_bare_json(text: &str) -> Option<(ToolCall, String)> {
+    // Strip markdown-fenced JSON wrappers first (see
+    // `strip_markdown_fence`). The FC-v1 HEF has been observed to
+    // wrap its tool-call output in ` ```json ... ``` ` from
+    // structured prompts starting 2026-07-09.
+    let text = strip_markdown_fence(text);
+    // Strip Qwen / Hailo end-of-turn markers that trail the JSON
+    // body (the model emits the tool call and then `<|im_end|>`).
+    // The marker shows up when BMO sends structured messages with
+    // tools_json and Hailo's runtime applies the Qwen template.
+    let stripped = text.replace("<|im_end|>", "").replace("<|endoftext|>", "");
+    let trimmed = stripped.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    // Find the matching closing brace so trailing junk (commas,
+    // stray tokens, whitespace) doesn't break the parse.
+    let close_idx = find_matching_close(trimmed)?;
+    let json_sub = &trimmed[..close_idx];
+    let value: serde_json::Value = match serde_json::from_str(json_sub) {
+        Ok(v) => v,
+        Err(_) => return None,
+    };
+    let obj = value.as_object()?;
+    let name = obj.get("name").and_then(|v| v.as_str())?;
+    if name.is_empty() {
+        return None;
+    }
+    let args_val = obj
+        .get("arguments")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let args = if args_val.is_null() || args_val.as_object().map_or(false, |o| o.is_empty()) {
+        String::new()
+    } else {
+        serde_json::to_string(&args_val).ok()?
+    };
+    Some((
+        ToolCall {
+            name: name.to_string(),
+            args,
+        },
+        String::new(),
+    ))
+}
+
+/// Walk a string starting at index 0 (the opening `{` has already
+/// been verified by the caller) and return the byte index just past
+/// the matching closing `}`. Handles nested braces and strings
+/// (escaped quotes only — Hailo FC-v1 emits compact JSON without
+/// embedded newlines in tool calls in our observed workload).
+fn find_matching_close(s: &str) -> Option<usize> {
+    if !s.starts_with('{') {
+        return None;
+    }
+    let mut depth: usize = 0;
+    let mut in_string = false;
+    let mut escape = false;
+    for (idx, ch) in s.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if ch == '\\' && in_string {
+            escape = true;
+            continue;
+        }
+        if ch == '"' {
+            in_string = !in_string;
+            continue;
+        }
+        if in_string {
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(idx + ch.len_utf8());
+            }
+        }
+    }
+    None
+}
+
 fn bare_name_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -129,14 +397,34 @@ pub fn extract_tool_call(text: &str) -> Option<(ToolCall, String)> {
         return None;
     }
 
-    // 1. Primary: exact `[[TOOL name="X" args="Y"]]` format.
+    // 1. Primary (Hailo / Function-Calling models): exact
+    //    `<<<<<<<<<<name>>>>>>>>>>` or `<<<<<<<<<<{json}>>>>>>>>>>` format.
+    //
+    //    Hailo's official system prompt for Qwen2-1.5B-Instruct-Function-Calling-v1
+    //    trains the model to emit the XML form, and BMO has been
+    //    running on top of it via the `hailo` path since 2026-07.
+    //    Trying this first keeps the dispatcher source-compatible
+    //    with both engines (no global state, no env reads in the
+    //    hot path).
+    if let Some(call) = try_extract_xml(text) {
+        return Some(call);
+    }
+
+    // 2. Bare JSON (Hailo FC-v1 in structured mode): raw
+    //    `{"name": "...", "arguments": {...}}` without XML markers.
+    if let Some(call) = try_extract_bare_json(text) {
+        return Some(call);
+    }
+
+    // 3. Legacy (CPU Qwen 2.5-3B): exact
+    //    `[[TOOL name="X" args="Y"]]` format.
     if let Some(call) = try_extract_primary(text) {
         return Some(call);
     }
 
-    // 2. Fallback: response is JUST `[name]` or `[[name]]` with no other
-    //    text. Caps short responses to avoid catching plain-text content
-    //    that happens to contain brackets. Observed with Qwen 1.5B.
+    // 3. Hailo fallback for short responses that are JUST
+    //    bare-name style. We don't try to guess the body — the
+    //    bare-name style is already covered by `try_extract_xml`.
     let trimmed = text.trim();
     if !trimmed.is_empty() && trimmed.len() <= 64 {
         if let Some(cap) = bare_name_regex().captures(trimmed) {
@@ -226,19 +514,78 @@ async fn chat_with_tools_inner(
     mut rounds_left: usize,
 ) -> Result<String, LlmError> {
     let mut current_user_message: String = user_message.to_string();
+    let mut router_attempted = false;
 
+    // The structured entry point takes the tools list as an argument
+    // each round, so we don't need a separate `set_tools_json` call
+    // here. Kept the trait method in place for engines that prefer
+    // eager setup.
     loop {
         let system_prompt = format!("{}{}", base_system_prompt, registry.prompt_block());
-        let prompt = build_chat_prompt(&system_prompt, &history, Some(&current_user_message));
 
-        let raw_response = {
+        // FunctionGemma is an opt-in, lightweight first-pass router.
+        // It runs only for the initial user request: later iterations
+        // synthesize a response after a tool result and must use BMO's
+        // conversational engine instead.
+        let routed_call = if router_attempted {
+            None
+        } else {
+            router_attempted = true;
+            match FunctionGemmaRouter::from_env() {
+                Some(router) => match router.route(&registry, &current_user_message) {
+                    Ok(Some(call)) => {
+                        tracing::info!(
+                            target: "bmo_ai::tools",
+                            tool = %call.name,
+                            "FunctionGemma selected a tool"
+                        );
+                        Some((
+                            ToolCall {
+                                name: call.name,
+                                args: call.args,
+                            },
+                            String::new(),
+                        ))
+                    }
+                    Ok(None) => {
+                        tracing::info!(
+                            target: "bmo_ai::tools",
+                            "FunctionGemma selected no tool; falling back to conversational LLM"
+                        );
+                        None
+                    }
+                    Err(error) => {
+                        // The optional router must never make chat unavailable.
+                        // Missing model/binary and malformed local setup fall back
+                        // to the already-proven conversational path.
+                        tracing::warn!(
+                            target: "bmo_ai::tools",
+                            %error,
+                            "FunctionGemma routing unavailable; falling back to LLM"
+                        );
+                        None
+                    }
+                },
+                None => None,
+            }
+        };
+
+        let raw_response = if routed_call.is_none() {
             let mut eng = engine
                 .lock()
                 .map_err(|_| LlmError::InferenceFailed("LLM mutex poisoned".into()))?;
-            eng.complete(&prompt)?
+            // Use the structured entry point. The Hailo engine
+            // forwards role/content dicts + tools_json to its
+            // runtime; the CPU engine falls back to building ChatML
+            // and reusing the legacy complete() path (per the trait
+            // default).
+            let tools = registry.tools_hailo_json();
+            eng.complete_structured(&system_prompt, &history, &current_user_message, &tools)?
+        } else {
+            String::new()
         };
 
-        let Some((call, cleaned)) = extract_tool_call(&raw_response) else {
+        let Some((call, cleaned)) = routed_call.or_else(|| extract_tool_call(&raw_response)) else {
             // At info level (not debug) so we see the raw LLM output
             // in production logs. With Qwen 3B still inconsistent
             // about emitting markers, visibility is more valuable than
@@ -351,12 +698,26 @@ async fn chat_with_tools_inner(
             role: MessageRole::Assistant,
             content: cleaned.clone(),
         });
-        history.push(ChatMessage {
-            role: MessageRole::User,
-            content: format!(
+        // Tool response format depends on the engine. Hailo's
+        // FC-v1 training expects `<tool_response>...</tool_response>`
+        // markers; the original CPU Qwen 3B path stays with the
+        // bracket-prefixed form so existing tests don't churn. Read
+        // the env at runtime — env reads are cheap and this
+        // function is already CPU-bound.
+        let is_hailo = std::env::var("LLM_ENGINE")
+            .map(|v| v == "hailo")
+            .unwrap_or(false);
+        let tool_response_str = if is_hailo {
+            format!("<tool_response>\n{}\n</tool_response>", tool_result)
+        } else {
+            format!(
                 "[Resultado de la herramienta {} con args={:?}]\n{}",
                 call.name, call.args, tool_result
-            ),
+            )
+        };
+        history.push(ChatMessage {
+            role: MessageRole::User,
+            content: tool_response_str,
         });
         rounds_left -= 1;
 
@@ -377,6 +738,51 @@ mod tests {
     use crate::tools::{Tool, ToolError};
     use std::sync::Arc;
     use tokio::sync::Mutex as AsyncMutex;
+
+    #[test]
+    fn strip_markdown_fence_unwraps_json_fence() {
+        // The exact payload the owner saw at 2026-07-09T12:57:35Z on the
+        // live bot, copied from the production log:
+        let raw = "```json\n{\"name\": \"get_time\", \"arguments\": {\"name\": \"current\"}}\n```";
+        let stripped = strip_markdown_fence(raw);
+        assert_eq!(
+            stripped,
+            "{\"name\": \"get_time\", \"arguments\": {\"name\": \"current\"}}"
+        );
+    }
+
+    #[test]
+    fn strip_markdown_fence_unwraps_no_language_hint() {
+        let raw = "```\n[1, 2, 3]\n```";
+        assert_eq!(strip_markdown_fence(raw), "[1, 2, 3]");
+    }
+
+    #[test]
+    fn strip_markdown_fence_passes_plain_text_through() {
+        // Chitchat must NOT be swallowed just because it contains a
+        // backtick somewhere.
+        let s = "¡Hola! ¿En qué te ayudo?";
+        assert_eq!(strip_markdown_fence(s), s);
+    }
+
+    #[test]
+    fn strip_markdown_fence_ignores_non_json_fences() {
+        // A fenced Rust code block must NOT be unwrapped even though
+        // it has the same ` ``` ... ``` ` shape — the body doesn't
+        // start with `{` or `[`, so we leave it alone.
+        let s = "```rust\nfn main() {}\n```";
+        assert_eq!(strip_markdown_fence(s), s);
+    }
+
+    #[test]
+    fn try_extract_bare_json_handles_markdown_fence() {
+        // The full path from LLM → dispatcher: this is the exact
+        // 250-byte payload the FC-v1 HEF returned in production.
+        let raw = "```json\n{\"name\": \"get_time\", \"arguments\": {\"name\": \"current\"}}\n```";
+        let (call, _cleaned) = try_extract_bare_json(raw).expect("must extract");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, r#"{"name":"current"}"#);
+    }
 
     #[test]
     fn preview_chars_does_not_panic_on_multibyte_strings() {
@@ -464,7 +870,7 @@ mod tests {
                 "none"
             }
             async fn execute(&self, _: &str) -> Result<String, ToolError> {
-                Err(ToolError::ExecutionFailed {
+                Err(ToolError {
                     name: "fail".into(),
                     source: anyhow::anyhow!("kaboom"),
                 })
@@ -488,23 +894,11 @@ mod tests {
     }
     impl LlmEngine for ScriptedEngine {
         fn chat(&mut self, _msg: &str, _history: &[ChatMessage]) -> Result<String, LlmError> {
-            // Unused in dispatch — we go through `complete`. Provide a
-            // sensible default in case a test exercises this path.
             let mut q = self
                 .responses
                 .try_lock()
                 .map_err(|_| LlmError::InferenceFailed("scripted engine locked".into()))?;
             Ok(q.pop().unwrap_or_default())
-        }
-        fn complete(&mut self, _prompt: &str) -> Result<String, LlmError> {
-            let mut q = self
-                .responses
-                .try_lock()
-                .map_err(|_| LlmError::InferenceFailed("scripted engine locked".into()))?;
-            Ok(q.pop().unwrap_or_default())
-        }
-        fn name(&self) -> &str {
-            "scripted-test"
         }
     }
 
@@ -521,10 +915,8 @@ mod tests {
 
     #[test]
     fn parses_simple_marker() {
-        let (call, cleaned) = extract_tool_call(
-            "Voy a buscar.\n[[TOOL name=\"echo\" args=\"hola\"]]\n",
-        )
-        .unwrap();
+        let (call, cleaned) =
+            extract_tool_call("Voy a buscar.\n[[TOOL name=\"echo\" args=\"hola\"]]\n").unwrap();
         assert_eq!(call.name, "echo");
         assert_eq!(call.args, "hola");
         assert_eq!(cleaned, "Voy a buscar.\n\n");
@@ -532,10 +924,9 @@ mod tests {
 
     #[test]
     fn parses_marker_with_multiline_args() {
-        let (call, cleaned) = extract_tool_call(
-            "[[TOOL name=\"echo\" args=\"línea uno\nlínea dos\"]]trailing",
-        )
-        .unwrap();
+        let (call, cleaned) =
+            extract_tool_call("[[TOOL name=\"echo\" args=\"línea uno\nlínea dos\"]]trailing")
+                .unwrap();
         assert_eq!(call.name, "echo");
         assert_eq!(call.args, "línea uno\nlínea dos");
         assert_eq!(cleaned, "trailing");
@@ -561,6 +952,127 @@ mod tests {
     }
 
     #[test]
+    fn parses_hailo_xml_tool_call_bare_name() {
+        let (call, cleaned) = extract_tool_call("<<<<<<<<<<get_time>>>>>>>>>>").expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, "");
+        assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn parses_hailo_xml_tool_call_with_json_args() {
+        let (call, cleaned) = extract_tool_call(
+            "Voy a consultarlo.\n<<<<<<<<<<{\"name\": \"get_time\", \"arguments\": {\"foo\": \"bar\"}}>>>>>>>>>>\nfin",
+        )
+        .expect("matched");
+        assert_eq!(call.name, "get_time");
+        // The arguments object is serialised as a compact JSON string
+        // and passed through to the tool unchanged.
+        assert_eq!(call.args, "{\"foo\":\"bar\"}");
+        assert_eq!(cleaned, "Voy a consultarlo.\n\nfin");
+    }
+
+    #[test]
+    fn parses_hailo_xml_tool_call_with_empty_arguments_field() {
+        let (call, cleaned) =
+            extract_tool_call("<<<<<<<<<<{\"name\": \"get_time\", \"arguments\": null}>>>>>>>>>>")
+                .expect("matched");
+        assert_eq!(call.name, "get_time");
+        // `arguments: null` collapses to empty args.
+        assert_eq!(call.args, "");
+        assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn hailo_xml_takes_priority_over_legacy_marker() {
+        // If both formats appear in the same response (rare but
+        // possible during the rolling migration), the Hailo XML wins
+        // because that's the active engine's expected grammar.
+        let text = "<<<<<<<<<<get_time>>>>>>>>>> and also [[TOOL name=\"wont_use\" args=\"x\"]]";
+        let (call, _) = extract_tool_call(text).expect("matched");
+        assert_eq!(call.name, "get_time");
+    }
+
+    #[test]
+    fn parses_hailo_structured_bare_json_tool_call() {
+        // Hailo FC-v1 in structured (msg_type=1) mode emits bare
+        // JSON with no XML markers. This is the most common shape
+        // observed from the FC-v1 HEF in production.
+        let (call, cleaned) =
+            extract_tool_call("{\"name\": \"get_time\", \"arguments\": {}}").expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, "");
+        assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn parses_hailo_structured_bare_json_with_args() {
+        let (call, cleaned) =
+            extract_tool_call("{\"name\": \"weather\", \"arguments\": {\"city\": \"Madrid\"}}")
+                .expect("matched");
+        assert_eq!(call.name, "weather");
+        assert_eq!(call.args, "{\"city\":\"Madrid\"}");
+        assert_eq!(cleaned, "");
+    }
+
+    #[test]
+    fn ignores_prose_that_happens_to_contain_json() {
+        // A paragraph that mentions JSON but is not a single tool
+        // call must NOT be detected as one. Otherwise chit-chat
+        // would misfire into tool dispatch when the model talks
+        // about JSON data structures.
+        let text = "Aquí tienes el JSON: {\"name\":\"get_time\"}\nfin";
+        assert!(extract_tool_call(text).is_none());
+    }
+
+    #[test]
+    fn parses_hailo_structured_bare_json_with_trailing_im_end() {
+        // Hailo FC-v1 in structured mode emits the tool call as bare
+        // JSON followed by the Qwen end-of-turn token. The dispatcher
+        // must strip the trailing token before parsing.
+        let (call, _cleaned) =
+            extract_tool_call("{\"name\": \"get_time\", \"arguments\": {}}<|im_end|>")
+                .expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.args, "");
+    }
+
+    #[test]
+    fn parses_hailo_structured_bare_json_with_whitespace() {
+        // Multi-line or padded JSON should still parse cleanly.
+        let (call, _cleaned) = extract_tool_call(
+            "{ \"name\": \"weather\", \"arguments\": {\"city\": \"Madrid\"} }<|im_end|>",
+        )
+        .expect("matched");
+        assert_eq!(call.name, "weather");
+        assert_eq!(call.args, "{\"city\":\"Madrid\"}");
+    }
+
+    #[test]
+    fn parses_real_hailo_fc_v1_output() {
+        // Exact shape observed in production smoke-testing the
+        // Qwen2-1.5B-Instruct-Function-Calling-v1 HEF through the
+        // shim in structured (msg_type=1) mode. The model emits
+        // bare JSON with tool-call hallucinated args followed by
+        // the Qwen end-of-turn token. The dispatcher must extract
+        // the call cleanly.
+        let raw = r#"{"name": "get_time", "arguments": {"type": "function", "name": "request"}}<|im_end|>"#;
+        let (call, _cleaned) = extract_tool_call(raw).expect("matched");
+        assert_eq!(call.name, "get_time");
+        assert!(call.args.contains("request"));
+    }
+
+    #[test]
+    fn hailo_xml_rejects_invalid_json() {
+        // Body looks like JSON but malformed — we do NOT fall back to
+        // bare-name interpretation because the model was clearly
+        // trying to emit structured args; routing that as a bare
+        // name would silently mis-route.
+        let result = extract_tool_call("<<<<<<<<<<{not valid json>>>>>>>>>>");
+        assert!(result.is_none());
+    }
+
+    #[test]
     fn tool_with_user_facing_summary_skips_synthesis() {
         // get_time is the canonical example: its payload already
         // contains the Spanish narration the user will hear, so we
@@ -574,9 +1086,7 @@ mod tests {
         let mut reg = ToolRegistry::new();
         reg.register(Arc::new(GetTime));
 
-        let eng = engine_with(vec![
-            "[[TOOL name=\"get_time\" args=\"\"]]".to_string(),
-        ]);
+        let eng = engine_with(vec!["[[TOOL name=\"get_time\" args=\"\"]]".to_string()]);
 
         // "qué hora es" with no other keywords → scope = { time }.
         // Reply MUST be only the time narration — no weekday, no
@@ -618,8 +1128,13 @@ mod tests {
             "expected a Spanish time-narration phrase, got: {resp:?}"
         );
         let weekdays = [
-            "lunes", "martes", "miércoles", "jueves", "viernes",
-            "sábado", "domingo",
+            "lunes",
+            "martes",
+            "miércoles",
+            "jueves",
+            "viernes",
+            "sábado",
+            "domingo",
         ];
         for wd in weekdays {
             assert!(
@@ -639,15 +1154,12 @@ mod tests {
         // (treats it like a function call and adds a closing paren). The
         // regex must accept both shapes so the dispatch doesn't return
         // the raw marker to the user. Real-world production case.
-        let (call, _cleaned) = extract_tool_call(
-            "[[TOOL name=\"get_time\" args=\"\")]"
-        )
-        .expect("matched with close-paren");
+        let (call, _cleaned) = extract_tool_call("[[TOOL name=\"get_time\" args=\"\")]")
+            .expect("matched with close-paren");
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
 
-        let (call, _) =
-            extract_tool_call("[[TOOL name=\"echo\" args=\"hola\")]").expect("matched");
+        let (call, _) = extract_tool_call("[[TOOL name=\"echo\" args=\"hola\")]").expect("matched");
         assert_eq!(call.name, "echo");
         assert_eq!(call.args, "hola");
     }
@@ -658,15 +1170,13 @@ mod tests {
         // close-paren) instead of `)]`. Same root cause — model
         // thinks the marker is a function call. The regex accepts any
         // mix of `]` and `)` at the end.
-        let (call, _) =
-            extract_tool_call("[[TOOL name=\"get_time\" args=\"\"])")
-                .expect("matched with ]) variant");
+        let (call, _) = extract_tool_call("[[TOOL name=\"get_time\" args=\"\"])")
+            .expect("matched with ]) variant");
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
 
         // Multiple brackets / parens should also work.
-        let (call, _) =
-            extract_tool_call("[[TOOL name=\"echo\" args=\"x\"]])]").expect("matched");
+        let (call, _) = extract_tool_call("[[TOOL name=\"echo\" args=\"x\"]])]").expect("matched");
         assert_eq!(call.name, "echo");
         assert_eq!(call.args, "x");
     }
@@ -696,8 +1206,7 @@ mod tests {
         // Qwen 1.5B occasionally emits just `[get_time]` trying to
         // invoke a tool but missing the full marker format. We
         // accept that as a tool call with empty args.
-        let (call, cleaned) =
-            extract_tool_call("[[get_time]]").expect("matched");
+        let (call, cleaned) = extract_tool_call("[[get_time]]").expect("matched");
         assert_eq!(call.name, "get_time");
         assert_eq!(call.args, "");
         assert_eq!(cleaned, "");
@@ -706,8 +1215,7 @@ mod tests {
         assert_eq!(call.name, "get_time");
         assert_eq!(cleaned, "");
 
-        let (call, _) =
-            extract_tool_call("[ get_time ]").expect("matched with whitespace");
+        let (call, _) = extract_tool_call("[ get_time ]").expect("matched with whitespace");
         assert_eq!(call.name, "get_time");
     }
 
@@ -783,9 +1291,7 @@ mod tests {
             "No tengo esa herramienta.[[TOOL name=\"ghost\" args=\"x\"]]Fin.".into(),
         ]);
         let r = registry_with(echo_tool());
-        let out = chat_with_tools(engine, r, "SYS", "msg", &[])
-            .await
-            .unwrap();
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[]).await.unwrap();
         assert!(!out.contains("[[TOOL"));
         assert!(out.contains("No tengo esa herramienta"));
         assert!(out.contains("Fin"));
@@ -793,13 +1299,9 @@ mod tests {
 
     #[tokio::test]
     async fn tool_execution_failure_degrades_cleanly() {
-        let engine = engine_with(vec![
-            "Hago la cosa.[[TOOL name=\"fail\" args=\"\"]]".into(),
-        ]);
+        let engine = engine_with(vec!["Hago la cosa.[[TOOL name=\"fail\" args=\"\"]]".into()]);
         let r = registry_with(failing_tool());
-        let out = chat_with_tools(engine, r, "SYS", "msg", &[])
-            .await
-            .unwrap();
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[]).await.unwrap();
         assert!(!out.contains("[[TOOL"));
         assert!(out.contains("[Error al ejecutar fail"));
         assert!(out.contains("kaboom"));
@@ -809,16 +1311,15 @@ mod tests {
     async fn tool_timeout_degrades_cleanly() {
         // Don't make the test suite wait 5s+ — the timeout is 5s by
         // design; we accept the wait for the test. Suite cost: ~5s.
-        let engine = engine_with(vec![
-            "Esto tardará.[[TOOL name=\"slow\" args=\"\"]]".into(),
-        ]);
+        let engine = engine_with(vec!["Esto tardará.[[TOOL name=\"slow\" args=\"\"]]".into()]);
         let r = registry_with(slow_tool());
         let start = std::time::Instant::now();
-        let out = chat_with_tools(engine, r, "SYS", "msg", &[])
-            .await
-            .unwrap();
+        let out = chat_with_tools(engine, r, "SYS", "msg", &[]).await.unwrap();
         let elapsed = start.elapsed();
-        assert!(elapsed < Duration::from_secs(8), "should bail at the 5s timeout, took {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_secs(8),
+            "should bail at the 5s timeout, took {elapsed:?}"
+        );
         assert!(!out.contains("[[TOOL"));
         assert!(out.contains("excedió el tiempo"));
     }

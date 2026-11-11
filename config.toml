@@ -1,14 +1,33 @@
 wake_words = ["BMO", "Hey, BMO", "Oye, BMO"]
 
+[wake_word]
+# Para activar escucha real, instala OpenWakeWord en el venv persistente y
+# provisiona el modelo ONNX local; no necesita claves ni red durante ejecución.
+engine = "disabled"
+openwakeword_python_path = "scripts/venv_wakeword/bin/python"
+openwakeword_worker_path = "scripts/openwakeword_worker.py"
+openwakeword_model_path = "models/wakewords/bmo_es.onnx"
+sensitivity = 0.65
+
 [audio]
 input_device = ""          # vacío = dispositivo por defecto
 output_device = ""
 sample_rate = 16000
 channels = 1
 vad_threshold = 0.05
+# Solo acepta «Bimo» al inicio de una intervención, después de una pausa.
+wake_word_min_silence_ms = 700
+wake_word_detection_window_ms = 1200
+
+[audio.respeaker_vad]
+# El VAD local siempre es el respaldo. Actívalo tras instalar la regla udev
+# documentada para que el servicio pueda leer el control USB sin sudo.
+enabled = false
+minimum_energy = 0.0
+poll_interval_ms = 200
 
 [server]
-host = "0.0.0.0"
+host = "127.0.0.1"          # Tailscale Serve publica HTTPS privado
 port = 8080
 web_dir = "web"
 
@@ -22,13 +41,20 @@ sidecar_url = "http://127.0.0.1:5005"
 
 [vision]
 camera_device = "/dev/video0"
+# Si bmo-camera ya posee la CSI, usar `BMO_CAMERA_SOURCE=udp` para consumir
+# su relay MPEG-TS en 127.0.0.1:5600 sin abrir la cámara por segunda vez.
 model_dir = "models"
-object_model = "yolov8.hef"
+object_model = "hailo/yolov8s-coco.hef"
 face_model = "face_detection.hef"
+enabled = true
+camera_fps = 5
+cat_confidence = 0.35
+cat_enter_frames = 2
+cat_exit_frames = 10
 
 [telegram]
 # bot_token se carga desde secrets.env
 
 [llm]
-model_path = "/tmp/bmo-ai/models/qwen2.5-1.5b-q4km.gguf"
+model_path = "/home/bmo/bmo-ai/models/qwen2.5-3b-q4km.gguf"
 context_size = 4096

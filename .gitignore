@@ -12,6 +12,7 @@
 
 # Python venvs
 /scripts/*_venv/
+/scripts/venv_wakeword/
 
 # Node: pnpm only (per AGENTS.md)
 node_modules/
@@ -21,6 +22,9 @@ node_modules/
 /data/run/
 /data/logs/
 /data/cache/
+/data/live/
+/data/recording-benchmark/
+/data/recordings/
 # HA Supervised deprecated per TODO
 /data/homeassistant/
 # eWeLink cloud API closed per TODO
@@ -29,9 +33,14 @@ node_modules/
 # Throwaway debug recordings and logs
 *.wav
 *.log
+:memory:.ses
+
+# Local one-off scripts
+/llamada_*.sh
 
 # External binaries (regenerable from build-deps)
 /tools/llama-cli
+/tools/llama-cli.*
 /tools/piper/piper/
 
 # Build deps archives and extracted sources
@@ -45,3 +54,4 @@ node_modules/
 
 # Throwaway archives (per-session scratch kept for reference)
 /build-deps/_archive_*/
+/.dev-scratch/

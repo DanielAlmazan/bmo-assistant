@@ -36,9 +36,8 @@ impl SpeechToTextEngine for WhisperStt {
             return Ok(String::new());
         }
 
-        let mut params = whisper_rs::FullParams::new(
-            whisper_rs::SamplingStrategy::Greedy { best_of: 1 },
-        );
+        let mut params =
+            whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
 
         // Configure language
         if let Some(lang) = language {
@@ -70,9 +69,5 @@ impl SpeechToTextEngine for WhisperStt {
         }
 
         Ok(text.trim().to_string())
-    }
-
-    fn name(&self) -> &str {
-        "whisper"
     }
 }

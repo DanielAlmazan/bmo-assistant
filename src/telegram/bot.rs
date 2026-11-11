@@ -10,14 +10,37 @@
 //! All real logic lives in those modules. This file is a state machine:
 //! receive a message, classify the intent, dispatch, reply.
 
-use std::sync::Arc;
+use std::{process::Stdio, sync::Arc};
 
-use teloxide::{prelude::*, types::{InputFile, ReplyParameters}};
+use teloxide::{
+    prelude::*,
+    types::{InputFile, ReplyParameters},
+};
 
 use crate::state::AppState;
 
+/// Strip end-of-turn tokens and stray markers that should never reach
+/// the user. The Hailo FC-v1 HEF emits `<|im_end|>` (Qwen ChatML)
+/// and the legacy CPU path emits `<|endoftext|>` (GPT-2 style); both
+/// are decoded as literal strings when the LLM doesn't trip the tool
+/// extractor and gets passed straight through to Telegram. Same goes
+/// for the surrounding `<<<...>>>` brackets if the model emits them.
+///
+/// Centralised here so every reply_text / reply_voice path gets the
+/// same cleaning — cheaper than trusting every call-site.
+fn clean_user_visible(text: &str) -> String {
+    let cleaned = text
+        .replace("<|im_end|>", "")
+        .replace("<|endoftext|>", "")
+        .replace("<|im_start|>", "")
+        .trim()
+        .to_string();
+    cleaned
+}
+
 use super::access::is_allowed;
 use super::commands::parse_switch_command;
+use super::media::TelegramMediaFiles;
 use super::transcribe::resolve_message_text;
 
 /// Send `text` as a reply that Telegram renders cited on `msg`.
@@ -33,11 +56,7 @@ use super::transcribe::resolve_message_text;
 /// level: if the original message is somehow unknown (race with
 /// delete, very long polling delay), we still want the reply to
 /// reach the user.
-async fn reply_text(
-    bot: &Bot,
-    msg: &Message,
-    text: impl Into<String>,
-) -> ResponseResult<Message> {
+async fn reply_text(bot: &Bot, msg: &Message, text: impl Into<String>) -> ResponseResult<Message> {
     bot.send_message(msg.chat.id, text)
         .reply_parameters(ReplyParameters::new(msg.id))
         .await
@@ -69,7 +88,10 @@ impl TelegramBot {
             std::env::var("WHISPER_MODEL")
                 .unwrap_or_else(|_| "/home/bmo/bmo-ai/models/ggml-small.bin".to_string()),
         );
-        Self { state, whisper_model }
+        Self {
+            state,
+            whisper_model,
+        }
     }
 
     pub async fn run(self) -> anyhow::Result<()> {
@@ -79,7 +101,13 @@ impl TelegramBot {
             return Ok(());
         }
 
-        let bot = Bot::new(&token);
+        // This host advertises IPv6 but currently has no working IPv6 route
+        // to Telegram. Keep the bot responsive by binding its client to IPv4.
+        let client = teloxide::net::default_reqwest_settings()
+            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+            .timeout(std::time::Duration::from_secs(40))
+            .build()?;
+        let bot = Bot::with_client(&token, client);
         tracing::info!("Telegram bot polling...");
 
         let mut offset: i32 = 0;
@@ -105,9 +133,7 @@ impl TelegramBot {
                 offset = (update.id.0 as i32).saturating_add(1);
 
                 if let UpdateKind::Message(msg) = update.kind {
-                    if let Err(e) =
-                        self.handle_message(&bot, msg).await
-                    {
+                    if let Err(e) = self.handle_message(&bot, msg).await {
                         tracing::warn!("Telegram: handle_message: {e}");
                     }
                 }
@@ -118,22 +144,19 @@ impl TelegramBot {
     /// Handle a single Telegram message: allowlist check, resolve text,
     /// route to (1) device control, (2) LLM, and respond with text +
     /// optional voice note.
-    async fn handle_message(
-        &self,
-        bot: &Bot,
-        msg: Message,
-    ) -> anyhow::Result<()> {
+    async fn handle_message(&self, bot: &Bot, msg: Message) -> anyhow::Result<()> {
         let chat_id = msg.chat.id;
-        let user = msg.from().map(|u| u.id.0 as i64).unwrap_or(0);
+        let user = msg.from.as_ref().map(|user| user.id.0 as i64).unwrap_or(0);
+
+        tracing::info!("Telegram update from {} in chat {}", user, chat_id.0);
 
         // Allowlist — reply early with denial if blocked.
         if !is_allowed(user) {
-            tracing::warn!(
-                "Telegram: blocked user {} (chat {})",
-                user,
-                chat_id.0
-            );
-            let _ = reply_text(bot, &msg, "Acceso denegado. Este bot es privado.").await;
+            tracing::warn!("Telegram: blocked user {} (chat {})", user, chat_id.0);
+            if let Err(error) = reply_text(bot, &msg, "Acceso denegado. Este bot es privado.").await
+            {
+                tracing::warn!(%error, "failed to send Telegram access denial");
+            }
             return Ok(());
         }
 
@@ -141,37 +164,49 @@ impl TelegramBot {
         let text = match resolve_message_text(bot, &msg, &self.whisper_model).await {
             Ok(Some(t)) => t,
             Ok(None) => {
-                let _ = reply_text(bot, &msg, "Tipo de mensaje no soportado.").await;
+                if let Err(error) = reply_text(bot, &msg, "Tipo de mensaje no soportado.").await {
+                    tracing::warn!(%error, "failed to send Telegram unsupported-message reply");
+                }
                 return Ok(());
             }
             Err(e) => {
                 tracing::warn!("Telegram: resolve_text error: {e}");
-                let _ = reply_text(bot, &msg, "Error procesando el audio. Intenta de nuevo.").await;
+                if let Err(error) =
+                    reply_text(bot, &msg, "Error procesando el audio. Intenta de nuevo.").await
+                {
+                    tracing::warn!(%error, "failed to send Telegram audio-error reply");
+                }
                 return Ok(());
             }
         };
 
         tracing::info!(
-            "Telegram msg from {}: {}",
+            "Telegram msg from {} in chat {}: {}",
             user,
+            chat_id.0,
             &text[..text.len().min(50)]
         );
 
         // Quick-help command.
-        if text == "/start" {
-            let _ = reply_text(bot, &msg, "¡Hola! Soy BMO. Pregúntame lo que quieras.").await;
+        if text == "/start" || text == "/start@bmo_ejemplo_bot" {
+            if let Err(error) =
+                reply_text(bot, &msg, "¡Hola! Soy BMO. Pregúntame lo que quieras.").await
+            {
+                tracing::warn!(%error, "failed to send Telegram greeting");
+            }
             return Ok(());
         }
 
-        let _ = bot
+        if let Err(error) = bot
             .send_chat_action(chat_id, teloxide::types::ChatAction::Typing)
-            .await;
+            .await
+        {
+            tracing::warn!(%error, "failed to send Telegram typing action");
+        }
 
         // 1. Try direct domotic control (intercept before LLM).
         if let Some(domotics) = self.state.domotics.read().await.clone() {
-            if let Some((on, name)) =
-                parse_switch_command(&text, domotics.clone()).await
-            {
+            if let Some((on, name)) = parse_switch_command(&text, domotics.clone()).await {
                 tracing::info!(
                     "Telegram device control: {} {}",
                     name,
@@ -180,7 +215,10 @@ impl TelegramBot {
                 match domotics.set(&name, on).await {
                     Ok(_) => {
                         let verb = if on { "Encendido" } else { "Apagado" };
-                        let _ = reply_text(bot, &msg, format!("✓ {verb}: {name}")).await;
+                        if let Err(error) = reply_text(bot, &msg, format!("✓ {verb}: {name}")).await
+                        {
+                            tracing::warn!(%error, "failed to send Telegram device-control reply");
+                        }
                         return Ok(());
                     }
                     Err(e) => tracing::warn!("device control failed: {e}"),
@@ -195,61 +233,87 @@ impl TelegramBot {
         // (get_time, web_search, etc.) get executed. With an empty
         // tool registry this is identical to `engine.chat`.
         let response = if let Some(handle) = self.state.llm.read().await.as_ref() {
-            let history = handle.conv.lock().unwrap().history().to_vec();
-            let system_prompt = handle.conv.lock().unwrap().system_prompt().to_string();
-            let user_msg = text.clone();
-            match crate::tools::dispatch::chat_with_tools(
-                handle.engine.clone(),
-                self.state.tools.clone(),
-                &system_prompt,
-                &user_msg,
-                &history,
-            )
-            .await
-            {
-                Ok(r) => {
-                    let mut conv = handle.conv.lock().unwrap();
-                    conv.add_user_message(text.clone());
-                    conv.add_assistant_message(r.clone());
-                    r
+            let system_prompt = {
+                match handle.conv.lock() {
+                    Ok(conversation) => Ok(conversation.system_prompt().to_string()),
+                    Err(error) => Err(error.to_string()),
                 }
-                Err(e) => {
-                    tracing::error!("LLM error: {e}");
-                    "Error al procesar tu mensaje. Intenta de nuevo.".to_string()
+            };
+            match system_prompt {
+                Ok(system_prompt) => {
+                    let user_msg = text.clone();
+                    match crate::tools::dispatch::chat_with_tools(
+                        handle.engine.clone(),
+                        self.state.tools.clone(),
+                        &system_prompt,
+                        &user_msg,
+                        &[],
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(error) => {
+                            tracing::error!(%error, "LLM error");
+                            "Error al procesar tu mensaje. Intenta de nuevo.".to_string()
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "Telegram stateless context lock poisoned");
+                    "Error interno de conversación. Intenta de nuevo.".to_string()
                 }
             }
         } else {
             "LLM no disponible.".to_string()
         };
 
-        let _ = reply_text(bot, &msg, &response).await;
+        if let Err(error) = reply_text(bot, &msg, clean_user_visible(&response)).await {
+            tracing::warn!(%error, "failed to send Telegram text reply");
+        }
 
         // 3. Optional voice note.
         if let Some(tts) = self.state.tts.read().await.as_ref() {
-            if let Ok(wav) = tts.synthesize(&response).await {
-                let wav_path =
-                    std::env::temp_dir().join(format!("tg_{}.wav", chat_id.0));
-                let ogg_path = wav_path.with_extension("ogg");
-                let _ = std::fs::write(&wav_path, &wav);
-                let _ = std::process::Command::new("ffmpeg")
-                    .args([
-                        "-y",
-                        "-v",
-                        "error",
-                        "-i",
-                        wav_path.to_str().unwrap_or(""),
-                        "-c:a",
-                        "libopus",
-                        "-b:a",
-                        "16k",
-                        ogg_path.to_str().unwrap_or(""),
-                    ])
-                    .output();
-                if ogg_path.exists() {
-                    let _ = reply_voice(bot, &msg, &ogg_path).await;
-                    let _ = std::fs::remove_file(&ogg_path);
+            match tts.synthesize(&response).await {
+                Ok(wav) => {
+                    let media = TelegramMediaFiles::new("outgoing", chat_id.0, msg.id.0)
+                        .await
+                        .map_err(|error| anyhow::anyhow!("create Telegram media cache: {error}"))?;
+                    if let Err(error) = tokio::fs::write(media.wav_path(), &wav).await {
+                        tracing::warn!(%error, "failed to write Telegram TTS WAV");
+                        return Ok(());
+                    }
+
+                    match tokio::process::Command::new("ffmpeg")
+                        .arg("-y")
+                        .arg("-v")
+                        .arg("error")
+                        .arg("-i")
+                        .arg(media.wav_path())
+                        .arg("-c:a")
+                        .arg("libopus")
+                        .arg("-b:a")
+                        .arg("16k")
+                        .arg(media.ogg_path())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .await
+                    {
+                        Ok(status) if status.success() => {
+                            if let Err(error) = reply_voice(bot, &msg, media.ogg_path()).await {
+                                tracing::warn!(%error, "failed to send Telegram voice reply");
+                            }
+                        }
+                        Ok(status) => tracing::warn!(
+                            %status,
+                            "ffmpeg failed to encode Telegram voice reply"
+                        ),
+                        Err(error) => {
+                            tracing::warn!(%error, "failed to launch ffmpeg for Telegram voice reply")
+                        }
+                    }
                 }
-                let _ = std::fs::remove_file(&wav_path);
+                Err(error) => tracing::warn!(%error, "Telegram TTS synthesis failed"),
             }
         }
 

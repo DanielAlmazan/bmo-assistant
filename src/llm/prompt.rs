@@ -76,10 +76,6 @@ pub fn build_chat_prompt(
                 p.push_str(&msg.content);
                 p.push_str(ASSISTANT_CLOSE);
             }
-            MessageRole::System => {
-                // System messages in history are merged at the top; we
-                // intentionally don't inject duplicates.
-            }
         }
     }
 
@@ -95,17 +91,12 @@ pub fn build_chat_prompt(
 
 /// Worst-case pre-allocation hint so the buffer doesn't double its size
 /// during construction on long histories.
-fn estimate_len(
-    system: &str,
-    history: &[ChatMessage],
-    current_user: Option<&str>,
-) -> usize {
+fn estimate_len(system: &str, history: &[ChatMessage], current_user: Option<&str>) -> usize {
     let mut n = SYSTEM_OPEN.len() + system.len() + SYSTEM_CLOSE.len() + ASSISTANT_OPEN.len();
     for msg in history {
         n += match msg.role {
             MessageRole::User => USER_OPEN.len() + USER_CLOSE.len(),
             MessageRole::Assistant => ASSISTANT_OPEN.len() + ASSISTANT_CLOSE.len(),
-            MessageRole::System => 0,
         };
         n += msg.content.len();
     }
@@ -124,10 +115,16 @@ mod tests {
         BMO_SYSTEM_PROMPT
     }
     fn user(s: &str) -> ChatMessage {
-        ChatMessage { role: MessageRole::User, content: s.into() }
+        ChatMessage {
+            role: MessageRole::User,
+            content: s.into(),
+        }
     }
     fn asst(s: &str) -> ChatMessage {
-        ChatMessage { role: MessageRole::Assistant, content: s.into() }
+        ChatMessage {
+            role: MessageRole::Assistant,
+            content: s.into(),
+        }
     }
 
     /// Pin the high-level persona so a typo or rephrase is a noisy
@@ -135,8 +132,14 @@ mod tests {
     #[test]
     fn parse_persona_is_adventure_time_bmo() {
         let p = BMO_SYSTEM_PROMPT;
-        assert!(p.contains("Hora de Aventuras"), "persona should reference Adventure Time");
-        assert!(p.contains("Finn y Jake"), "persona should reference BMO's housemates");
+        assert!(
+            p.contains("Hora de Aventuras"),
+            "persona should reference Adventure Time"
+        );
+        assert!(
+            p.contains("Finn y Jake"),
+            "persona should reference BMO's housemates"
+        );
         assert!(p.contains("BMO"), "should self-identify as BMO");
         assert!(
             p.contains("1-3 frases"),
@@ -191,13 +194,9 @@ mod tests {
     }
 
     #[test]
-    fn system_role_history_messages_are_skipped() {
-        let h = vec![
-            ChatMessage { role: MessageRole::System, content: "ignore me".into() },
-            user("Hola"),
-        ];
+    fn history_contains_only_user_and_assistant_messages() {
+        let h = vec![user("Hola"), asst("Ey")];
         let p = build_chat_prompt(bmo(), &h, None);
-        assert!(!p.contains("ignore me"));
         assert!(p.contains("<|im_start|>user\nHola<|im_end|>\n"));
     }
 

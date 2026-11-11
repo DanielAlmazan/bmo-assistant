@@ -1,0 +1,2 @@
+# Kept separate from TTS: OpenWakeWord 0.6.0 requires Python 3.11 on the RPi.
+openwakeword==0.6.0

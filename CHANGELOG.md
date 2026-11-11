@@ -1,5 +1,195 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-11 — Directo de baja latencia y histéresis de gatos
+
+### Cámara y directo
+
+- El directo pasó de ~30 s a unos pocos segundos de retraso. Causa: la salida
+  MPEG-TS de `rpicam-vid` traía DTS repetidos o decrecientes; ffmpeg parcheaba
+  cada frame (`Non-monotonous DTS`) y retenía el vídeo al intercalarlo con el
+  audio, acumulando ~12–15 s antes de servir los segmentos.
+- `bmo_camera_recorder.sh` resella el vídeo con el reloj de pared al llegar
+  (`-use_wallclock_as_timestamps`), igual que el audio de PulseAudio, y quita
+  `asetpts=N/SR/TB`.
+- Segmentos HLS de 1 s con `EXT-X-PROGRAM-DATE-TIME`, que permite medir el
+  retraso real del contenido.
+- El relay UDP para visión sale directamente del `tee` principal en vez de
+  releer la playlist HLS: un proceso menos y visión casi en tiempo real.
+- ffmpeg registra solo errores. El aviso por frame había inflado
+  `data/logs/bmo-camera.log` hasta 20 GB.
+- `/live` usa `lowLatencyMode` de hls.js, sincroniza a 1,5 s del borde y salta
+  al directo al cargar.
+- La Pi 5 no tiene codificador H.264 por hardware: `rpicam-vid` usa `libx264`
+  (~70 % de un núcleo a 1920×1440@25).
+
+### Visión
+
+- `PresenceGate` aplica `cat_enter_frames` y `cat_exit_frames`: exige
+  detecciones consecutivas para entrar y salir, sin alertas por frames sueltos.
+
+### Pendiente
+
+- El audio del directo va ~3 s desfasado respecto al vídeo (sin medir aún).
+- `.env` apunta a `data/config.respeaker-vad-test.toml`, que desactiva visión:
+  las alertas de gatos no funcionan hasta volver a `config.toml`.
+
+## 2026-08-25 — Chat sin historial, router FunctionGemma y auditoría de estado
+
+### Chat y herramientas
+
+- La conversación externa pasó a ser **sin historial** para Web, Telegram y
+  orquestador de voz. El HEF Hailo FC-v1 degeneraba al acumular turnos; cada
+  petición conserva el system prompt y el mensaje presente, pero no arrastra
+  respuestas anteriores.
+- Se añadió `src/tools/functiongemma.rs`: router opcional con FunctionGemma
+  270M Q8_0. Usa el formato oficial de function calling, salida limitada y
+  validación antes de ejecutar una herramienta.
+- La selección se habilita con `BMO_TOOL_ROUTER=functiongemma`. Su cobertura
+  demostrada es `get_time` en español mediante una descripción de router en
+  inglés y una pista semántica acotada. No se debe tratar como un router
+  multiherramienta listo para producción aún.
+- `get_time` devuelve su resumen determinista directamente, evitando una
+  segunda generación Hailo que podía inventar la hora.
+- La web limpia `<|im_end|>` y ahora muestra el estado del WebSocket: no
+  simula que el botón Enviar funciona si BMO no está conectado.
+
+### Calidad y configuración
+
+- Se retiraron los warnings de compilación; el conjunto completo
+  `llama,hailo-vision,hailo-llm` pasa `cargo check` y `cargo test` con 165
+  tests.
+- Se añadió `data/config.functiongemma-test.toml`, que desactiva visión para
+  aislar pruebas de LLM mientras la cámara está en uso por el grabador.
+- `.env` queda como configuración local ignorada por Git; contiene los
+  selectores de motor, modelo, perfil y router, nunca secretos en el
+  repositorio.
+
+### Auditoría funcional
+
+- Nueva fuente de verdad: `docs/estado-funcional-2026-08-25.md`.
+- La auditoría separa capacidades implementadas de capacidades operativas y
+  deja explícitos tres límites: wake word aún no implementado en producción,
+  visión y grabador CSI deben compartir la fuente UDP, e histéresis de gatos
+  todavía no usa los parámetros configurados.
+- Commit: `fa9a23b`.
+
+## 2026-07-21 — Cámara remota y alertas de gatos
+
+- Nuevo servicio persistente `bmo-camera`: captura continua a 1920×1440/25 FPS y 5 Mbps, conserva como máximo 72 horas en `data/recordings/yyyy-mm-dd/` y publica HLS de baja latencia en `data/live/`.
+- La cámara CSI pasa a ser propiedad exclusiva del grabador. BMO consume su relay UDP local para inferencia Hailo y previsualización, evitando la contención de cámara entre grabación y detección.
+- Añadidos `/live` (HLS), `/review`, el catálogo `/api/recordings` y `/api/cat-events`; la revisión reproduce y descarga bloques finalizados y enlaza los eventos de gato con su bloque horario.
+- Los eventos de presencia de gato se guardan atómicamente en `cat-events.json` con inicio, final y confianza; un reinicio ya no puede cerrar erróneamente un evento antiguo.
+- El servidor sólo expone ficheros MP4 cuyo directorio y nombre validan el patrón estricto del archivo, bloqueando rutas arbitrarias. Los bloques que aún están escribiéndose no aparecen en el catálogo hasta finalizar.
+- Grabación continua definida en 1920×1440 (4:3) a 25 FPS y H.264 a 5 Mbps, con un consumo estimado de 162 GB para el máximo de 72 horas.
+- Los mensajes Telegram autorizados registran ahora su `chat_id`, necesario para configurar grupos como destino de alertas sin exponer tokens ni contenido completo.
+- Configurado el grupo BMO verificado (`-1000000000`) como único destino de alertas de gato; no se envían copias a chats privados.
+- Corregido el build sin la feature opcional `whisper`: ahora acepta texto, captions y comandos Telegram normalmente; sólo voz y audio quedan no disponibles. `/start@bmo_ejemplo_bot` también se reconoce en grupos.
+- Corregida la asociación nominal de IDs Telegram: el dueño `111111111`, la otra usuaria `222222222`; centralizados como constantes para evitar envíos de prueba al destinatario equivocado.
+- Corregido el parser `HAILO_NMS_BY_CLASS`: la salida usa clases compactadas según sus detecciones reales, no bloques de 100 cajas por clase. El offset fijo anterior hacía que la clase `cat` siempre devolviera cero.
+- Umbral de gato ajustado de 0,60 a 0,35 y confirmación de 3 a 2 frames; añadida telemetría periódica de detecciones/confianza y confirmación explícita de cada envío Telegram.
+- Rotación de 180° aplicada en el pipeline de captura para corregir el montaje físico invertido; afecta de forma coherente al streaming y a la inferencia.
+- Captura CSI continua en Rust mediante GStreamer, compartida entre inferencia Hailo y previsualización JPEG.
+- Nueva página `/camera` y stream MJPEG `/api/camera.mjpeg`, servidos por el Axum existente y accesibles mediante Tailscale en el puerto configurado.
+- Detector de presencia con histéresis: exige varias detecciones consecutivas para entrar y varios frames sin gato para rearmarse, evitando alertas repetidas.
+- Al producirse la transición a «gato presente», el bot envía una fotografía y la confianza a todos los usuarios autorizados de Telegram.
+- Nuevos parámetros `[vision]`: activación, FPS, umbral de confianza y frames de entrada/salida.
+- Tests unitarios para la máquina de estados anti-spam y el filtrado por confianza.
+- Cliente Telegram ligado a IPv4 por la ruta IPv6 incompleta de la Raspberry Pi y timeout HTTP elevado a 40 s, por encima del long-poll de 30 s (el anterior default de Teloxide, 17 s, cancelaba todas las peticiones `getUpdates`).
+
+## 2026-07-21 — Primer pipeline de visión: detección de gatos en Hailo-10H
+
+- Instalado `models/hailo/yolov8s-coco.hef`, modelo oficial Hailo Model Zoo v5.3.0 para Hailo-10H. HEF validado mediante `hailortcli parse-hef`; benchmark de inferencia pura: 166,62 FPS.
+- Cámara CSI OV5647 validada mediante captura RGB 640×640 (`rpicam-still`), lista para la siguiente fase de streaming continuo.
+- Nueva feature Cargo `hailo-vision`, con bindings Rust seguros de GStreamer 0.24 sobre el plugin oficial `hailonet` ya instalado.
+- Nuevo `HailoYoloDetector`: conserva el modelo cargado, envía frames RGB y lee el tensor NMS desde `GstParentBufferMeta`, sin código C++ propio, Python ni bloques `unsafe`.
+- Nuevo smoke test `examples/vision_cat_smoke.rs`, que devuelve JSON con detecciones COCO `cat`, confianza y bounding boxes normalizadas.
+- Parser NMS defensivo: valida tamaño, contador entero/finito y límite máximo antes de acceder a cada caja; incluye tests unitarios.
+- Se descartó la API C heredada de HailoRT: tanto `configure_vdevice` como `configure_device` devuelven `HAILO_NOT_IMPLEMENTED` en Hailo-10H 5.3. La integración GStreamer usa internamente la API moderna `InferModel` de HailoRT.
+- Configuración de modelo actualizada a `models/hailo/yolov8s-coco.hef`.
+
+## 2026-07-09 — Hailo LLM: integración, fixes de producción y caracterización
+
+### Resumen ejecutivo
+
+Sesión larga de integración Hailo LLM en BMO (ruta FC-v1). Resultado:
+
+- **Latencia mejorada de 7,3 s a 4,2 s por turno** mediante reuso del `LLMGenerator` (commit `a895f98`) y `max_tokens` 256 → 128.
+- **Tres bugs de producción cerrados**: tool_call envuelto en ` ```json ` fence, `<|im_end|>` filtrado al usuario, FC-v1 invocando `get_time` para "Hola!" con prompt verbose.
+- **Degeneración por contexto largo**: cap configurable `BMO_MAX_HISTORY=6`.
+- **144 tests pasando** (era 136).
+- **Bot desplegado en producción con la rama `feature/hailo-fc-v1-toolformat`** (`bmo-ai.service` PID 461282 al cierre). Atiende a `@bmo_ejemplo_bot`.
+
+### Cambios técnicos
+
+- **`a895f98 perf(hailo-bmo-bridge): reuse LLMGenerator + tighter max_tokens + per-call trace`** (herramienta)
+  - `tools/hailo-bmo-bridge/hailo_bmo_bridge.cpp`: nuevo flag `HAILO_BMO_REBUILD_PER_TURN` (default `false`). Cuando está en `false`, el `LLMGenerator` se reutiliza entre requests con `clear_context()` en lugar de destruirse y recrearse cada turno. Ahorra 3-5 s por turno.
+  - Default `HAILO_BMO_MAX_TOKENS` 256 → 128.
+  - Nuevo flag `HAILO_BMO_TRACE=1` muestra breakdown por turno en stderr (`clear=8 write=0 gen_call=0 decode=4174 total=4180 ms` típico).
+
+- **`ab995cb fix(tools): extract tool calls wrapped in markdown XXXjson fences`** (banda)
+  - Producción: la otra usuaria a las 12:57:35Z respondió con ` ```json\n{"name":"get_time",...} ``` ` y el dispatcher fallaba (texto no empezaba por `{`) → user veía JSON crudo.
+  - Nuevo helper `strip_markdown_fence()` en `src/tools/dispatch.rs` que desenvuelve ` ```json `, ` ```JSON ` y ` ``` ` (sin language hint) cuando el body empieza por `{` o `[`. Respeta chitchat (no falsos positivos) y bloques no-JSON. 5 tests, incluido el payload exacto de producción.
+
+- **`06cbe95 fix(bmo): clean user-visible output + minimal Hailo prompt + history cap`** (commit al cierre del día)
+  - **`clean_user_visible()`** en `src/telegram/bot.rs` y `src/orchestrator.rs`: strip `<|im_end|>`, `<|endoftext|>`, `<|im_start|>` antes de enviar a Telegram. Centralizado para no perderlo en cada call-site.
+  - **`prompt_block_hailo_minimal()`** + flag `HAILO_LLM_MINIMAL_PROMPT=1`: cuando se activa, el system prompt sólo lista las tools por nombre+descripción, sin instrucciones verbose de formato. El verbose hacía que el FC-v1 invocase `get_time` hasta en "Hola!". 6 tests nuevos.
+  - **`ConversationManager::from_env()`** + env `BMO_MAX_HISTORY=6` (default 8 en código, 6 en producción): ConversationManager ahora configurable por env var. Soluciona la degeneración por prefill largo: con 14+ msgs acumulados el FC-v1 repetía la misma frase turno tras turno. Ver `docs/hailo-llm-session-2026-07-09.md` para los logs reales.
+  - `src/main.rs` y `src/orchestrator.rs` actualizados para usar `from_env()`.
+
+### Bench números reales (Pi 5 + Hailo-10H + FC-v1 HEF)
+
+| Escenario | Latencia | Notas |
+|---|---|---|
+| **tool_call** (~12 tokens) | **4,18 s / turno** | 30 muestras, std ≈ 5 ms |
+| **chitchat corto** (~12 tokens) | **3,50 s / turno** | misma curva |
+| **chitchat medio** (~37 tokens) | **10,0 s / turno** | con max_tokens=256; con 128 habría cortado |
+
+Breakdown típico (TRACE=1):
+
+```
+clear=8ms write=0ms gen_call=0ms decode=4174ms total=4183ms
+```
+
+El `decode` está saturado por overhead interno del Hailo runtime — sospecho `LLMGeneratorCompletion::read()` con poll de ~250 ms por token (12 reads × 250 ms = 3 s extra que no aparecen en tok/s teóricos).
+
+### Decisión pendiente de cabecera fría
+
+- **Recomendación técnica (voto Mavis)**: volver a CPU Pi + Qwen 2.5-3B Q4_K_M (legacy `[[TOOL]]` prompt) para producción. Chitchat coherente, tool-call robusto, 7-10 s/turno, ~6 €/año luz. Hailo FC-v1 queda como bonus experimental / QA.
+- **Razón**: FC-v1 1.5B no tiene capacidad cognitiva para chitchat multi-turno. "vomitando sangre" → "¡Por supuesto! ¿Has probado algún medicamento?" Lo confirmó una hora de testing con la otra usuaria (logs en `data/logs/bmo-ai.log`).
+- **Próxima sesión**: 15-30 min para decidir y cerrar el experimento. Merge `feature/hailo-fc-v1-toolformat` o rechazo formal.
+
+### Medición de consumo eléctrico del arch (`bmo@arch`, Ryzen 5 3600 + RTX 3070 Ti + X470)
+
+- **GPU idle: 22,4 W medidos** (`nvidia-smi` 30 muestras, máx 22,76 W). Dato verificado.
+- **CPU 98,7 % en C2** durante captura — idle profundo confirmado (Zen 2 efficiency excelente).
+- **Sin watt-meter wall real** (no Kill-A-Watt ni smart plug). powertop requiere batería para calibrar; en desktop siempre falla (`-nan`). Estimación documentada: 70-90 W idle wall, ~290 W bajo carga LLM, ~95 W promedio AI server 24/7, ~125 €/año.
+- **Recomendación**: arch como AI server dedicado NO compensa. Si ya está encendido por otros usos, añadir BMO cuesta marginalmente. Para compra nueva: Beelink N100 (~22 €/año) o Mac Mini M2 (~8 €/año).
+
+### Filesystem & scratch policy
+
+- Regla nueva aplicada a partir de hoy: **nada del runtime en `/tmp`**, scratch efímero del agente va a `/home/bmo/bmo-ai/.dev-scratch/<topic>-YYYY-MM-DD/`. Eso sobrevive reboots y deja rastro de qué se hizo cada sesión.
+- Lo que estaba en `/tmp/bmo-bench/*` se movió a `.dev-scratch/bench-2026-07-09/`. `/tmp/cmsg.txt` (commit message viejo) también.
+
+### Docs nuevos
+
+- `docs/hailo-llm-session-2026-07-09.md` — resumen comprehensivo (TL;DR, fallos, fixes, bench, decisiones, riesgos abiertos).
+- `docs/hailo-llm-plan.md` — actualizado a estado real: Fases 0-3 completadas; Fase 4 (latencia) aplicada; Fase 5 (estabilización) aplicada; decisión de cabecera fría pendiente para producción.
+- `AGENTS.md` — sección Hailo NPU refleja el path LLM experimental con FC-v1 (commit ref `a895f98`).
+
+### Riesgos abiertos (no bloqueantes)
+
+- Telegram getUpdates timeouts intermitentes desde el Pi hacia `api.telegram.org` — problema de red conocido, no de código.
+- eWeLink login rotó (cloud cerró API). Ya no se usa (sólo Zigbee). No bloqueante.
+- DFC 5.3.0 no soporta compilar Qwen 2.5-3B para Hailo — hard-bloqueado por el fabricante. Documentado.
+
+---
+
+## 2026-07-08 — Configuración DFC + modelos de Hailo
+
+Sesión de descubrimiento del entorno Hailo: descarga del HEF catálogo (Qwen2-1.5B-Instruct 1.64 GB, Qwen2-1.5B-Instruct-Function-Calling-v1 3.4 GB, Qwen2.5-1.5B-Instruct 1.64 GB, DeepSeek-R1-Distill-Qwen-1.5B 2.29 GB), descubrimiento de la limitación DFC (Hailo staff confirmó 2026-03/05 en community forum que custom LLM compile no es posible), setup de `hailo-bmo-bridge` (commit `8382d95`) con LLM API 5.3.0, commits de tool marker format (`caf1e2b`, `2fdc97f`), structured-prompt para FC-v1 (`9b7b8cb`).
+
+---
+
 ## 2026-07-07 (continuación 6) — Accent & NFD normalization en telegram/commands
 
 ### Cambios

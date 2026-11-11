@@ -22,6 +22,7 @@ pub struct Device {
 pub struct ZigbeeClient {
     pub mqtt_host: String,
     pub mqtt_port: u16,
+    pub client_id: String,
     pub client: Option<AsyncClient>,
     pub devices: Arc<RwLock<HashMap<String, Device>>>,
 }
@@ -31,6 +32,7 @@ impl Clone for ZigbeeClient {
         Self {
             mqtt_host: self.mqtt_host.clone(),
             mqtt_port: self.mqtt_port,
+            client_id: self.client_id.clone(),
             client: self.client.clone(),
             devices: self.devices.clone(),
         }
@@ -38,10 +40,11 @@ impl Clone for ZigbeeClient {
 }
 
 impl ZigbeeClient {
-    pub fn new(mqtt_host: impl Into<String>, mqtt_port: u16) -> Self {
+    pub fn new(mqtt_host: impl Into<String>, mqtt_port: u16, client_id: impl Into<String>) -> Self {
         Self {
             mqtt_host: mqtt_host.into(),
             mqtt_port,
+            client_id: client_id.into(),
             client: None,
             devices: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -49,8 +52,7 @@ impl ZigbeeClient {
 
     /// Connect to the broker and start tracking devices.
     pub async fn connect(&mut self) -> anyhow::Result<()> {
-        let mut opts =
-            MqttOptions::new("bmo-ai-zigbee", &self.mqtt_host, self.mqtt_port);
+        let mut opts = MqttOptions::new(&self.client_id, &self.mqtt_host, self.mqtt_port);
         opts.set_keep_alive(std::time::Duration::from_secs(15));
 
         let (client, mut eventloop) = AsyncClient::new(opts, 16);
@@ -66,24 +68,17 @@ impl ZigbeeClient {
             while let Ok(event) = eventloop.poll().await {
                 if let Event::Incoming(Incoming::Publish(p)) = event {
                     let topic = p.topic.clone();
-                    let payload =
-                        String::from_utf8_lossy(&p.payload).to_string();
+                    let payload = String::from_utf8_lossy(&p.payload).to_string();
                     if let Some(name) = topic.split('/').nth(1) {
                         let mut devs = devices.write().await;
-                        let entry = devs
-                            .entry(name.to_string())
-                            .or_insert_with(|| Device {
-                                friendly_name: name.to_string(),
-                                ieee_address: String::new(),
-                                state: None,
-                                last_seen: None,
-                            });
-                        if let Ok(json) =
-                            serde_json::from_str::<serde_json::Value>(&payload)
-                        {
-                            if let Some(state) =
-                                json.get("state").and_then(|v| v.as_str())
-                            {
+                        let entry = devs.entry(name.to_string()).or_insert_with(|| Device {
+                            friendly_name: name.to_string(),
+                            ieee_address: String::new(),
+                            state: None,
+                            last_seen: None,
+                        });
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&payload) {
+                            if let Some(state) = json.get("state").and_then(|v| v.as_str()) {
                                 entry.state = Some(state.to_string());
                             }
                         }
