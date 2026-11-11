@@ -50,27 +50,43 @@ struct CameraCapture {
     sink: gst_app::AppSink,
 }
 
+/// Kernel receive buffer requested for the UDP relay. An H.264 keyframe at
+/// 1920×1440 is ~200 KB; the 208 KB kernel default overflowed whenever
+/// decoding stalled briefly, corrupting frames. Needs `net.core.rmem_max`
+/// at least this large (see `/etc/sysctl.d/90-bmo-udp.conf`).
+const UDP_RECEIVE_BUFFER_BYTES: u32 = 4 * 1024 * 1024;
+
+/// GStreamer launch description for the capture pipeline.
+///
+/// `videorate` drops surplus frames right after decoding, so the colour
+/// conversion and scaling only run at `fps` instead of the camera's full
+/// rate. Decoding itself cannot be skipped: H.264 P-frames depend on the
+/// frames before them.
+fn pipeline_description(source: &str, fps: u32, camera_device: &str) -> String {
+    let (input, rotation) = match source {
+        "udp" => (
+            format!(
+                "udpsrc port=5600 buffer-size={UDP_RECEIVE_BUFFER_BYTES} \
+                 caps=\"video/mpegts,systemstream=(boolean)true,packetsize=(int)188\" ! \
+                 tsdemux ! h264parse ! avdec_h264"
+            ),
+            "",
+        ),
+        "v4l2" => (format!("v4l2src device={camera_device}"), ""),
+        _ => ("libcamerasrc".to_string(), "videoflip video-direction=180 ! "),
+    };
+    format!(
+        "{input} ! videorate drop-only=true ! video/x-raw,framerate={fps}/1 ! \
+         videoconvert ! {rotation}videoscale ! \
+         video/x-raw,format=RGB,width={FRAME_WIDTH},height={FRAME_HEIGHT} ! \
+         appsink name=camera_sink sync=false max-buffers=1 drop=true"
+    )
+}
+
 impl CameraCapture {
     fn new(fps: u32, camera_device: &str) -> Result<Self, VisionRuntimeError> {
         let source = std::env::var("BMO_CAMERA_SOURCE").unwrap_or_else(|_| "csi".to_string());
-        let (input, rotation) = if source == "udp" {
-            (
-                "udpsrc port=5600 caps=\"video/mpegts,systemstream=(boolean)true,packetsize=(int)188\" ! tsdemux ! h264parse ! avdec_h264".to_string(),
-                "",
-            )
-        } else if source == "v4l2" {
-            (format!("v4l2src device={camera_device}"), "")
-        } else {
-            (
-                "libcamerasrc".to_string(),
-                "videoflip video-direction=180 !",
-            )
-        };
-        let description = format!(
-            "{input} ! videoconvert ! {rotation} videoscale ! videorate ! \
-             video/x-raw,format=RGB,width={FRAME_WIDTH},height={FRAME_HEIGHT},framerate={fps}/1 ! \
-             appsink name=camera_sink sync=false max-buffers=1 drop=true"
-        );
+        let description = pipeline_description(&source, fps, camera_device);
         let pipeline = pipeline_from_description(&description)?;
         let sink = app_sink(&pipeline, "camera_sink")?;
         pipeline.set_state(gst::State::Playing)?;
@@ -407,6 +423,24 @@ mod tests {
         assert_eq!(gate.observe(false), None);
         assert_eq!(gate.observe(false), None);
         assert_eq!(gate.observe(false), Some(PresenceTransition::Exited));
+    }
+
+    #[test]
+    fn pipeline_drops_frames_before_conversion_and_scaling() {
+        for source in ["udp", "v4l2", "csi"] {
+            let description = pipeline_description(source, 2, "/dev/video0");
+            let rate = description.find("videorate").expect("videorate present");
+            let convert = description.find("videoconvert").expect("videoconvert present");
+            let scale = description.find("videoscale").expect("videoscale present");
+            assert!(rate < convert && rate < scale, "{source}: {description}");
+            assert!(description.contains("framerate=2/1"), "{source}: {description}");
+        }
+    }
+
+    #[test]
+    fn udp_pipeline_requests_a_large_receive_buffer() {
+        let description = pipeline_description("udp", 2, "/dev/video0");
+        assert!(description.contains(&format!("buffer-size={UDP_RECEIVE_BUFFER_BYTES}")));
     }
 
     #[test]
