@@ -33,7 +33,6 @@
 </head>
 <body>
 <main>
-  <p><a href="/live">← Directo</a> · <a href="/review">Revisar grabaciones</a></p>
   <h1>Ajustes</h1>
   <p id="vision-warning" class="warn" hidden>La visión no está en marcha (desactivada en <code>config.toml</code> o detenida). Los ajustes se guardan, pero no tendrán efecto hasta que arranque.</p>
 
@@ -155,5 +154,6 @@ $('schedule_end').addEventListener('change', () => save(schedulePatch()));
 $('cooldown').addEventListener('change', e => save({alert_cooldown_minutes: Number(e.target.value)}));
 load();
 </script>
+<script src="/nav.js" defer></script>
 </body>
 </html>

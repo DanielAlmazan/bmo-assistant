@@ -20,30 +20,11 @@
         .user::before { content: 'Tú: '; color: #60A5FA; }
         .bmo::before { content: 'BMO: '; color: #4ADE80; }
         .user, .bmo { margin-bottom: 4px; }
-        /* Discreet navigation: barely visible over the face until used. */
-        #menu { position: fixed; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); z-index: 10; display: flex; gap: 8px; font-family: system-ui, sans-serif; }
-        .nav-button { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,0.35); color: #fff; font-size: 22px; cursor: pointer; opacity: .45; transition: opacity .15s; text-decoration: none; }
-        .nav-button:hover, .nav-button:focus-visible, #menu.open #menu-toggle { opacity: 1; }
-        .nav-button svg { width: 24px; height: 24px; }
-        #menu-list { display: none; position: absolute; top: 52px; right: 0; min-width: 190px; padding: 6px; border-radius: 12px; background: rgba(16,24,23,0.92); box-shadow: 0 6px 20px rgba(0,0,0,.35); list-style: none; }
-        #menu.open #menu-list { display: block; }
-        #menu-list a { display: block; padding: 11px 12px; border-radius: 8px; color: #e8f4ef; text-decoration: none; font-size: 16px; }
-        #menu-list a:hover, #menu-list a:focus-visible { background: #17352e; outline: none; }
     </style>
 </head>
 <body>
     <img id="face" src="faces/Rosto-01.svg" alt="BMO">
 
-    <nav id="menu" aria-label="Menú">
-        <button id="menu-toggle" class="nav-button" type="button" aria-expanded="false" aria-controls="menu-list" title="Menú">☰</button>
-        <a class="nav-button" href="/ajustes" title="Ajustes" aria-label="Ajustes">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        </a>
-        <ul id="menu-list">
-            <li><a href="/live">Directo</a></li>
-            <li><a href="/review">Grabaciones</a></li>
-        </ul>
-    </nav>
 
     <div id="chat-ui">
         <div id="chat-log"></div>
@@ -107,23 +88,6 @@
             chatInput.value = '';
         }
 
-        const menu = document.getElementById('menu');
-        const menuToggle = document.getElementById('menu-toggle');
-        function setMenu(open) {
-            menu.classList.toggle('open', open);
-            menuToggle.setAttribute('aria-expanded', String(open));
-        }
-        menuToggle.addEventListener('click', (e) => {
-            e.stopPropagation();
-            setMenu(!menu.classList.contains('open'));
-        });
-        document.addEventListener('click', (e) => {
-            if (!menu.contains(e.target)) setMenu(false);
-        });
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') setMenu(false);
-        });
-
         chatSend.onclick = sendChat;
         chatInput.onkeydown = (e) => {
             if (e.key === 'Enter') {
@@ -132,20 +96,25 @@
             }
         };
 
-        // Toggle chat with double-click/tap on screen
-        face.addEventListener('dblclick', () => {
-            document.body.classList.toggle('chat-open');
-            if (document.body.classList.contains('chat-open')) {
-                chatInput.focus();
-            }
-        });
-
-        // Toggle chat with C key
+        // Open/close the chat overlay. Used by the Chat button in /nav.js,
+        // a double tap on the face, the C key and the `/#chat` link.
+        window.bmoToggleChat = function (force) {
+            const open = document.body.classList.toggle('chat-open', force);
+            if (open) chatInput.focus();
+            const button = document.querySelector('.bmo-nav a[aria-pressed]');
+            if (button) button.setAttribute('aria-pressed', String(open));
+            return open;
+        };
+        face.addEventListener('dblclick', () => window.bmoToggleChat());
         document.addEventListener('keydown', (e) => {
             if (e.key === 'c' && !e.ctrlKey && !e.metaKey && document.activeElement === document.body) {
-                document.body.classList.toggle('chat-open');
+                window.bmoToggleChat();
             }
         });
+        if (location.hash === '#chat') {
+            window.bmoToggleChat(true);
+            history.replaceState(null, '', '/');
+        }
 
         function connect() {
             chatStatus.textContent = 'Conectando con BMO…';
@@ -178,5 +147,6 @@
         }
         connect();
     </script>
+    <script src="/nav.js" data-variant="floating" defer></script>
 </body>
 </html>
