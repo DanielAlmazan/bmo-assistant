@@ -1,5 +1,33 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-11 (tarde) — Ajustes en caliente, navegación web y visión más ligera
+
+### Ajustes
+
+- Nuevo `src/settings.rs`: detección de gatos, avisos por Telegram, horario
+  de avisos y tiempo mínimo entre avisos. Se guardan en `data/settings.json`
+  y se aplican sin reiniciar mediante un canal `watch`.
+- Web: página `/ajustes` y API `GET`/`PATCH /api/settings`.
+- Telegram: `/ajustes` con botones, `/horario 09:00-23:00`, `/horario siempre`
+  e `/intervalo N`, solo para usuarios autorizados.
+- `config.toml` `[vision] enabled` sigue decidiendo si arranca la visión; el
+  ajuste de detección solo pausa la inferencia Hailo.
+- Mínimo entre avisos fijado a 10 min tras observar 5 avisos en 90 s.
+
+### Web
+
+- `web/nav.js`: barra común (Chat, Directo, Grabaciones, Ajustes) en todas las
+  páginas. En la cara de BMO es flotante, se oculta tras 5 s y el botón de
+  Chat abre el chat superpuesto. `/camera` redirige a `/live`.
+
+### Visión
+
+- `videorate` va justo detrás del decodificador y `camera_fps` baja a 2: la
+  CPU de `bmo-ai` pasa de ~76 % a ~41 % de un núcleo.
+- Buffer UDP de 4 MB (`udpsrc buffer-size` y `/etc/sysctl.d/90-bmo-udp.conf`):
+  el relay perdía paquetes y la mitad inferior de los frames salía verde.
+- Con 2 fps, la histéresis equivale a ~1 s para entrar y ~5 s para salir.
+
 ## 2026-11-11 — Directo de baja latencia y histéresis de gatos
 
 ### Cámara y directo
