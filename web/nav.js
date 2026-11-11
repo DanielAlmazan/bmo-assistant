@@ -4,9 +4,16 @@
 // face page (/) all load this file, so navigation changes need no rebuild.
 // `data-variant="floating"` renders round buttons over the content (used on
 // the face page); otherwise a slim bar is fixed to the top of the page.
+// Floating buttons auto-hide: mouse movement or a single tap shows them,
+// and they fade out after AUTOHIDE_MS of inactivity or on another tap. A
+// double tap is left to the page (the face page uses it to open the chat).
 (() => {
   const script = document.currentScript;
   const floating = script && script.dataset.variant === 'floating';
+  const AUTOHIDE_MS = 5000;
+  // A single tap waits this long so the second tap of a double tap can
+  // cancel it; otherwise every double tap would also flash the buttons.
+  const TAP_DELAY_MS = 300;
   const icon = (paths) =>
     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
   const ITEMS = [
@@ -31,7 +38,8 @@
     .bmo-nav--bar a:hover{background:#17352e}
     .bmo-nav--bar a[aria-current="page"]{background:#168b68;color:#fff}
     body.bmo-has-navbar{padding-top:calc(52px + env(safe-area-inset-top))!important}
-    .bmo-nav--floating{top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));gap:8px}
+    .bmo-nav--floating{top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));gap:8px;transition:opacity .4s}
+    .bmo-nav--floating.bmo-nav--hidden{opacity:0;pointer-events:none}
     .bmo-nav--floating a{justify-content:center;width:44px;height:44px;background:rgba(0,0,0,.35);opacity:.5}
     .bmo-nav--floating a:hover,.bmo-nav--floating a:focus-visible,.bmo-nav--floating a[aria-pressed="true"]{opacity:1}
     .bmo-nav--floating .bmo-nav-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
@@ -60,5 +68,52 @@
     nav.appendChild(link);
   }
   document.body.prepend(nav);
-  if (!floating) document.body.classList.add('bmo-has-navbar');
+  if (!floating) {
+    document.body.classList.add('bmo-has-navbar');
+    return;
+  }
+
+  let hideTimer = null;
+  let tapTimer = null;
+  const isHidden = () => nav.classList.contains('bmo-nav--hidden');
+  const scheduleHide = () => {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      // Keep the buttons while they are being used.
+      if (nav.matches(':hover') || nav.contains(document.activeElement)) {
+        scheduleHide();
+      } else {
+        hide();
+      }
+    }, AUTOHIDE_MS);
+  };
+  const show = () => {
+    nav.classList.remove('bmo-nav--hidden');
+    scheduleHide();
+  };
+  const hide = () => {
+    clearTimeout(hideTimer);
+    nav.classList.add('bmo-nav--hidden');
+  };
+  // Clicks on the nav itself or on interactive page content (the chat
+  // box, links, inputs) must not toggle the buttons.
+  const isInteractive = (target) =>
+    nav.contains(target) || target.closest('#chat-ui, a, button, input, textarea, select, label');
+
+  // Real mouse movement only: touch screens also emit emulated mouse
+  // events on tap, which would fight with the tap toggle below.
+  document.addEventListener('pointermove', (event) => {
+    if (event.pointerType === 'mouse') show();
+  });
+  document.addEventListener('click', (event) => {
+    if (isInteractive(event.target)) return;
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => (isHidden() ? show() : hide()), TAP_DELAY_MS);
+  });
+  document.addEventListener('dblclick', () => clearTimeout(tapTimer));
+  nav.addEventListener('focusin', show);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Tab') show();
+  });
+  show();
 })();
