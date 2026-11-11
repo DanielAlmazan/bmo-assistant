@@ -19,6 +19,11 @@ node_modules/
 /package-lock.json
 
 # Runtime artifacts under data/ (live but ephemeral)
+# User-edited runtime settings (written by /ajustes and Telegram)
+/data/settings.json
+/data/settings.json.tmp
+# Local backups of .env (contain secrets)
+/data/.env.bak*
 /data/run/
 /data/logs/
 /data/cache/

@@ -4,6 +4,7 @@
 //! |-------------|-----------------------------------------------------------|
 //! | `access`    | allowlist enforcement (pure)                              |
 //! | `commands`  | "enciende X" / "apaga X" parsing + matching (pure async) |
+//! | `settings_menu` | `/ajustes`, `/horario`, `/intervalo` parsing + buttons (pure) |
 //! | `transcribe`| voice/audio → text download, ffmpeg + whisper pipeline   |
 //! | `bot`       | long-polling loop + per-message orchestration            |
 
@@ -12,6 +13,7 @@ pub mod access;
 pub mod alerts;
 pub mod commands;
 mod media;
+pub mod settings_menu;
 mod transcribe;
 
 pub mod bot;

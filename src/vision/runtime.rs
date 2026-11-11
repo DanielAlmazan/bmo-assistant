@@ -13,7 +13,7 @@ use gstreamer_app as gst_app;
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 
-use crate::{config::VisionConfig, telegram::alerts::CatAlert};
+use crate::{config::VisionConfig, settings::RuntimeSettings, telegram::alerts::CatAlert};
 
 use super::hailo::{Detection, HailoVisionError, HailoYoloDetector};
 
@@ -50,27 +50,43 @@ struct CameraCapture {
     sink: gst_app::AppSink,
 }
 
+/// Kernel receive buffer requested for the UDP relay. An H.264 keyframe at
+/// 1920×1440 is ~200 KB; the 208 KB kernel default overflowed whenever
+/// decoding stalled briefly, corrupting frames. Needs `net.core.rmem_max`
+/// at least this large (see `/etc/sysctl.d/90-bmo-udp.conf`).
+const UDP_RECEIVE_BUFFER_BYTES: u32 = 4 * 1024 * 1024;
+
+/// GStreamer launch description for the capture pipeline.
+///
+/// `videorate` drops surplus frames right after decoding, so the colour
+/// conversion and scaling only run at `fps` instead of the camera's full
+/// rate. Decoding itself cannot be skipped: H.264 P-frames depend on the
+/// frames before them.
+fn pipeline_description(source: &str, fps: u32, camera_device: &str) -> String {
+    let (input, rotation) = match source {
+        "udp" => (
+            format!(
+                "udpsrc port=5600 buffer-size={UDP_RECEIVE_BUFFER_BYTES} \
+                 caps=\"video/mpegts,systemstream=(boolean)true,packetsize=(int)188\" ! \
+                 tsdemux ! h264parse ! avdec_h264"
+            ),
+            "",
+        ),
+        "v4l2" => (format!("v4l2src device={camera_device}"), ""),
+        _ => ("libcamerasrc".to_string(), "videoflip video-direction=180 ! "),
+    };
+    format!(
+        "{input} ! videorate drop-only=true ! video/x-raw,framerate={fps}/1 ! \
+         videoconvert ! {rotation}videoscale ! \
+         video/x-raw,format=RGB,width={FRAME_WIDTH},height={FRAME_HEIGHT} ! \
+         appsink name=camera_sink sync=false max-buffers=1 drop=true"
+    )
+}
+
 impl CameraCapture {
     fn new(fps: u32, camera_device: &str) -> Result<Self, VisionRuntimeError> {
         let source = std::env::var("BMO_CAMERA_SOURCE").unwrap_or_else(|_| "csi".to_string());
-        let (input, rotation) = if source == "udp" {
-            (
-                "udpsrc port=5600 caps=\"video/mpegts,systemstream=(boolean)true,packetsize=(int)188\" ! tsdemux ! h264parse ! avdec_h264".to_string(),
-                "",
-            )
-        } else if source == "v4l2" {
-            (format!("v4l2src device={camera_device}"), "")
-        } else {
-            (
-                "libcamerasrc".to_string(),
-                "videoflip video-direction=180 !",
-            )
-        };
-        let description = format!(
-            "{input} ! videoconvert ! {rotation} videoscale ! videorate ! \
-             video/x-raw,format=RGB,width={FRAME_WIDTH},height={FRAME_HEIGHT},framerate={fps}/1 ! \
-             appsink name=camera_sink sync=false max-buffers=1 drop=true"
-        );
+        let description = pipeline_description(&source, fps, camera_device);
         let pipeline = pipeline_from_description(&description)?;
         let sink = app_sink(&pipeline, "camera_sink")?;
         pipeline.set_state(gst::State::Playing)?;
@@ -238,6 +254,13 @@ impl PresenceGate {
         self.detected_frames = 0;
         Some(PresenceTransition::Entered)
     }
+
+    /// Forget any presence or partial streak, e.g. when detection is paused.
+    fn reset(&mut self) {
+        self.present = false;
+        self.detected_frames = 0;
+        self.absent_frames = 0;
+    }
 }
 
 /// Run camera capture and inference until the process shuts down.
@@ -245,6 +268,7 @@ pub fn run(
     config: VisionConfig,
     frame_tx: watch::Sender<Option<Arc<[u8]>>>,
     alert_tx: mpsc::Sender<CatAlert>,
+    settings: watch::Receiver<RuntimeSettings>,
 ) -> Result<(), VisionRuntimeError> {
     gst::init()?;
     let hef_path = config.model_dir.join(&config.object_model);
@@ -265,6 +289,10 @@ pub fn run(
     let mut active_event_id: Option<String> = None;
     let mut last_status_log = Instant::now() - Duration::from_secs(10);
     let mut last_catalogue_maintenance = Instant::now();
+    let mut detection_enabled = settings.borrow().cat_detection;
+    if !detection_enabled {
+        tracing::info!("cat detection paused by runtime settings");
+    }
 
     loop {
         let rgb = match camera.next_frame() {
@@ -284,6 +312,30 @@ pub fn run(
         };
         let jpeg = jpeg_encoder.encode(&rgb)?;
         frame_tx.send_replace(Some(jpeg.clone()));
+
+        let wants_detection = settings.borrow().cat_detection;
+        if wants_detection != detection_enabled {
+            detection_enabled = wants_detection;
+            if detection_enabled {
+                tracing::info!("cat detection resumed by runtime settings");
+            } else {
+                tracing::info!("cat detection paused by runtime settings");
+                gate.reset();
+                // Close the open event: nothing will observe the cat leaving.
+                if let Some(active_id) = active_event_id.take() {
+                    if let Some(event) = events.iter_mut().find(|event| event.id == active_id) {
+                        event.ended_at = Some(Utc::now());
+                    }
+                    if let Err(error) = crate::recording::save_cat_events(&event_root, &events) {
+                        tracing::warn!(%error, "failed to persist cat event catalogue");
+                    }
+                }
+            }
+        }
+        if !detection_enabled {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
 
         let detections = detector.detect_cats(&rgb)?;
         let max_confidence = highest_confidence(&detections, 0.0);
@@ -371,6 +423,35 @@ mod tests {
         assert_eq!(gate.observe(false), None);
         assert_eq!(gate.observe(false), None);
         assert_eq!(gate.observe(false), Some(PresenceTransition::Exited));
+    }
+
+    #[test]
+    fn pipeline_drops_frames_before_conversion_and_scaling() {
+        for source in ["udp", "v4l2", "csi"] {
+            let description = pipeline_description(source, 2, "/dev/video0");
+            let rate = description.find("videorate").expect("videorate present");
+            let convert = description.find("videoconvert").expect("videoconvert present");
+            let scale = description.find("videoscale").expect("videoscale present");
+            assert!(rate < convert && rate < scale, "{source}: {description}");
+            assert!(description.contains("framerate=2/1"), "{source}: {description}");
+        }
+    }
+
+    #[test]
+    fn udp_pipeline_requests_a_large_receive_buffer() {
+        let description = pipeline_description("udp", 2, "/dev/video0");
+        assert!(description.contains(&format!("buffer-size={UDP_RECEIVE_BUFFER_BYTES}")));
+    }
+
+    #[test]
+    fn presence_gate_reset_requires_a_fresh_entry_streak() {
+        let mut gate = PresenceGate::new(2, 2);
+        assert_eq!(gate.observe(true), None);
+        assert_eq!(gate.observe(true), Some(PresenceTransition::Entered));
+        gate.reset();
+        assert_eq!(gate.observe(false), None);
+        assert_eq!(gate.observe(true), None);
+        assert_eq!(gate.observe(true), Some(PresenceTransition::Entered));
     }
 
     #[test]

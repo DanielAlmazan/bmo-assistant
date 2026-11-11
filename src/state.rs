@@ -1,7 +1,9 @@
 use crate::domotics::Domotics;
 use crate::llm::{ConversationManager, LlmEngine};
+use crate::settings::SettingsStore;
 use crate::tools::ToolRegistry;
 use crate::tts::TtsClient;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{RwLock, broadcast, watch};
 
@@ -29,6 +31,14 @@ pub struct AppState {
 
     /// Serializes browser walkie-talkie playback on the HDMI output.
     pub(crate) walkie_talkie_lock: tokio::sync::Mutex<()>,
+
+    /// User-editable feature toggles (web `/ajustes`, Telegram `/ajustes`).
+    pub settings: Arc<SettingsStore>,
+
+    /// Whether the vision runtime was started (compiled with `hailo-vision`
+    /// and enabled in `config.toml`). Shown in the settings UI so a toggle
+    /// that cannot take effect is not presented as working.
+    pub vision_available: AtomicBool,
 }
 
 pub struct LlmHandle {
@@ -38,14 +48,17 @@ pub struct LlmHandle {
 
 impl AppState {
     pub fn new() -> Self {
-        Self::with_tools(Arc::new(ToolRegistry::new()))
+        Self::with_tools(
+            Arc::new(ToolRegistry::new()),
+            Arc::new(SettingsStore::load_default()),
+        )
     }
 
-    /// Construct with a pre-built tool registry. Tools are typically
-    /// registered in `main.rs` before this is called; the default
-    /// `new()` uses an empty registry (chat path is unchanged until
-    /// tools are added).
-    pub fn with_tools(tools: Arc<ToolRegistry>) -> Self {
+    /// Construct with a pre-built tool registry and settings store. Tools
+    /// are typically registered in `main.rs` before this is called; the
+    /// default `new()` uses an empty registry (chat path is unchanged until
+    /// tools are added) and the default settings file.
+    pub fn with_tools(tools: Arc<ToolRegistry>, settings: Arc<SettingsStore>) -> Self {
         let (state_tx, _) = broadcast::channel(32);
         let (camera_frame_tx, _) = watch::channel(None);
         Self {
@@ -57,6 +70,8 @@ impl AppState {
             domotics: RwLock::new(None),
             tools,
             walkie_talkie_lock: tokio::sync::Mutex::new(()),
+            settings,
+            vision_available: AtomicBool::new(false),
         }
     }
 

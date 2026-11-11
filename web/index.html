@@ -25,6 +25,7 @@
 <body>
     <img id="face" src="faces/Rosto-01.svg" alt="BMO">
 
+
     <div id="chat-ui">
         <div id="chat-log"></div>
         <div id="chat-bar">
@@ -95,20 +96,25 @@
             }
         };
 
-        // Toggle chat with double-click/tap on screen
-        face.addEventListener('dblclick', () => {
-            document.body.classList.toggle('chat-open');
-            if (document.body.classList.contains('chat-open')) {
-                chatInput.focus();
-            }
-        });
-
-        // Toggle chat with C key
+        // Open/close the chat overlay. Used by the Chat button in /nav.js,
+        // a double tap on the face, the C key and the `/#chat` link.
+        window.bmoToggleChat = function (force) {
+            const open = document.body.classList.toggle('chat-open', force);
+            if (open) chatInput.focus();
+            const button = document.querySelector('.bmo-nav a[aria-pressed]');
+            if (button) button.setAttribute('aria-pressed', String(open));
+            return open;
+        };
+        face.addEventListener('dblclick', () => window.bmoToggleChat());
         document.addEventListener('keydown', (e) => {
             if (e.key === 'c' && !e.ctrlKey && !e.metaKey && document.activeElement === document.body) {
-                document.body.classList.toggle('chat-open');
+                window.bmoToggleChat();
             }
         });
+        if (location.hash === '#chat') {
+            window.bmoToggleChat(true);
+            history.replaceState(null, '', '/');
+        }
 
         function connect() {
             chatStatus.textContent = 'Conectando con BMO…';
@@ -141,5 +147,6 @@
         }
         connect();
     </script>
+    <script src="/nav.js" data-variant="floating" defer></script>
 </body>
 </html>

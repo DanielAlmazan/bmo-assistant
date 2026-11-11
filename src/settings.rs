@@ -1,0 +1,495 @@
+//! User-editable runtime settings, persisted to `data/settings.json`.
+//!
+//! Unlike [`crate::config::AppConfig`] (static, read once at boot), these
+//! settings are changed from the web UI (`/ajustes`) and Telegram
+//! (`/ajustes`) while BMO is running. Every change is validated, written
+//! atomically to disk and then broadcast through a [`watch`] channel, so the
+//! vision runtime and the alert notifier pick it up on their next frame or
+//! alert without a restart.
+//!
+//! `config.toml`'s `[vision] enabled` is still the hard switch that decides
+//! whether the vision runtime (camera + Hailo) is started at all;
+//! [`RuntimeSettings::cat_detection`] pauses or resumes inference inside an
+//! already running runtime.
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use chrono::NaiveTime;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use tokio::sync::{Mutex, watch};
+
+/// Default location, relative to the service working directory. `data/` is
+/// the only directory the systemd unit can write to.
+const DEFAULT_SETTINGS_PATH: &str = "data/settings.json";
+/// Upper bound for the alert cooldown: one day.
+pub const MAX_ALERT_COOLDOWN_MINUTES: u32 = 24 * 60;
+/// Refuse to parse settings files larger than this; a legitimate one is tiny.
+const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+
+/// Errors raised while validating or persisting settings.
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    #[error("invalid setting: {0}")]
+    Invalid(String),
+    #[error("failed to persist settings: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("failed to encode settings: {0}")]
+    Encode(#[from] serde_json::Error),
+}
+
+/// Daily window during which cat alerts may be sent.
+///
+/// When `start > end` the window wraps past midnight (e.g. 22:00–07:00).
+/// Times are local to the device's time zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlertSchedule {
+    /// `false` means alerts are allowed at any time; the times are kept so
+    /// re-enabling the window restores the previous choice.
+    pub enabled: bool,
+    /// Inclusive start of the window, serialized as `HH:MM`.
+    #[serde(with = "hhmm")]
+    pub start: NaiveTime,
+    /// Exclusive end of the window, serialized as `HH:MM`.
+    #[serde(with = "hhmm")]
+    pub end: NaiveTime,
+}
+
+impl Default for AlertSchedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start: NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default(),
+            end: NaiveTime::from_hms_opt(23, 0, 0).unwrap_or_default(),
+        }
+    }
+}
+
+impl AlertSchedule {
+    /// Whether an alert at local time `time` falls inside the window.
+    pub fn allows(&self, time: NaiveTime) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        if self.start < self.end {
+            self.start <= time && time < self.end
+        } else {
+            time >= self.start || time < self.end
+        }
+    }
+
+    fn validate(&self) -> Result<(), SettingsError> {
+        if self.enabled && self.start == self.end {
+            return Err(SettingsError::Invalid(
+                "el horario de avisos necesita horas de inicio y fin distintas".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Feature toggles editable at runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuntimeSettings {
+    /// Run the Hailo cat detector on camera frames. When off, the live
+    /// preview keeps working but no cat events or alerts are produced.
+    pub cat_detection: bool,
+    /// Send Telegram messages when a cat enters the frame. Events are still
+    /// recorded for `/review` when this is off.
+    pub cat_alerts: bool,
+    /// Daily window for alerts.
+    pub alert_schedule: AlertSchedule,
+    /// Minimum minutes between two alerts; `0` disables the cooldown.
+    pub alert_cooldown_minutes: u32,
+}
+
+impl Default for RuntimeSettings {
+    fn default() -> Self {
+        Self {
+            cat_detection: true,
+            cat_alerts: true,
+            alert_schedule: AlertSchedule::default(),
+            alert_cooldown_minutes: 0,
+        }
+    }
+}
+
+impl RuntimeSettings {
+    fn validate(&self) -> Result<(), SettingsError> {
+        self.alert_schedule.validate()?;
+        if self.alert_cooldown_minutes > MAX_ALERT_COOLDOWN_MINUTES {
+            return Err(SettingsError::Invalid(format!(
+                "el intervalo entre avisos no puede superar {MAX_ALERT_COOLDOWN_MINUTES} minutos"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Return a copy with `patch` applied (no validation).
+    pub fn with_patch(&self, patch: &SettingsPatch) -> Self {
+        let mut next = self.clone();
+        if let Some(value) = patch.cat_detection {
+            next.cat_detection = value;
+        }
+        if let Some(value) = patch.cat_alerts {
+            next.cat_alerts = value;
+        }
+        if let Some(value) = patch.alert_schedule {
+            next.alert_schedule = value;
+        }
+        if let Some(value) = patch.alert_cooldown_minutes {
+            next.alert_cooldown_minutes = value;
+        }
+        next
+    }
+}
+
+/// Partial update: only the fields present are changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsPatch {
+    pub cat_detection: Option<bool>,
+    pub cat_alerts: Option<bool>,
+    pub alert_schedule: Option<AlertSchedule>,
+    pub alert_cooldown_minutes: Option<u32>,
+}
+
+/// Outcome of [`alert_decision`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertDecision {
+    /// Deliver the alert.
+    Send,
+    /// Alerts are switched off.
+    Disabled,
+    /// Current time is outside the configured window.
+    OutsideSchedule,
+    /// A previous alert was sent less than the cooldown ago.
+    Cooldown,
+}
+
+/// Decide whether a cat alert should be delivered.
+///
+/// `since_last_sent` is the time elapsed since the last alert that was
+/// actually delivered (`None` if none yet). Suppressed alerts do not reset
+/// the cooldown.
+pub fn alert_decision(
+    settings: &RuntimeSettings,
+    local_time: NaiveTime,
+    since_last_sent: Option<Duration>,
+) -> AlertDecision {
+    if !settings.cat_alerts {
+        return AlertDecision::Disabled;
+    }
+    if !settings.alert_schedule.allows(local_time) {
+        return AlertDecision::OutsideSchedule;
+    }
+    let cooldown = Duration::from_secs(u64::from(settings.alert_cooldown_minutes) * 60);
+    if since_last_sent.is_some_and(|elapsed| elapsed < cooldown) {
+        return AlertDecision::Cooldown;
+    }
+    AlertDecision::Send
+}
+
+/// Owner of the current settings: validates, persists and broadcasts them.
+pub struct SettingsStore {
+    path: PathBuf,
+    tx: watch::Sender<RuntimeSettings>,
+    /// Serializes read-modify-write cycles so concurrent updates from the
+    /// web and Telegram cannot lose each other's changes.
+    update_lock: Mutex<()>,
+}
+
+impl SettingsStore {
+    /// Load from `$BMO_SETTINGS_PATH` or `data/settings.json`.
+    pub fn load_default() -> Self {
+        let path = std::env::var_os("BMO_SETTINGS_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_SETTINGS_PATH));
+        Self::load(path)
+    }
+
+    /// Load settings from `path`. A missing file yields defaults; an
+    /// unreadable or invalid one is logged and also yields defaults (the
+    /// file is left untouched until the next successful update).
+    pub fn load(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let settings = match read_settings(&path) {
+            Ok(Some(settings)) => {
+                tracing::info!(path = %path.display(), ?settings, "runtime settings loaded");
+                settings
+            }
+            Ok(None) => {
+                tracing::info!(path = %path.display(), "no runtime settings file; using defaults");
+                RuntimeSettings::default()
+            }
+            Err(error) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "ignoring unreadable runtime settings; using defaults"
+                );
+                RuntimeSettings::default()
+            }
+        };
+        let (tx, _) = watch::channel(settings);
+        Self {
+            path,
+            tx,
+            update_lock: Mutex::new(()),
+        }
+    }
+
+    /// Snapshot of the current settings.
+    pub fn current(&self) -> RuntimeSettings {
+        self.tx.borrow().clone()
+    }
+
+    /// Receiver that observes every accepted change.
+    pub fn subscribe(&self) -> watch::Receiver<RuntimeSettings> {
+        self.tx.subscribe()
+    }
+
+    /// Validate and apply `patch`, persist the result, then broadcast it.
+    /// On any error nothing changes, neither in memory nor on disk.
+    pub async fn update(&self, patch: &SettingsPatch) -> Result<RuntimeSettings, SettingsError> {
+        let _guard = self.update_lock.lock().await;
+        let next = self.current().with_patch(patch);
+        next.validate()?;
+        write_settings_atomically(&self.path, &next).await?;
+        self.tx.send_replace(next.clone());
+        tracing::info!(?next, "runtime settings updated");
+        Ok(next)
+    }
+}
+
+fn read_settings(path: &Path) -> Result<Option<RuntimeSettings>, SettingsError> {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.len() > MAX_SETTINGS_BYTES {
+        return Err(SettingsError::Invalid(format!(
+            "settings file is larger than {MAX_SETTINGS_BYTES} bytes"
+        )));
+    }
+    let bytes = std::fs::read(path)?;
+    let settings: RuntimeSettings = serde_json::from_slice(&bytes)?;
+    settings.validate()?;
+    Ok(Some(settings))
+}
+
+async fn write_settings_atomically(
+    path: &Path,
+    settings: &RuntimeSettings,
+) -> Result<(), SettingsError> {
+    let mut bytes = serde_json::to_vec_pretty(settings)?;
+    bytes.push(b'\n');
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    tokio::fs::write(&tmp, &bytes).await?;
+    tokio::fs::rename(&tmp, path).await?;
+    Ok(())
+}
+
+/// `HH:MM` (de)serialization for [`NaiveTime`].
+mod hhmm {
+    use chrono::NaiveTime;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    pub fn serialize<S: Serializer>(time: &NaiveTime, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&time.format("%H:%M").to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<NaiveTime, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        super::parse_hhmm(&value)
+            .ok_or_else(|| D::Error::custom(format!("hora inválida «{value}», usa HH:MM")))
+    }
+}
+
+/// Parse `H:MM` / `HH:MM` (24 h). Also accepts a bare hour (`9`, `23`).
+pub fn parse_hhmm(value: &str) -> Option<NaiveTime> {
+    let value = value.trim();
+    let (hours, minutes) = match value.split_once(':') {
+        Some((hours, minutes)) => (hours, minutes),
+        None => (value, "0"),
+    };
+    let hours: u32 = hours.parse().ok()?;
+    let minutes: u32 = minutes.parse().ok()?;
+    NaiveTime::from_hms_opt(hours, minutes, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(hours: u32, minutes: u32) -> NaiveTime {
+        NaiveTime::from_hms_opt(hours, minutes, 0).expect("valid test time")
+    }
+
+    fn window(start: NaiveTime, end: NaiveTime) -> AlertSchedule {
+        AlertSchedule {
+            enabled: true,
+            start,
+            end,
+        }
+    }
+
+    #[test]
+    fn disabled_schedule_allows_any_time() {
+        let schedule = AlertSchedule {
+            enabled: false,
+            ..window(t(9, 0), t(10, 0))
+        };
+        assert!(schedule.allows(t(3, 0)));
+    }
+
+    #[test]
+    fn daytime_window_is_start_inclusive_end_exclusive() {
+        let schedule = window(t(9, 0), t(23, 0));
+        assert!(!schedule.allows(t(8, 59)));
+        assert!(schedule.allows(t(9, 0)));
+        assert!(schedule.allows(t(22, 59)));
+        assert!(!schedule.allows(t(23, 0)));
+    }
+
+    #[test]
+    fn overnight_window_wraps_past_midnight() {
+        let schedule = window(t(22, 0), t(7, 0));
+        assert!(schedule.allows(t(23, 30)));
+        assert!(schedule.allows(t(0, 0)));
+        assert!(schedule.allows(t(6, 59)));
+        assert!(!schedule.allows(t(7, 0)));
+        assert!(!schedule.allows(t(12, 0)));
+    }
+
+    #[test]
+    fn enabled_schedule_with_equal_bounds_is_rejected() {
+        let settings = RuntimeSettings {
+            alert_schedule: window(t(9, 0), t(9, 0)),
+            ..RuntimeSettings::default()
+        };
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn cooldown_above_one_day_is_rejected() {
+        let settings = RuntimeSettings {
+            alert_cooldown_minutes: MAX_ALERT_COOLDOWN_MINUTES + 1,
+            ..RuntimeSettings::default()
+        };
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn alert_decision_respects_toggle_schedule_and_cooldown() {
+        let mut settings = RuntimeSettings {
+            alert_schedule: window(t(9, 0), t(23, 0)),
+            alert_cooldown_minutes: 10,
+            ..RuntimeSettings::default()
+        };
+        let noon = t(12, 0);
+        assert_eq!(alert_decision(&settings, noon, None), AlertDecision::Send);
+        assert_eq!(
+            alert_decision(&settings, noon, Some(Duration::from_secs(9 * 60))),
+            AlertDecision::Cooldown
+        );
+        assert_eq!(
+            alert_decision(&settings, noon, Some(Duration::from_secs(10 * 60))),
+            AlertDecision::Send
+        );
+        assert_eq!(
+            alert_decision(&settings, t(3, 0), None),
+            AlertDecision::OutsideSchedule
+        );
+        settings.cat_alerts = false;
+        assert_eq!(
+            alert_decision(&settings, noon, None),
+            AlertDecision::Disabled
+        );
+    }
+
+    #[test]
+    fn zero_cooldown_never_suppresses() {
+        let settings = RuntimeSettings::default();
+        assert_eq!(
+            alert_decision(&settings, t(12, 0), Some(Duration::ZERO)),
+            AlertDecision::Send
+        );
+    }
+
+    #[test]
+    fn json_uses_hhmm_and_fills_missing_fields_with_defaults() {
+        let settings: RuntimeSettings =
+            serde_json::from_str(r#"{"cat_alerts":false,"alert_schedule":{"enabled":true,"start":"22:30","end":"7:00"}}"#)
+                .expect("valid settings json");
+        assert!(settings.cat_detection);
+        assert!(!settings.cat_alerts);
+        assert_eq!(settings.alert_schedule.start, t(22, 30));
+        assert_eq!(settings.alert_schedule.end, t(7, 0));
+        let encoded = serde_json::to_string(&settings).expect("encodable");
+        assert!(encoded.contains(r#""start":"22:30""#));
+        assert!(encoded.contains(r#""end":"07:00""#));
+    }
+
+    #[test]
+    fn patch_rejects_unknown_fields() {
+        assert!(serde_json::from_str::<SettingsPatch>(r#"{"cat_alert":true}"#).is_err());
+    }
+
+    #[test]
+    fn parse_hhmm_accepts_bare_hours_and_rejects_garbage() {
+        assert_eq!(parse_hhmm("9"), Some(t(9, 0)));
+        assert_eq!(parse_hhmm(" 07:05 "), Some(t(7, 5)));
+        assert_eq!(parse_hhmm("24:00"), None);
+        assert_eq!(parse_hhmm("9:60"), None);
+        assert_eq!(parse_hhmm("nueve"), None);
+    }
+
+    #[tokio::test]
+    async fn store_persists_updates_and_reloads_them() {
+        let dir = std::env::temp_dir().join(format!("bmo-settings-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("settings.json");
+        let store = SettingsStore::load(&path);
+        assert_eq!(store.current(), RuntimeSettings::default());
+        let mut rx = store.subscribe();
+
+        let patch = SettingsPatch {
+            cat_alerts: Some(false),
+            alert_cooldown_minutes: Some(15),
+            ..SettingsPatch::default()
+        };
+        let updated = store.update(&patch).await.expect("valid update");
+        assert!(!updated.cat_alerts);
+        assert!(rx.has_changed().expect("sender alive"));
+        assert_eq!(rx.borrow_and_update().alert_cooldown_minutes, 15);
+
+        let reloaded = SettingsStore::load(&path);
+        assert_eq!(reloaded.current(), updated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn store_rejects_invalid_update_without_side_effects() {
+        let dir = std::env::temp_dir().join(format!("bmo-settings-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("settings.json");
+        let store = SettingsStore::load(&path);
+        let patch = SettingsPatch {
+            alert_cooldown_minutes: Some(MAX_ALERT_COOLDOWN_MINUTES + 1),
+            ..SettingsPatch::default()
+        };
+        assert!(store.update(&patch).await.is_err());
+        assert_eq!(store.current(), RuntimeSettings::default());
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
