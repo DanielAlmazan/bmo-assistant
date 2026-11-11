@@ -207,8 +207,6 @@ pub struct VisionConfig {
     pub enabled: bool,
     #[serde(default = "default_camera_fps")]
     pub camera_fps: u32,
-    #[serde(default = "default_cat_confidence")]
-    pub cat_confidence: f32,
     #[serde(default = "default_cat_enter_frames")]
     pub cat_enter_frames: u32,
     #[serde(default = "default_cat_exit_frames")]
@@ -229,9 +227,6 @@ fn default_vision_enabled() -> bool {
 }
 fn default_camera_fps() -> u32 {
     5
-}
-fn default_cat_confidence() -> f32 {
-    0.35
 }
 fn default_cat_enter_frames() -> u32 {
     2
@@ -337,10 +332,6 @@ impl AppConfig {
         anyhow::ensure!(
             (1..=30).contains(&self.vision.camera_fps),
             "vision.camera_fps must be in [1, 30]"
-        );
-        anyhow::ensure!(
-            (0.0..=1.0).contains(&self.vision.cat_confidence),
-            "vision.cat_confidence must be in [0, 1]"
         );
         anyhow::ensure!(
             self.vision.cat_enter_frames > 0,

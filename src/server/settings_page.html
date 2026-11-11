@@ -43,6 +43,21 @@
       <span class="switch"><input type="checkbox" id="cat_detection"><span></span></span>
     </div>
     <div class="row">
+      <label for="cat_confidence">Confianza mínima<span class="hint">Cuánto tiene que estar seguro el detector para contar un gato. Más alta, menos falsos avisos; más baja, detecta mejor de noche.</span></label>
+      <select id="cat_confidence">
+        <option value="40">40 %</option>
+        <option value="50">50 %</option>
+        <option value="60">60 %</option>
+        <option value="70">70 %</option>
+        <option value="80">80 %</option>
+        <option value="90">90 %</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="ignore_on_person">Ignorar gatos sobre personas<span class="hint">Descarta «gatos» dentro de una persona detectada (piernas, ropa, la silla). No avisará de un gato en tu regazo.</span></label>
+      <span class="switch"><input type="checkbox" id="ignore_on_person"><span></span></span>
+    </div>
+    <div class="row">
       <label for="cat_alerts">Avisos por Telegram<span class="hint">Envía una foto al grupo cuando entra un gato en el plano.</span></label>
       <span class="switch"><input type="checkbox" id="cat_alerts"><span></span></span>
     </div>
@@ -78,7 +93,7 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const fields = ['cat_detection','cat_alerts','schedule_enabled','schedule_start','schedule_end','cooldown'];
+const fields = ['cat_detection','cat_confidence','ignore_on_person','cat_alerts','schedule_enabled','schedule_start','schedule_end','cooldown'];
 const status = $('status');
 
 function setStatus(text, error = false) {
@@ -86,19 +101,27 @@ function setStatus(text, error = false) {
   status.className = error ? 'error' : 'muted';
 }
 
+// Select `value`, adding an option for values set elsewhere (e.g. Telegram).
+function setSelect(select, value, label) {
+  const text = String(value);
+  if (![...select.options].some(option => option.value === text)) {
+    select.add(new Option(label(text), text));
+  }
+  select.value = text;
+}
+
 function render({settings, vision_available}) {
   $('vision-warning').hidden = vision_available;
   $('cat_detection').checked = settings.cat_detection;
+  setSelect($('cat_confidence'), settings.cat_min_confidence_percent, value => `${value} %`);
+  $('ignore_on_person').checked = settings.ignore_cats_on_person;
+  $('cat_confidence').disabled = !settings.cat_detection;
+  $('ignore_on_person').disabled = !settings.cat_detection;
   $('cat_alerts').checked = settings.cat_alerts;
   $('schedule_enabled').checked = settings.alert_schedule.enabled;
   $('schedule_start').value = settings.alert_schedule.start;
   $('schedule_end').value = settings.alert_schedule.end;
-  const cooldown = $('cooldown');
-  const value = String(settings.alert_cooldown_minutes);
-  if (![...cooldown.options].some(option => option.value === value)) {
-    cooldown.add(new Option(`${value} min`, value));
-  }
-  cooldown.value = value;
+  setSelect($('cooldown'), settings.alert_cooldown_minutes, value => `${value} min`);
   const alertsOff = !settings.cat_alerts;
   $('schedule_enabled').disabled = alertsOff;
   $('cooldown').disabled = alertsOff;
@@ -148,6 +171,8 @@ function schedulePatch() {
 
 $('cat_detection').addEventListener('change', e => save({cat_detection: e.target.checked}));
 $('cat_alerts').addEventListener('change', e => save({cat_alerts: e.target.checked}));
+$('cat_confidence').addEventListener('change', e => save({cat_min_confidence_percent: Number(e.target.value)}));
+$('ignore_on_person').addEventListener('change', e => save({ignore_cats_on_person: e.target.checked}));
 $('schedule_enabled').addEventListener('change', () => save(schedulePatch()));
 $('schedule_start').addEventListener('change', () => save(schedulePatch()));
 $('schedule_end').addEventListener('change', () => save(schedulePatch()));

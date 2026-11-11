@@ -15,7 +15,11 @@ fn main() -> anyhow::Result<()> {
 
     let frame = std::fs::read(rgb)?;
     let mut detector = hailo::HailoYoloDetector::new(hef)?;
-    let detections = detector.detect_cats(&frame)?;
+    let detections: Vec<_> = detector
+        .detect(&frame)?
+        .into_iter()
+        .filter(|detection| detection.class_id == hailo::CAT_CLASS_ID)
+        .collect();
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({

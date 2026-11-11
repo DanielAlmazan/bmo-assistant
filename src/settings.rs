@@ -27,6 +27,8 @@ use tokio::sync::{Mutex, watch};
 const DEFAULT_SETTINGS_PATH: &str = "data/settings.json";
 /// Upper bound for the alert cooldown: one day.
 pub const MAX_ALERT_COOLDOWN_MINUTES: u32 = 24 * 60;
+/// Accepted range for [`RuntimeSettings::cat_min_confidence_percent`].
+pub const CAT_CONFIDENCE_PERCENT_RANGE: std::ops::RangeInclusive<u8> = 10..=95;
 /// Refuse to parse settings files larger than this; a legitimate one is tiny.
 const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 
@@ -98,6 +100,14 @@ pub struct RuntimeSettings {
     /// Run the Hailo cat detector on camera frames. When off, the live
     /// preview keeps working but no cat events or alerts are produced.
     pub cat_detection: bool,
+    /// Minimum YOLO confidence, in percent, for a detection to count as a
+    /// cat. Lower values catch more real cats (e.g. under IR at night) but
+    /// also more false positives.
+    pub cat_min_confidence_percent: u8,
+    /// Discard "cats" whose box lies mostly inside a detected person: the
+    /// generic COCO model confuses legs, clothes and chairs next to a
+    /// person with cats. Trade-off: a cat on someone's lap is missed.
+    pub ignore_cats_on_person: bool,
     /// Send Telegram messages when a cat enters the frame. Events are still
     /// recorded for `/review` when this is off.
     pub cat_alerts: bool,
@@ -111,6 +121,8 @@ impl Default for RuntimeSettings {
     fn default() -> Self {
         Self {
             cat_detection: true,
+            cat_min_confidence_percent: 60,
+            ignore_cats_on_person: true,
             cat_alerts: true,
             alert_schedule: AlertSchedule::default(),
             alert_cooldown_minutes: 0,
@@ -119,8 +131,20 @@ impl Default for RuntimeSettings {
 }
 
 impl RuntimeSettings {
+    /// Minimum cat confidence as a fraction in `[0, 1]`.
+    pub fn cat_min_confidence(&self) -> f32 {
+        f32::from(self.cat_min_confidence_percent) / 100.0
+    }
+
     fn validate(&self) -> Result<(), SettingsError> {
         self.alert_schedule.validate()?;
+        if !CAT_CONFIDENCE_PERCENT_RANGE.contains(&self.cat_min_confidence_percent) {
+            return Err(SettingsError::Invalid(format!(
+                "la confianza mínima debe estar entre {} y {} %",
+                CAT_CONFIDENCE_PERCENT_RANGE.start(),
+                CAT_CONFIDENCE_PERCENT_RANGE.end()
+            )));
+        }
         if self.alert_cooldown_minutes > MAX_ALERT_COOLDOWN_MINUTES {
             return Err(SettingsError::Invalid(format!(
                 "el intervalo entre avisos no puede superar {MAX_ALERT_COOLDOWN_MINUTES} minutos"
@@ -134,6 +158,12 @@ impl RuntimeSettings {
         let mut next = self.clone();
         if let Some(value) = patch.cat_detection {
             next.cat_detection = value;
+        }
+        if let Some(value) = patch.cat_min_confidence_percent {
+            next.cat_min_confidence_percent = value;
+        }
+        if let Some(value) = patch.ignore_cats_on_person {
+            next.ignore_cats_on_person = value;
         }
         if let Some(value) = patch.cat_alerts {
             next.cat_alerts = value;
@@ -153,6 +183,8 @@ impl RuntimeSettings {
 #[serde(deny_unknown_fields)]
 pub struct SettingsPatch {
     pub cat_detection: Option<bool>,
+    pub cat_min_confidence_percent: Option<u8>,
+    pub ignore_cats_on_person: Option<bool>,
     pub cat_alerts: Option<bool>,
     pub alert_schedule: Option<AlertSchedule>,
     pub alert_cooldown_minutes: Option<u32>,
@@ -379,6 +411,33 @@ mod tests {
             ..RuntimeSettings::default()
         };
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn cat_confidence_outside_range_is_rejected() {
+        for percent in [0, 9, 96, 100] {
+            let settings = RuntimeSettings {
+                cat_min_confidence_percent: percent,
+                ..RuntimeSettings::default()
+            };
+            assert!(settings.validate().is_err(), "{percent} % accepted");
+        }
+        let settings = RuntimeSettings {
+            cat_min_confidence_percent: 60,
+            ..RuntimeSettings::default()
+        };
+        assert!(settings.validate().is_ok());
+        assert!((settings.cat_min_confidence() - 0.6).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn older_settings_files_get_the_new_detection_defaults() {
+        let settings: RuntimeSettings =
+            serde_json::from_str(r#"{"cat_detection":true,"alert_cooldown_minutes":10}"#)
+                .expect("valid settings json");
+        assert_eq!(settings.cat_min_confidence_percent, 60);
+        assert!(settings.ignore_cats_on_person);
+        assert_eq!(settings.alert_cooldown_minutes, 10);
     }
 
     #[test]

@@ -1,5 +1,19 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-11 (noche) — Menos falsos positivos de gatos
+
+- Los 19 avisos del día eran casi todos falsos: piernas, silla o ropa junto a
+  una persona, con confianzas de 0,36–0,80 y umbral en 0,35.
+- La confianza mínima pasa a ser un ajuste (`/ajustes`, `/confianza N`) y
+  sube a 60 %. Se elimina `cat_confidence` de `config.toml`.
+- Nuevo ajuste «Ignorar gatos sobre personas» (activado): el detector también
+  devuelve personas y se descartan los gatos con ≥ 60 % de su recuadro dentro
+  de una persona con confianza ≥ 0,5. No avisará de un gato en el regazo.
+- La foto del aviso lleva dibujado el recuadro de lo que se ha tomado por gato.
+- `cat_enter_frames` sube a 3 (1,5 s a 2 fps).
+- El flujo «avisar solo al pasar de sin gato a con gato» ya existía
+  (`PresenceGate`); los duplicados venían de detecciones intermitentes.
+
 ## 2026-11-11 (tarde) — Ajustes en caliente, navegación web y visión más ligera
 
 ### Ajustes

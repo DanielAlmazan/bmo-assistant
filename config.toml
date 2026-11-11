@@ -48,8 +48,9 @@ object_model = "hailo/yolov8s-coco.hef"
 face_model = "face_detection.hef"
 enabled = true
 camera_fps = 2
-cat_confidence = 0.35
-cat_enter_frames = 2
+# Detecciones seguidas para considerar que ha entrado un gato. La confianza
+# mínima y el filtro de personas se cambian en /ajustes (data/settings.json).
+cat_enter_frames = 3
 cat_exit_frames = 10
 
 [telegram]

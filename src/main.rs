@@ -5,6 +5,9 @@ mod llm;
 mod orchestrator;
 mod recording;
 mod server;
+// Alert gating and detection thresholds are only consumed by the vision
+// runtime; builds without `hailo-vision` still need the store for the UI.
+#[cfg_attr(not(feature = "hailo-vision"), allow(dead_code))]
 mod settings;
 mod state;
 mod stt;
