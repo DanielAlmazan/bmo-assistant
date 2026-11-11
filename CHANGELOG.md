@@ -1,5 +1,38 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-11 — Directo de baja latencia y histéresis de gatos
+
+### Cámara y directo
+
+- El directo pasó de ~30 s a unos pocos segundos de retraso. Causa: la salida
+  MPEG-TS de `rpicam-vid` traía DTS repetidos o decrecientes; ffmpeg parcheaba
+  cada frame (`Non-monotonous DTS`) y retenía el vídeo al intercalarlo con el
+  audio, acumulando ~12–15 s antes de servir los segmentos.
+- `bmo_camera_recorder.sh` resella el vídeo con el reloj de pared al llegar
+  (`-use_wallclock_as_timestamps`), igual que el audio de PulseAudio, y quita
+  `asetpts=N/SR/TB`.
+- Segmentos HLS de 1 s con `EXT-X-PROGRAM-DATE-TIME`, que permite medir el
+  retraso real del contenido.
+- El relay UDP para visión sale directamente del `tee` principal en vez de
+  releer la playlist HLS: un proceso menos y visión casi en tiempo real.
+- ffmpeg registra solo errores. El aviso por frame había inflado
+  `data/logs/bmo-camera.log` hasta 20 GB.
+- `/live` usa `lowLatencyMode` de hls.js, sincroniza a 1,5 s del borde y salta
+  al directo al cargar.
+- La Pi 5 no tiene codificador H.264 por hardware: `rpicam-vid` usa `libx264`
+  (~70 % de un núcleo a 1920×1440@25).
+
+### Visión
+
+- `PresenceGate` aplica `cat_enter_frames` y `cat_exit_frames`: exige
+  detecciones consecutivas para entrar y salir, sin alertas por frames sueltos.
+
+### Pendiente
+
+- El audio del directo va ~3 s desfasado respecto al vídeo (sin medir aún).
+- `.env` apunta a `data/config.respeaker-vad-test.toml`, que desactiva visión:
+  las alertas de gatos no funcionan hasta volver a `config.toml`.
+
 ## 2026-08-25 — Chat sin historial, router FunctionGemma y auditoría de estado
 
 ### Chat y herramientas

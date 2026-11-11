@@ -21,7 +21,7 @@ audio_device="${BMO_CAMERA_AUDIO_DEVICE:-default}"
 audio_rate="${BMO_CAMERA_AUDIO_RATE:-48000}"
 audio_bitrate="${BMO_CAMERA_AUDIO_BITRATE:-128k}"
 rotation="${BMO_CAMERA_ROTATION:-180}"
-live_segment_seconds="${BMO_LIVE_SEGMENT_SECONDS:-2}"
+live_segment_seconds="${BMO_LIVE_SEGMENT_SECONDS:-1}"
 live_dvr_seconds="${BMO_LIVE_DVR_SECONDS:-300}"
 
 if [[ ! "${live_segment_seconds}" =~ ^[0-9]+$ ]] || ((live_segment_seconds <= 0)); then
@@ -71,30 +71,24 @@ maintenance_loop() {
 
 maintenance_loop &
 maintenance_pid=$!
-vision_relay_loop() {
-    while true; do
-        # Relay the already-muxed HLS stream rather than adding a third consumer
-        # to rpicam's stdout. This keeps the camera capture isolated from readers.
-        ffmpeg -hide_banner -loglevel warning -re -i "${live_dir}/index.m3u8" \
-            -map 0:v:0 -c:v copy -an -f mpegts \
-            "udp://127.0.0.1:5600?pkt_size=1316" || true
-        sleep 1
-    done
-}
-
-vision_relay_loop &
-vision_relay_pid=$!
 cleanup() {
     kill "${maintenance_pid}" 2>/dev/null || true
-    kill "${vision_relay_pid}" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
 while true; do
     ensure_date_directories
     archive_output="[f=segment:segment_time=3600:reset_timestamps=1:segment_format=mp4:segment_format_options=movflags=+faststart:strftime=1]${recordings_dir}/%Y-%m-%d/%H-%M-%S.mp4"
-    live_output="[f=hls:hls_time=${live_segment_seconds}:hls_list_size=${live_playlist_size}:hls_flags=delete_segments+independent_segments+temp_file:hls_start_number_source=epoch:hls_segment_filename=${live_dir}/segment-%05d.ts]${live_dir}/index.m3u8"
+    live_output="[f=hls:hls_time=${live_segment_seconds}:hls_list_size=${live_playlist_size}:hls_flags=delete_segments+independent_segments+temp_file+program_date_time:hls_start_number_source=epoch:hls_segment_filename=${live_dir}/segment-%05d.ts]${live_dir}/index.m3u8"
+    # Video-only MPEG-TS relay for the vision runtime, fed straight from the
+    # encoder instead of re-reading the HLS playlist (which added segment lag).
+    vision_output="[f=mpegts:select=v:onfail=ignore]udp://127.0.0.1:5600?pkt_size=1316"
 
+    # rpicam-vid's libav MPEG-TS output carries repeated/backwards DTS values,
+    # which made ffmpeg patch every frame and hold video back while
+    # interleaving with audio. Re-stamp video with the wall clock on arrival;
+    # the PulseAudio input is wall-clock based too, so A/V stay aligned
+    # without the drift of frame-counted timestamps.
     rpicam-vid \
         --timeout 0 \
         --nopreview \
@@ -110,12 +104,14 @@ while true; do
         --low-latency \
         --inline \
         --flush \
-        --output - | ffmpeg -hide_banner -loglevel warning \
-            -thread_queue_size 1024 -fflags +genpts -f mpegts -i pipe:0 \
-            -thread_queue_size 1024 -f "${audio_format}" -i "${audio_device}" \
+        --output - | ffmpeg -hide_banner -loglevel error -nostats \
+            -fflags +nobuffer -probesize 2M -analyzeduration 1000000 \
+            -thread_queue_size 128 -use_wallclock_as_timestamps 1 \
+            -f mpegts -i pipe:0 \
+            -thread_queue_size 512 -f "${audio_format}" -i "${audio_device}" \
             -map 0:v:0 -map 1:a:0 \
             -c:v copy -c:a aac -b:a "${audio_bitrate}" -ac 1 -ar "${audio_rate}" \
-            -af asetpts=N/SR/TB,aresample=async=1000:first_pts=0 \
-            -use_fifo 1 -f tee "${archive_output}|${live_output}"
+            -af aresample=async=1000 \
+            -use_fifo 1 -f tee "${archive_output}|${live_output}|${vision_output}"
     sleep 3
 done
