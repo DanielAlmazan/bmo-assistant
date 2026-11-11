@@ -1,5 +1,56 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-12 — Latencia del chat: intenciones deterministas y Piper persistente
+
+### Medición inicial
+
+`scripts/bench_chat_latency.py` envía mensajes por `/ws` y mide la respuesta
+y el fin de la síntesis TTS. Con visión activa, el tiempo hasta que BMO puede
+hablar era de **22–27 s**:
+
+| Mensaje | Respuesta | TTS | Total |
+|---|---|---|---|
+| «Hola BMO, ¿qué tal?» | 17,0–18,1 s | 4,4–5,7 s | 22,5–22,7 s |
+| «¿Qué hora es?» | 20,2–21,0 s | 5,6–5,8 s | 26,0–26,6 s |
+| «Cuéntame un chiste corto» | 12,5–13,1 s | 9,7–10,0 s | 22,5–22,7 s |
+
+- El router FunctionGemma tardaba ~6 s y respondía «sin herramienta» incluso
+  para «¿Qué hora es?».
+- Hailo FC-v1 tardaba 6,5 s en el chiste, 8 s en el saludo y 15,6 s en la hora.
+  Además respondía al saludo con la hora: llamaba a `get_time`.
+- Piper arrancaba un proceso por petición y recargaba el modelo de 114 MB
+  (~1,5 s); la síntesis va a RTF 1,6–2 con la cámara y la visión ocupando CPU.
+
+### Cambios
+
+- Nuevo `src/tools/intents.rs`: normaliza el texto (minúsculas, sin acentos ni
+  puntuación) y reconoce preguntas de hora o fecha y saludos sueltos.
+- `Tool::match_intent` y `Tool::intent_only`: `chat_with_tools` prueba las
+  intenciones antes que ningún modelo. La hora y la fecha se responden con
+  `get_time` en microsegundos y los saludos con una frase fija de BMO. Afecta
+  a web, Telegram y voz.
+- Las herramientas `intent_only` (hoy `get_time`) ya no se ofrecen a los
+  modelos: no aparecen en el prompt del router, en el bloque del system prompt
+  ni en el `tools_json` de Hailo. Sin herramientas para el modelo, el router no
+  arranca llama-cli. El prompt de Hailo es más corto y deja de llamar a
+  `get_time` con los saludos.
+- El alcance de `get_time` ya no depende de los acentos: «que dia es» responde
+  el día de la semana.
+- `scripts/tts_server.py` mantiene un único proceso `piper --json-input`. El
+  modelo se carga una vez; si piper falla o se pasa del tiempo, se reinicia.
+  Medido en el puerto 5006 junto al servicio: 4,3 → 2,9–3,3 s para una frase
+  corta y 10,4 → 7,3–9,2 s para tres frases.
+
+### Pendiente
+
+- Desplegar y repetir la medición: el binario en producción incluye cambios
+  aún sin commit (lip-sync, NPU compartida) y esta rama debe ir encima de ellos.
+- Voz más rápida: `es_MX-ald-medium` va a RTF 0,29 frente a 1,6–1,8 de
+  `es_AR-daniela-high` (~6× más rápida), pero cambia la voz. Falta decidirlo.
+- Síntesis por frases (empezar a reproducir la primera mientras se sintetiza
+  el resto). Requiere tocar `src/tts/speaker.rs`, que forma parte de los
+  cambios sin commit.
+
 ## 2026-11-11 — La visión y el LLM comparten la NPU Hailo
 
 - Desde el 28/09 el chat con `LLM_ENGINE=hailo` respondía «Error: Inference

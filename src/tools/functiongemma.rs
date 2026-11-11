@@ -95,7 +95,10 @@ impl FunctionGemmaRouter {
         registry: &ToolRegistry,
         user_message: &str,
     ) -> Result<Option<FunctionGemmaCall>, FunctionGemmaError> {
-        if registry.len() == 0 {
+        // Nothing to route: every tool is either absent or answered by its
+        // deterministic intent matcher. Skipping here avoids a ~6 s
+        // llama-cli run that could only answer "no tool".
+        if registry.model_tool_names().is_empty() {
             return Ok(None);
         }
         if !self.binary.is_file() {
@@ -204,7 +207,7 @@ pub fn build_prompt(
     // instead of entering its function-calling mode.
     prompt.push_str("You are a model that can do function calling with the following functions");
 
-    for name in registry.names() {
+    for name in registry.model_tool_names() {
         let Some(tool) = registry.get(name) else {
             continue;
         };

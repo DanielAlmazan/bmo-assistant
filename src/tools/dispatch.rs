@@ -35,7 +35,7 @@ use regex::Regex;
 use crate::llm::{LlmEngine, LlmError};
 use crate::state::{ChatMessage, MessageRole};
 
-use super::{ToolRegistry, functiongemma::FunctionGemmaRouter};
+use super::{ToolRegistry, functiongemma::FunctionGemmaRouter, intents};
 
 /// A parsed tool call, lifted out of an LLM response.
 #[derive(Debug, PartialEq, Eq)]
@@ -499,6 +499,9 @@ pub async fn chat_with_tools(
     user_message: &str,
     history: &[ChatMessage],
 ) -> Result<String, LlmError> {
+    if let Some(reply) = deterministic_reply(&registry, user_message).await {
+        return Ok(reply);
+    }
     chat_with_tools_inner(
         engine,
         registry,
@@ -508,6 +511,69 @@ pub async fn chat_with_tools(
         1, // max_rounds
     )
     .await
+}
+
+/// Answer `user_message` without any model when a deterministic intent
+/// matches: a bare greeting, or a tool whose [`Tool::match_intent`]
+/// recognises the request and whose [`Tool::user_facing_summary`] is the
+/// final reply.
+///
+/// This skips the router and the LLM entirely (they cost ~6 s and
+/// ~8–15 s on the Pi). Returns `None`, so the caller falls back to the
+/// model path, when nothing matches or the tool fails.
+///
+/// [`Tool::match_intent`]: super::Tool::match_intent
+/// [`Tool::user_facing_summary`]: super::Tool::user_facing_summary
+async fn deterministic_reply(registry: &ToolRegistry, user_message: &str) -> Option<String> {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Some(reply) = intents::greeting_reply(user_message, seed) {
+        tracing::info!(target: "bmo_ai::tools", "greeting answered deterministically");
+        return Some(reply.to_string());
+    }
+
+    let (tool, args) = registry.match_intent(user_message)?;
+    let started = std::time::Instant::now();
+    match tokio::time::timeout(TOOL_TIMEOUT, tool.execute(&args)).await {
+        Ok(Ok(result)) => {
+            let reply = tool.user_facing_summary(user_message, &result);
+            match &reply {
+                Some(text) => tracing::info!(
+                    target: "bmo_ai::tools",
+                    "intent '{}' answered deterministically in {:?}: {:?}",
+                    tool.name(),
+                    started.elapsed(),
+                    preview_chars(text, 120),
+                ),
+                None => tracing::warn!(
+                    target: "bmo_ai::tools",
+                    "intent '{}' matched but gave no reply; falling back to LLM",
+                    tool.name()
+                ),
+            }
+            reply
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(
+                target: "bmo_ai::tools",
+                %error,
+                "intent '{}' tool failed; falling back to LLM",
+                tool.name()
+            );
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                target: "bmo_ai::tools",
+                "intent '{}' tool timed out after {:?}; falling back to LLM",
+                tool.name(),
+                TOOL_TIMEOUT
+            );
+            None
+        }
+    }
 }
 
 /// Inner loop, iterative. We use a loop instead of recursion so the
@@ -1380,6 +1446,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out, UNKNOWN_TOOL_REPLY);
+    }
+
+    #[tokio::test]
+    async fn greeting_is_answered_without_the_llm() {
+        let engine = engine_with(vec!["RESPUESTA DEL LLM".into()]);
+        let r = registry_with(echo_tool());
+        let out = chat_with_tools(engine, r, "SYS", "Hola BMO, ¿qué tal?", &[])
+            .await
+            .unwrap();
+        assert_ne!(out, "RESPUESTA DEL LLM");
+        assert!(out.contains("BMO"), "{out:?}");
+    }
+
+    #[tokio::test]
+    async fn time_question_is_answered_without_the_llm() {
+        use crate::tools::builtin::get_time::GetTime;
+        let engine = engine_with(vec!["RESPUESTA DEL LLM".into()]);
+        let mut reg = ToolRegistry::new();
+        reg.register(Arc::new(GetTime));
+        let out = chat_with_tools(engine, Arc::new(reg), "SYS", "¿Qué hora es?", &[])
+            .await
+            .unwrap();
+        assert_ne!(out, "RESPUESTA DEL LLM");
+        assert!(!out.trim().is_empty());
+    }
+
+    #[tokio::test]
+    async fn other_messages_still_reach_the_llm() {
+        use crate::tools::builtin::get_time::GetTime;
+        let engine = engine_with(vec!["Un chiste".into()]);
+        let mut reg = ToolRegistry::new();
+        reg.register(Arc::new(GetTime));
+        let out = chat_with_tools(engine, Arc::new(reg), "SYS", "Cuéntame un chiste", &[])
+            .await
+            .unwrap();
+        assert_eq!(out, "Un chiste");
     }
 
     #[tokio::test]

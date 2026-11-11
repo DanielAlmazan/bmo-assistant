@@ -39,6 +39,7 @@ use async_trait::async_trait;
 use chrono::{Datelike, Local};
 
 use super::time_narration::{month_narrate, narrate, weekday_narrate};
+use crate::tools::intents::{contains_phrase, is_time_query, normalize};
 use crate::tools::{Tool, ToolError};
 
 pub struct GetTime;
@@ -80,11 +81,13 @@ impl Scope {
     /// tienes", "dame la hora"). Each branch is a logical OR of the
     /// common Spanish variants; order doesn't matter.
     fn from_user_text(text: &str) -> Self {
-        let t = text.to_lowercase();
+        // Accent- and punctuation-insensitive: "que dia es" and
+        // "¿Qué día es?" must scope the same way.
+        let t = normalize(text);
         let mut s = Self::default();
 
         // Time — "hora", "qué hora ...", "qué hora es/tienes", etc.
-        if contains_any(&t, &["hora", "qué hora", "horas"]) {
+        if contains_any(&t, &["hora", "horas"]) {
             s.time = true;
         }
         // Day of week — "día de la semana", "qué día es", or just
@@ -92,28 +95,23 @@ impl Scope {
         // overrides this for day-of-month queries.
         if contains_any(
             &t,
-            &[
-                "día de la semana",
-                "qué día de la semana",
-                "qué día es",
-                "qué día estamos",
-            ],
+            &["dia de la semana", "que dia es", "que dia estamos", "dia es hoy"],
         ) {
             s.weekday = true;
         }
         // Day of month — explicit "día del mes" or "qué número".
         // Most natural in "en qué día del mes estamos" / "qué día
         // del mes es hoy".
-        if contains_any(&t, &["día del mes", "día del mes es", "qué número del mes"]) {
+        if contains_any(&t, &["dia del mes", "que numero del mes"]) {
             s.day_of_month = true;
         }
         // Month name — "en qué mes", "qué mes es", "mes actual".
-        if contains_any(&t, &["qué mes", "en qué mes", "mes actual", "mes es hoy"]) {
+        if contains_any(&t, &["que mes", "mes actual", "mes es hoy", "mes estamos"]) {
             s.month = true;
         }
         // Full date — "qué fecha" / "fecha de hoy" is the unambiguous
         // trigger that the user wants the full date.
-        if contains_any(&t, &["fecha de hoy", "qué fecha", "fecha actual"]) {
+        if contains_any(&t, &["fecha de hoy", "que fecha", "fecha actual", "fecha es hoy"]) {
             s.date_full = true;
         }
 
@@ -140,10 +138,10 @@ impl Scope {
     }
 }
 
-/// True if `haystack` contains ANY of the needles. Naive substring
-/// search is fine here — the needles are short, fixed phrases.
+/// True if the normalized `haystack` contains ANY of the needles as
+/// whole words (so "hora" does not match inside "ahora").
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|n| haystack.contains(n))
+    needles.iter().any(|n| contains_phrase(haystack, n))
 }
 
 #[async_trait]
@@ -165,6 +163,17 @@ impl Tool for GetTime {
 
     fn parameter_schema(&self) -> &'static str {
         "ninguno — ignora los args"
+    }
+
+    fn match_intent(&self, user_message: &str) -> Option<String> {
+        is_time_query(user_message).then(String::new)
+    }
+
+    fn intent_only(&self) -> bool {
+        // The deterministic matcher answers time/date questions in
+        // microseconds; offering the tool to Hailo FC-v1 made it answer
+        // greetings with the time, and the router spent ~6 s per request.
+        true
     }
 
     async fn execute(&self, _args: &str) -> Result<String, ToolError> {
@@ -493,28 +502,32 @@ mod tests {
     }
 
     #[test]
-    fn prompt_block_mentions_get_time_when_registered() {
+    fn get_time_is_intent_only_and_hidden_from_models() {
         use crate::tools::ToolRegistry;
         use std::sync::Arc;
         let mut r = ToolRegistry::new();
         r.register(Arc::new(GetTime));
-        let block = r.prompt_block();
-        assert!(block.contains("get_time"));
-        assert!(block.contains("ninguno"));
-        let triggers = [
-            "hora",
-            "día de la semana",
-            "día del mes",
-            "qué mes",
-            "qué fecha",
-        ];
-        for t in triggers {
-            assert!(
-                block.contains(t),
-                "prompt block is missing trigger phrase {t:?}; \
-                 the LLM needs it to know when to call get_time"
-            );
-        }
+        // Answered deterministically, so never offered to the router/LLM.
+        assert!(r.model_tool_names().is_empty());
+        assert_eq!(r.prompt_block(), "");
+        assert!(r.tools_hailo_json().is_empty());
+        // ...but still reachable through the intent matcher and by name.
+        let (tool, args) = r.match_intent("¿Qué hora es?").expect("time intent");
+        assert_eq!(tool.name(), "get_time");
+        assert_eq!(args, "");
+        assert!(r.match_intent("Cuéntame un chiste").is_none());
+        assert!(r.get("get_time").is_some());
+    }
+
+    #[test]
+    fn scope_ignores_missing_accents() {
+        let s = Scope::from_user_text("que dia de la semana es");
+        assert!(s.weekday && !s.time);
+        let s = Scope::from_user_text("que fecha es hoy");
+        assert!(s.date_full && !s.time);
+        // "ahora" must not switch on the time field.
+        let s = Scope::from_user_text("ahora dime que dia de la semana es");
+        assert!(!s.time);
     }
 }
 
