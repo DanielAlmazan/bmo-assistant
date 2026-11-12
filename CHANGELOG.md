@@ -103,10 +103,16 @@ Medido por `/ws` (dos pasadas, visión activa, Hailo caliente):
 Todas por debajo de 4 s. Hailo genera unos 24 caracteres/s, más rápido de lo
 que BMO habla, así que tras la primera frase no hay que esperar.
 
+### Precalentamiento al arrancar
+
+- `LlmEngine::warm_up`: al iniciar, BMO arranca el bridge Hailo y hace una
+  generación corta en segundo plano (~14 s). El primer chat tras reiniciar
+  pasa de 11,2 s a **1,9 s** hasta el primer audio. Si llega un chat durante
+  el precalentamiento, espera al mutex del motor, lo mismo que tardaría
+  cargando el modelo por su cuenta.
+
 ### Pendiente
 
-- La primera petición tras arrancar tarda ~11 s en dar el primer audio
-  (el bridge carga el HEF). Se podría precalentar al arrancar.
 - Solo el chat web hace streaming. Telegram envía texto y nota de voz (no lo
   necesita) y la voz local está parada sin wake word; no se han medido.
 - El log sigue diciendo «FunctionGemma selected no tool» aunque el router ya
