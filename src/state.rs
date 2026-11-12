@@ -10,6 +10,9 @@ use tokio::sync::{RwLock, broadcast, watch};
 pub struct AppState {
     pub bmo_state: RwLock<BmoState>,
     pub state_tx: broadcast::Sender<BmoState>,
+    /// Serialized face events (e.g. the `speak` lip-sync timeline) for every
+    /// connected web face, whichever client triggered the speech.
+    pub face_tx: broadcast::Sender<Arc<str>>,
     /// Latest JPEG camera frame for local/Tailscale viewers.
     pub camera_frame_tx: watch::Sender<Option<Arc<[u8]>>>,
 
@@ -29,8 +32,9 @@ pub struct AppState {
     /// a startup-time event, not a per-message one.
     pub tools: Arc<ToolRegistry>,
 
-    /// Serializes browser walkie-talkie playback on the HDMI output.
-    pub(crate) walkie_talkie_lock: tokio::sync::Mutex<()>,
+    /// Serializes every playback on the HDMI output (BMO's replies and the
+    /// browser walkie-talkie) so two sounds never overlap.
+    pub(crate) speaker_lock: tokio::sync::Mutex<()>,
 
     /// User-editable feature toggles (web `/ajustes`, Telegram `/ajustes`).
     pub settings: Arc<SettingsStore>,
@@ -60,16 +64,18 @@ impl AppState {
     /// tools are added) and the default settings file.
     pub fn with_tools(tools: Arc<ToolRegistry>, settings: Arc<SettingsStore>) -> Self {
         let (state_tx, _) = broadcast::channel(32);
+        let (face_tx, _) = broadcast::channel(16);
         let (camera_frame_tx, _) = watch::channel(None);
         Self {
             bmo_state: RwLock::new(BmoState::Idle),
             state_tx,
+            face_tx,
             camera_frame_tx,
             llm: RwLock::new(None),
             tts: RwLock::new(None),
             domotics: RwLock::new(None),
             tools,
-            walkie_talkie_lock: tokio::sync::Mutex::new(()),
+            speaker_lock: tokio::sync::Mutex::new(()),
             settings,
             vision_available: AtomicBool::new(false),
         }
@@ -77,7 +83,15 @@ impl AppState {
 
     pub async fn set_state(&self, state: BmoState) {
         *self.bmo_state.write().await = state;
+        // No subscribers just means no web face is open right now.
         let _ = self.state_tx.send(state);
+    }
+
+    /// Broadcast a serialized face event to every connected web face.
+    pub fn publish_face_event(&self, event: String) {
+        if self.face_tx.send(Arc::from(event)).is_err() {
+            tracing::debug!("face event dropped: no web face connected");
+        }
     }
 }
 

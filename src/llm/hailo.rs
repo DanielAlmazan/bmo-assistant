@@ -125,6 +125,9 @@ impl HailoLlmEngine {
         }
         let child = Command::new(&self.binary)
             .arg(&self.hef)
+            // Share the NPU with the vision pipeline instead of taking it
+            // exclusively (see `HAILO_VDEVICE_GROUP`).
+            .env("HAILO_BMO_VDEVICE_GROUP", crate::config::HAILO_VDEVICE_GROUP)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Surface the bridge's human-readable logs (init

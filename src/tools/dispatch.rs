@@ -463,6 +463,23 @@ fn try_extract_primary(text: &str) -> Option<(ToolCall, String)> {
     ))
 }
 
+/// Reply used when the LLM only produced a call to a tool that does not
+/// exist, so the user never sees raw tool-call JSON.
+const UNKNOWN_TOOL_REPLY: &str = "Uy, eso todavía no sé hacerlo. ¿Me lo pides de otra forma?";
+
+/// Whether `text` is a (possibly truncated) JSON tool call rather than
+/// prose: it starts with `{` or `[`, optionally inside a code fence, and
+/// mentions a `"name"` or `"arguments"` key.
+fn looks_like_tool_call_json(text: &str) -> bool {
+    let body = text
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_start();
+    (body.starts_with('{') || body.starts_with('['))
+        && (body.contains("\"name\"") || body.contains("\"arguments\""))
+}
+
 /// Chat with the LLM, transparently executing any tools the LLM asks
 /// for. Currently does at most one tool round-trip per turn — the
 /// infrastructure supports more (`max_rounds`), but for Qwen 1.5B
@@ -531,8 +548,30 @@ async fn chat_with_tools_inner(
             None
         } else {
             router_attempted = true;
-            match FunctionGemmaRouter::from_env() {
-                Some(router) => match router.route(&registry, &current_user_message) {
+            // The router shells out to llama-cli and blocks; keep it off the
+            // async workers so state updates (the web face) are not starved.
+            let routed = match FunctionGemmaRouter::from_env() {
+                Some(router) => {
+                    let registry = registry.clone();
+                    let message = current_user_message.clone();
+                    match tokio::task::spawn_blocking(move || router.route(&registry, &message))
+                        .await
+                    {
+                        Ok(result) => Some(result),
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "bmo_ai::tools",
+                                %error,
+                                "FunctionGemma routing task failed; falling back to LLM"
+                            );
+                            None
+                        }
+                    }
+                }
+                None => None,
+            };
+            match routed {
+                Some(result) => match result {
                     Ok(Some(call)) => {
                         tracing::info!(
                             target: "bmo_ai::tools",
@@ -571,16 +610,29 @@ async fn chat_with_tools_inner(
         };
 
         let raw_response = if routed_call.is_none() {
-            let mut eng = engine
-                .lock()
-                .map_err(|_| LlmError::InferenceFailed("LLM mutex poisoned".into()))?;
             // Use the structured entry point. The Hailo engine
             // forwards role/content dicts + tools_json to its
             // runtime; the CPU engine falls back to building ChatML
             // and reusing the legacy complete() path (per the trait
             // default).
+            //
+            // Inference blocks for seconds (subprocess I/O behind a
+            // std Mutex), so it runs on the blocking pool. Running it
+            // inline stalled other tasks on the same worker, e.g. the
+            // web face only received "Thinking" after the reply.
             let tools = registry.tools_hailo_json();
-            eng.complete_structured(&system_prompt, &history, &current_user_message, &tools)?
+            let engine = engine.clone();
+            let prompt = system_prompt.clone();
+            let past = history.clone();
+            let message = current_user_message.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut eng = engine
+                    .lock()
+                    .map_err(|_| LlmError::InferenceFailed("LLM mutex poisoned".into()))?;
+                eng.complete_structured(&prompt, &past, &message, &tools)
+            })
+            .await
+            .map_err(|error| LlmError::InferenceFailed(format!("LLM task failed: {error}")))??
         } else {
             String::new()
         };
@@ -597,6 +649,15 @@ async fn chat_with_tools_inner(
                 raw_response.chars().count(),
                 preview_chars(&raw_response, 200),
             );
+            if looks_like_tool_call_json(&raw_response) {
+                // A call we could not parse (often cut off by the token
+                // limit). It is not prose, so don't show or speak it.
+                tracing::warn!(
+                    target: "bmo_ai::tools",
+                    "LLM returned unparseable tool-call JSON; replying with fallback"
+                );
+                return Ok(UNKNOWN_TOOL_REPLY.to_string());
+            }
             return Ok(raw_response);
         };
 
@@ -619,9 +680,12 @@ async fn chat_with_tools_inner(
                 "LLM emitted marker for unknown tool '{}'; returning cleaned response",
                 call.name
             );
+            // With nothing else around the call, the raw response is just
+            // the call itself (often JSON from Hailo FC-v1 inventing a
+            // function). Never show or speak that to the user.
             let trimmed = cleaned.trim();
             return Ok(if trimmed.is_empty() {
-                raw_response
+                UNKNOWN_TOOL_REPLY.to_string()
             } else {
                 trimmed.to_string()
             });
@@ -1280,6 +1344,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out, "Son las 12:34, ¿algo más?");
+    }
+
+    #[tokio::test]
+    async fn truncated_tool_call_json_never_leaks() {
+        // Cut off by max_tokens: no parser accepts it, but it is not prose.
+        let engine = engine_with(vec![
+            r#"{"name": "inform", "arguments": {"type": "function", "function": {"name": "Chiste"#
+                .into(),
+        ]);
+        let r = registry_with(echo_tool());
+        let out = chat_with_tools(engine, r, "SYS", "cuéntame un chiste", &[])
+            .await
+            .unwrap();
+        assert_eq!(out, UNKNOWN_TOOL_REPLY);
+    }
+
+    #[test]
+    fn tool_call_json_detection() {
+        assert!(looks_like_tool_call_json(r#"{"name": "x""#));
+        assert!(looks_like_tool_call_json("```json\n{\"arguments\": {}}\n```"));
+        assert!(!looks_like_tool_call_json("Hola, soy BMO."));
+        assert!(!looks_like_tool_call_json("{no es json} pero habla"));
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_without_text_never_leaks_the_call() {
+        // Hailo FC-v1 sometimes answers chit-chat with a JSON call to an
+        // invented function; the user must get a friendly reply instead.
+        let engine = engine_with(vec![
+            r#"{"name": "function", "arguments": {"name": "inform"}}"#.into(),
+        ]);
+        let r = registry_with(echo_tool());
+        let out = chat_with_tools(engine, r, "SYS", "cuéntame un chiste", &[])
+            .await
+            .unwrap();
+        assert_eq!(out, UNKNOWN_TOOL_REPLY);
     }
 
     #[tokio::test]

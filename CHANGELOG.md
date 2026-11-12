@@ -1,5 +1,63 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-11 — La visión y el LLM comparten la NPU Hailo
+
+- Desde el 28/09 el chat con `LLM_ENGINE=hailo` respondía «Error: Inference
+  failed»: la visión abría el Hailo-10H con el grupo de VDevice por defecto
+  (`UNIQUE`, exclusivo) y el bridge del LLM fallaba con
+  `HAILO_OUT_OF_PHYSICAL_DEVICES`.
+- El Hailo-10H comparte el dispositivo entre procesos sin el servicio de
+  HailoRT si todos usan el mismo grupo. Ahora `hailonet` lleva
+  `vdevice-group-id=SHARED` y el bridge crea su VDevice con `group_id`
+  `SHARED` y planificador round-robin (`HAILO_BMO_VDEVICE_GROUP`, que BMO
+  exporta desde `config::HAILO_VDEVICE_GROUP`). Un test comprueba que ambas
+  constantes coinciden.
+- Bridge recompilado en la Pi (`tools/hailo-bmo-bridge/build/`); el anterior
+  queda en `hailo_bmo_bridge.prev-2026-11-11`.
+- Medido en la Pi: compartir no ralentiza el LLM (15,6 s y 7,8 s por petición
+  con la detección pausada; 15,6 s y 7,9 s con ella activa) y la visión sigue
+  procesando durante la inferencia.
+- Si el LLM solo devuelve una llamada a una herramienta inexistente, o JSON
+  de llamada cortado por el límite de tokens (Qwen FC-v1 lo hace en
+  conversación), BMO responde «Uy, eso todavía no sé hacerlo…» en vez de
+  mostrar y leer el JSON.
+- Si Piper falla, la cara ya no mueve la boca sin audio.
+
+## 2026-11-11 — Cara de BMO con sincronización labial
+
+- La cara deja de cambiar entre los SVG `web/faces/Rosto-*.svg` (cada cambio
+  descargaba y decodificaba una imagen; de ahí el desfase). Ahora es un único
+  SVG paramétrico (`web/face.js`) animado con `requestAnimationFrame`: ojos,
+  parpadeos, miradas, cejas, inclinación de cabeza y boca con dientes y lengua.
+  El bucle se detiene solo cuando no hay movimiento.
+- 12 visemas para el español (reposo, M/B/P, F, A, E, I, O, U, L/T/D/N/R,
+  S/Z, K/G/J, CH/LL/Y) en lugar de abrir y cerrar la boca.
+- Nuevo `src/lipsync.rs`: pasa el texto a visemas con reglas ortográficas
+  (dígrafos, `h` muda, `qu`/`gue`/`gui`) y los reparte sobre los tramos con
+  voz del WAV real de Piper; la envolvente de volumen (1 byte cada 20 ms)
+  regula cuánto se abre la boca. Si no hay audio, usa tiempos estimados.
+- Nuevo `src/tts/speaker.rs`, compartido por el chat web y el bucle de voz:
+  sintetiza (la cara sigue en «pensando»), lanza `pw-play`, emite el evento
+  `speak` por WebSocket a todas las caras abiertas, pasa a *Speaking*, espera
+  a que termine el audio y vuelve a *Idle*. Antes *Idle* llegaba a los 3 s
+  fijos en la web y al instante en el orquestador.
+- El candado del altavoz (`speaker_lock`, antes `walkie_talkie_lock`)
+  serializa también las respuestas de BMO.
+- Nuevas poses: «pensando» mira arriba de un lado a otro con una ceja
+  levantada y puntos suspensivos (sustituye a la cara sacando la lengua);
+  «escuchando» abre los ojos y levanta las cejas; «desconectado» los cierra.
+- `?lipsync=<ms>` en la URL ajusta el retardo de salida del altavoz
+  (60 ms por defecto). `BmoFace.demo()` en la consola recorre los visemas.
+- `chat_with_tools` ejecuta el LLM y el router FunctionGemma en
+  `spawn_blocking`. Al bloquear un worker de tokio, el estado *Thinking*
+  llegaba a la cara web después de la respuesta (≈6 s tarde); ahora llega a
+  los ~20 ms.
+- Binario compilado en cruzado en arch (Podman, `rust:1.96-slim-bookworm`
+  con sysroot arm64 de OpenSSL, ALSA, libusb, udev y GStreamer; whisper.cpp
+  con `GGML_NATIVE=OFF` y `-mcpu=cortex-a76`) y desplegado. Prueba en la Pi:
+  el evento `speak` llega con *Speaking* y *Idle* llega ~60–100 ms después
+  del final del audio.
+
 ## 2026-11-11 (noche) — Menos falsos positivos de gatos
 
 - Los 19 avisos del día eran casi todos falsos: piernas, silla o ropa junto a

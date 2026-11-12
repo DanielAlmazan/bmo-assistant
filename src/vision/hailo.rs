@@ -69,6 +69,12 @@ pub struct HailoYoloDetector {
     appsink: gst_app::AppSink,
 }
 
+/// HailoRT VDevice group used by `hailonet`, so the NPU is shared with the
+/// LLM bridge process. Kept here because `examples/vision_cat_smoke.rs`
+/// includes this file directly; a test in `config.rs` checks it matches
+/// `crate::config::HAILO_VDEVICE_GROUP`.
+pub const VDEVICE_GROUP: &str = "SHARED";
+
 impl HailoYoloDetector {
     /// Load a YOLO HEF with one RGB input and an embedded NMS output.
     pub fn new(hef_path: impl AsRef<Path>) -> Result<Self, HailoVisionError> {
@@ -78,8 +84,10 @@ impl HailoYoloDetector {
         let description = format!(
             "appsrc name=vision_source format=time is-live=false \
              caps=video/x-raw,format=RGB,width=640,height=640,framerate=1/1 ! \
-             queue ! hailonet hef-path=\"{escaped_path}\" output-format-type=float32 ! \
-             appsink name=vision_sink sync=false max-buffers=1 drop=false"
+             queue ! hailonet hef-path=\"{escaped_path}\" output-format-type=float32 \
+             vdevice-group-id={group} ! \
+             appsink name=vision_sink sync=false max-buffers=1 drop=false",
+            group = VDEVICE_GROUP,
         );
 
         let pipeline = gst::parse::launch(&description)?

@@ -245,7 +245,22 @@ int main(int argc, char **argv)
               << "\n";
 
     // ---- 1. Boot VDevice + LLM ----
-    auto vdevice_exp = hailort::VDevice::create_shared();
+    // Join a named VDevice group so the Hailo-10H is shared with the
+    // vision pipeline (hailonet `vdevice-group-id`) in another process.
+    // The default group id ("UNIQUE") takes the device exclusively and
+    // fails with HAILO_OUT_OF_PHYSICAL_DEVICES while vision is running.
+    // Hailo-10H shares across processes without the HailoRT service.
+    const char *group_env = std::getenv("HAILO_BMO_VDEVICE_GROUP");
+    const std::string group_id = (group_env && *group_env) ? group_env : "SHARED";
+    hailo_vdevice_params_t vdevice_params {};
+    if (hailo_init_vdevice_params(&vdevice_params) != HAILO_SUCCESS) {
+        std::cerr << "[hailo-bmo-bridge] hailo_init_vdevice_params failed\n";
+        return 1;
+    }
+    vdevice_params.group_id = group_id.c_str();
+    vdevice_params.scheduling_algorithm = HAILO_SCHEDULING_ALGORITHM_ROUND_ROBIN;
+    std::cerr << "[hailo-bmo-bridge] vdevice group=" << group_id << "\n";
+    auto vdevice_exp = hailort::VDevice::create_shared(vdevice_params);
     if (!vdevice_exp) {
         std::cerr << "[hailo-bmo-bridge] VDevice::create_shared failed: "
                   << vdevice_exp.status() << "\n";

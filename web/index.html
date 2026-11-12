@@ -7,7 +7,7 @@
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         html, body { width: 100%; height: 100%; overflow: hidden; background: #C9E4C3; }
-        #face { width: 100%; height: 100%; object-fit: contain; background: #C9E4C3; }
+        #face { display: block; width: 100%; height: 100%; background: #C9E4C3; }
         #chat-ui { display: none; position: fixed; bottom: 0; left: 0; right: 0; }
         body.chat-open #chat-ui { display: block; }
         #chat-bar { display: flex; gap: 8px; padding: 12px; background: rgba(0,0,0,0.6); }
@@ -23,7 +23,8 @@
     </style>
 </head>
 <body>
-    <img id="face" src="faces/Rosto-01.svg" alt="BMO">
+    <svg id="face" role="img" aria-label="Cara de BMO" xmlns="http://www.w3.org/2000/svg"></svg>
+    <script src="/face.js"></script>
 
 
     <div id="chat-ui">
@@ -37,36 +38,13 @@
 
     <script>
         const WS_URL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
-        const FACES = { Idle: '01', Listening: '04', Thinking: '14', Speaking: '01' };
-        const SPEAK_FRAMES = ['01', '02'];
         const face = document.getElementById('face');
         const chatLog = document.getElementById('chat-log');
         const chatInput = document.getElementById('chat-input');
         const chatSend = document.getElementById('chat-send');
         const chatStatus = document.getElementById('chat-status');
+        const bmoFace = window.BmoFace || { setState() {}, speak() {} };
         let ws;
-        let speakTimer = null;
-        let speakIdx = 0;
-
-        function setFace(state) {
-            if (speakTimer) { clearInterval(speakTimer); speakTimer = null; }
-            const num = FACES[state] || '01';
-            face.src = `faces/Rosto-${num}.svg`;
-        }
-
-        function startSpeaking(durationMs) {
-            if (speakTimer) clearInterval(speakTimer);
-            speakIdx = 0;
-            face.src = `faces/Rosto-${SPEAK_FRAMES[0]}.svg`;
-            speakTimer = setInterval(() => {
-                speakIdx = (speakIdx + 1) % SPEAK_FRAMES.length;
-                face.src = `faces/Rosto-${SPEAK_FRAMES[speakIdx]}.svg`;
-            }, 180);
-            setTimeout(() => {
-                if (speakTimer) { clearInterval(speakTimer); speakTimer = null; }
-                setFace('Idle');
-            }, durationMs);
-        }
 
         function addLog(who, text) {
             const d = document.createElement('div');
@@ -83,7 +61,7 @@
                 return;
             }
             addLog('user', t);
-            setFace('Thinking');
+            bmoFace.setState('thinking');
             ws.send(JSON.stringify({ action: 'chat', message: t }));
             chatInput.value = '';
         }
@@ -127,16 +105,16 @@
             ws.onmessage = (e) => {
                 const d = JSON.parse(e.data);
                 if (d.type === 'state') {
-                    setFace(d.state);
+                    bmoFace.setState(String(d.state || '').toLowerCase());
+                } else if (d.type === 'speak') {
+                    // Sent the moment the speaker starts: drives the lip-sync.
+                    bmoFace.speak(d);
                 } else if (d.type === 'chat') {
                     addLog('bmo', d.message);
-                    const words = (d.message || '').split(' ').length;
-                    const duration = Math.max(1500, words * 200);
-                    startSpeaking(duration);
                 }
             };
             ws.onclose = () => {
-                setFace('Idle');
+                bmoFace.setState('offline');
                 chatStatus.textContent = 'Sin conexión; reintentando…';
                 chatSend.disabled = true;
                 setTimeout(connect, 3000);

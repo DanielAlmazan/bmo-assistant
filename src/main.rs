@@ -1,6 +1,7 @@
 mod audio;
 mod config;
 mod domotics;
+mod lipsync;
 mod llm;
 mod orchestrator;
 mod recording;

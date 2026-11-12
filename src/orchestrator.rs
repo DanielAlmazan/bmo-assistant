@@ -132,7 +132,7 @@ impl Orchestrator {
                                 "Lo siento, no he podido procesar eso.".to_string()
                             }
                             Ok(r) => {
-                                tracing::info!("LLM: \"{}\"", &r[..r.len().min(100)]);
+                                tracing::info!("LLM: \"{}\"", r.chars().take(100).collect::<String>());
                                 r
                             }
                             Err(e) => {
@@ -142,59 +142,31 @@ impl Orchestrator {
                         }
                     };
 
-                    // 3. TTS: synthesize speech
-                    self.state.set_state(BmoState::Speaking).await;
-                    match self.tts.synthesize(&response).await {
-                        Ok(wav_bytes) => {
-                            let cache_dir = std::path::Path::new("data/cache/tts");
-                            let output_path = cache_dir.join("bmo_response.wav");
-                            if let Err(error) = std::fs::create_dir_all(cache_dir) {
-                                tracing::error!(%error, "failed to create TTS cache directory");
-                            } else if let Err(error) = std::fs::write(&output_path, &wav_bytes) {
-                                tracing::error!(%error, "failed to write TTS output");
-                            } else {
-                                tracing::info!(
-                                    "TTS: {} bytes written to {}",
-                                    wav_bytes.len(),
-                                    output_path.display()
-                                );
-                                self.play_audio(&output_path);
-                            }
-                        }
-                        Err(e) => {
-                            tracing::error!("TTS failed: {e}");
-                        }
+                    // 3. TTS + lip-synced face; returns once playback ends
+                    //    and always leaves the state at Idle.
+                    let output_device = self
+                        .config
+                        .audio
+                        .output_device
+                        .clone()
+                        .unwrap_or_else(|| "hdmi_stereo".to_string());
+                    if let Err(error) = crate::tts::speaker::speak(
+                        &self.state,
+                        Some(&self.tts),
+                        &response,
+                        &output_device,
+                        "bmo_response",
+                    )
+                    .await
+                    {
+                        tracing::error!("TTS playback failed: {error:#}");
                     }
-
-                    self.state.set_state(BmoState::Idle).await;
                     tracing::debug!("State → Idle");
                 }
             }
         }
 
         Ok(())
-    }
-
-    fn play_audio(&self, path: &std::path::Path) {
-        // Simple playback via aplay (POSIX)
-        let path_str = path.to_string_lossy().to_string();
-        let output_device = self
-            .config
-            .audio
-            .output_device
-            .clone()
-            .unwrap_or_else(|| "hdmi_stereo".to_string());
-        std::thread::spawn(move || {
-            if let Err(e) = std::process::Command::new("pw-play")
-                .args(["--target", &output_device])
-                .arg(&path_str)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-            {
-                tracing::warn!("aplay failed: {e}");
-            }
-        });
     }
 
     fn build_wake_engine(

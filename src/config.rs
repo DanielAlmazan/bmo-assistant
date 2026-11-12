@@ -1,6 +1,17 @@
 use serde::Deserialize;
 use std::path::PathBuf;
 
+/// HailoRT VDevice group shared by every process that uses the Hailo-10H.
+///
+/// Both the vision pipeline (`hailonet vdevice-group-id=...`) and the LLM
+/// bridge (`HAILO_BMO_VDEVICE_GROUP`) must use the same group: the default
+/// group ("UNIQUE") takes the NPU exclusively, so whichever starts second
+/// fails with `HAILO_OUT_OF_PHYSICAL_DEVICES`. The Hailo-10H shares the
+/// device across processes with its round-robin scheduler and needs no
+/// HailoRT service for it.
+#[cfg_attr(not(any(feature = "hailo-vision", feature = "hailo-llm")), allow(dead_code))]
+pub const HAILO_VDEVICE_GROUP: &str = "SHARED";
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct AppConfig {
     pub audio: AudioConfig,
@@ -365,6 +376,13 @@ impl AppConfig {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(feature = "hailo-vision")]
+    #[test]
+    fn vision_uses_the_shared_hailo_vdevice_group() {
+        assert_eq!(crate::vision::hailo::VDEVICE_GROUP, HAILO_VDEVICE_GROUP);
+    }
+
     use super::*;
 
     #[test]

@@ -209,10 +209,10 @@ async fn play_walkie_talkie(
         "walkie-talkie audio received"
     );
 
-    let _playback_guard = state.walkie_talkie_lock.try_lock().map_err(|_| {
+    let _playback_guard = state.speaker_lock.try_lock().map_err(|_| {
         (
             StatusCode::CONFLICT,
-            "another walkie-talkie message is playing",
+            "BMO or another walkie-talkie message is playing",
         )
     })?;
     let ffmpeg_bin =
@@ -603,6 +603,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let (mut sender, mut receiver) = socket.split();
 
     let mut rx = state.state_tx.subscribe();
+    let mut face_rx = state.face_tx.subscribe();
 
     // Send current state
     let current = *state.bmo_state.read().await;
@@ -620,6 +621,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 Ok(new_state) = rx.recv() => {
                     let msg = serde_json::json!({"type": "state", "state": format!("{new_state:?}")}).to_string();
                     if sender.send(Message::Text(msg.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(event) = face_rx.recv() => {
+                    if sender.send(Message::Text(event.as_ref().into())).await.is_err() {
                         break;
                     }
                 }
@@ -678,52 +684,27 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                                 None => "LLM no disponible".to_string(),
                             };
 
-                            // Play the final response through the existing TTS sidecar without
-                            // delaying the WebSocket reply.
-                            let tts_response = response.clone();
-                            let state_for_tts = state2.clone();
-                            tokio::spawn(async move {
-                                if let Some(tts) = state_for_tts.tts.read().await.as_ref() {
-                                    match tts.synthesize(&tts_response).await {
-                                        Ok(wav) => {
-                                            let cache_dir = std::path::Path::new("data/cache/tts");
-                                            if let Err(error) = std::fs::create_dir_all(cache_dir) {
-                                                tracing::warn!(%error, "failed to create web chat TTS cache");
-                                                return;
-                                            }
-                                            let audio_path = cache_dir.join("bmo_chat.wav");
-                                            if let Err(error) = std::fs::write(&audio_path, &wav) {
-                                                tracing::warn!(%error, "failed to write web chat TTS audio");
-                                                return;
-                                            }
-                                            if let Err(error) =
-                                                std::process::Command::new("pw-play")
-                                                    .args(["--target", "hdmi_stereo"])
-                                                    .arg(audio_path.to_string_lossy().as_ref())
-                                                    .stdout(std::process::Stdio::null())
-                                                    .stderr(std::process::Stdio::null())
-                                                    .status()
-                                            {
-                                                tracing::warn!(%error, "failed to play web chat TTS audio");
-                                            }
-                                        }
-                                        Err(error) => {
-                                            tracing::warn!(%error, "web chat TTS synthesis failed")
-                                        }
-                                    }
-                                }
-                            });
-
-                            // Update state to Speaking
-                            state2.set_state(BmoState::Speaking).await;
-
+                            // Show the text right away; the face stays in Thinking
+                            // while Piper synthesizes and switches to Speaking,
+                            // with lip-sync, the moment playback starts.
                             let resp = serde_json::json!({"type": "chat", "message": response})
                                 .to_string();
-                            let _ = tx_out2.send(resp).await;
+                            if tx_out2.send(resp).await.is_err() {
+                                tracing::debug!("web chat closed before the reply was sent");
+                            }
 
-                            // Return to Idle after a moment
-                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                            state2.set_state(BmoState::Idle).await;
+                            let tts = state2.tts.read().await;
+                            if let Err(error) = crate::tts::speaker::speak(
+                                &state2,
+                                tts.as_ref(),
+                                &response,
+                                "hdmi_stereo",
+                                "bmo_chat",
+                            )
+                            .await
+                            {
+                                tracing::warn!("web chat reply could not be spoken: {error:#}");
+                            }
                         }
                     }
                 }

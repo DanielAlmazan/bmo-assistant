@@ -3,6 +3,8 @@
 //! The sidecar (`scripts/tts_server.py`) serves an HTTP endpoint
 //! that uses XTTS v2 with BMO voice cloning.
 
+pub mod speaker;
+
 use crate::config::TtsConfig;
 use std::collections::HashMap;
 
