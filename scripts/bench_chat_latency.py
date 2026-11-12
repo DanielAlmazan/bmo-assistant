@@ -8,6 +8,9 @@ For each message it records:
     `POST /tts` (or the first streamed chunk, see `--tts-log`);
   * total_s: reply_s + tts_s, i.e. when BMO can start speaking.
 
+After each reply it waits for the `Idle` state broadcast, because the
+server only reads the next message once playback has finished.
+
 Stdlib only (minimal RFC 6455 client), so it runs on the Pi without a
 venv. Usage:
 
@@ -116,6 +119,20 @@ def wait_tts(path: str, offset: int, timeout: float) -> float | None:
     return None
 
 
+def wait_idle(ws: "WsClient", timeout: float) -> None:
+    """Consume state messages until BMO reports Idle (or `timeout` passes)."""
+    ws.sock.settimeout(timeout)
+    try:
+        while True:
+            data = json.loads(ws.recv_text())
+            if data.get("type") == "state" and data.get("state") == "Idle":
+                return
+    except (socket.timeout, TimeoutError):
+        print("  (warning: BMO did not return to Idle)", flush=True)
+    finally:
+        ws.sock.settimeout(120)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("messages", nargs="*", default=DEFAULT_MESSAGES)
@@ -123,7 +140,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--tts-log", default="/home/bmo/bmo-ai/data/logs/tts_server.log")
     ap.add_argument("--repeat", type=int, default=1)
-    ap.add_argument("--pause", type=float, default=2.0)
+    ap.add_argument("--pause", type=float, default=0.5)
     args = ap.parse_args()
 
     ws = WsClient(args.host, args.port, "/ws")
@@ -147,7 +164,10 @@ def main() -> None:
                 f"  | {msg!r} -> {data.get('message', '')[:70]!r}",
                 flush=True,
             )
-            # Let playback finish so runs don't overlap.
+            # The server speaks one reply at a time and only reads the next
+            # message after playback, so wait until the face is Idle again;
+            # otherwise the next reply time includes this one's audio.
+            wait_idle(ws, 60)
             time.sleep(args.pause)
     ws.sock.close()
 

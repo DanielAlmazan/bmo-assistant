@@ -53,13 +53,34 @@ hablar era de **22–27 s**:
 - El sidecar desplegado aún arranca piper en cada petición; el proceso
   persistente llega con esta rama.
 
+### Resultado desplegado
+
+Binario cruzado en arch (Podman) sobre `4475f31` (lip-sync y NPU compartida),
+con `bmo-tts` y `bmo-ai` reiniciados. Mismos mensajes por `/ws`, con visión
+activa, dos pasadas y Hailo ya caliente:
+
+| Mensaje | Antes | Después |
+|---|---|---|
+| «Hola BMO, ¿qué tal?» | 22,5–22,7 s | **1,5 s** (0,0 s de respuesta + 1,4 s de TTS) |
+| «¿Qué hora es?» | 26,0–26,6 s | **0,7 s** (0,0 s + 0,7 s) |
+| «Cuéntame un chiste corto» | 22,5–22,7 s | **8,2 s** (6,0 s de Hailo + 2,2 s de TTS) |
+
+- Ya no se lanza llama-cli y Hailo recibe `0 tools`. El saludo ya no responde
+  con la hora.
+- La primera petición tras arrancar tarda ~13 s porque el bridge carga el HEF.
+- Desde el lip-sync, el servidor espera a que termine la reproducción antes de
+  leer el siguiente mensaje. `bench_chat_latency.py` espera el estado `Idle`
+  para que una respuesta no cuente el audio de la anterior.
+
 ### Pendiente
 
-- Desplegar y repetir la medición: el binario en producción incluye cambios
-  aún sin commit (lip-sync, NPU compartida) y esta rama debe ir encima de ellos.
-- Síntesis por frases (empezar a reproducir la primera mientras se sintetiza
-  el resto). Requiere tocar `src/tts/speaker.rs`, que forma parte de los
-  cambios sin commit.
+- La charla libre sigue por encima de 4 s: los 6 s de Hailo son pura
+  generación (respuesta de ~150 caracteres). Próximos pasos: síntesis por
+  frases en `src/tts/speaker.rs` (empezar a hablar tras la primera frase) y
+  leer los tokens de Hailo en streaming.
+- El log sigue diciendo «FunctionGemma selected no tool» aunque el router ya
+  no se ejecuta.
+- Telegram y voz usan el mismo `chat_with_tools`, pero solo se ha medido la web.
 
 ## 2026-11-11 — La visión y el LLM comparten la NPU Hailo
 
