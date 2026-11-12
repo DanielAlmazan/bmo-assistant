@@ -41,9 +41,12 @@ PIPER_BIN = Path(
 PIPER_MODEL = Path(
     os.environ.get(
         "PIPER_MODEL",
-        "/home/bmo/bmo-ai/models/piper/es_AR-daniela-high.onnx",
+        "/home/bmo/bmo-ai/models/piper/es_MX-ald-medium.onnx",
     )
 )
+# es_MX-ald-medium runs ~6x faster than es_AR-daniela-high on the Pi 5
+# (RTF 0.29 vs 1.6-1.8, 2026-11-12); daniela stays in models/piper/ as
+# the rollback voice.
 # Fallback for when the BMO fine-tuned voice is ready:
 # PIPER_MODEL=/home/bmo/bmo-ai/models/piper/bmo_es-medium.onnx
 

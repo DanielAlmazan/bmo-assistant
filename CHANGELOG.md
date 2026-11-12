@@ -41,12 +41,22 @@ hablar era de **22–27 s**:
   Medido en el puerto 5006 junto al servicio: 4,3 → 2,9–3,3 s para una frase
   corta y 10,4 → 7,3–9,2 s para tres frases.
 
+### Voz más rápida (desplegada)
+
+- Nueva voz `es_MX-ald-medium` (63 MB): RTF 0,29 frente a 1,6–1,8 de
+  `es_AR-daniela-high`, unas 6 veces más rápida. Misma frecuencia (22 050 Hz).
+  `bmo-tts.service` exporta el nuevo `PIPER_MODEL`. Para volver atrás basta
+  con poner de nuevo `es_AR-daniela-high.onnx`, que sigue en `models/piper/`.
+- Medido por `/ws` con el binario de producción, que aún no lleva los cambios
+  de intenciones: el TTS pasa de 4,4–10,0 s a **1,1–3,1 s** y el total queda
+  en 15,7–23,8 s. Lo que queda es router + Hailo, hasta desplegar esta rama.
+- El sidecar desplegado aún arranca piper en cada petición; el proceso
+  persistente llega con esta rama.
+
 ### Pendiente
 
 - Desplegar y repetir la medición: el binario en producción incluye cambios
   aún sin commit (lip-sync, NPU compartida) y esta rama debe ir encima de ellos.
-- Voz más rápida: `es_MX-ald-medium` va a RTF 0,29 frente a 1,6–1,8 de
-  `es_AR-daniela-high` (~6× más rápida), pero cambia la voz. Falta decidirlo.
 - Síntesis por frases (empezar a reproducir la primera mientras se sintetiza
   el resto). Requiere tocar `src/tts/speaker.rs`, que forma parte de los
   cambios sin commit.

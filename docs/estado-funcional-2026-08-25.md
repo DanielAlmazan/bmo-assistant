@@ -11,7 +11,7 @@ contiene el trabajo pendiente y `CHANGELOG.md` conserva el histórico.
 | LLM | Experimental en Hailo; CPU disponible | Hailo FC-v1 es rápido para herramientas pero no para chitchat. Cada mensaje externo es ahora una conversación independiente. |
 | Herramientas | Parcial | Solo `get_time` está registrado. FunctionGemma Q8_0 es un router opcional y probado para consultas de fecha/hora en español. |
 | Audio local | Parcial | Captura mono/remuestreada a 16 kHz, VAD local, confirmación XVF3800 USB opcional, pausa previa a wake word, post-wake a Whisper y worker OpenWakeWord local. Falta entrenar/provisionar el ONNX y la prueba física. |
-| TTS | Operativo | Cliente Rust y sidecar Piper con `es_AR-daniela-high`; no es una clonación de la voz de BMO. |
+| TTS | Operativo | Cliente Rust y sidecar Piper con `es_MX-ald-medium` (desde 2026-11-12; antes `es_AR-daniela-high`); no es una clonación de la voz de BMO. |
 | Telegram | Operativo con dependencias externas | Mensajes de texto, voz con Whisper, respuesta de texto/voz y órdenes directas Zigbee. Depende de token, red y sidecar TTS. |
 | Domótica | Parcial | Zigbee2MQTT/MQTT local integrado. eWeLink es un fallback histórico y no debe considerarse fiable. |
 | Visión | Parcial | Detecta únicamente la clase COCO `cat`, genera eventos, foto Telegram, MJPEG y catálogo. No identifica mascotas, personas ni caras. |
