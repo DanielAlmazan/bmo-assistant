@@ -2,11 +2,10 @@
 """Measure BMO web-chat latency end to end through the `/ws` WebSocket.
 
 For each message it records:
-  * reply_s: time from sending the chat message to receiving the
-    `{"type": "chat"}` reply (router + LLM + tools);
-  * tts_s:   time from the reply until the TTS sidecar logs the finished
-    `POST /tts` (or the first streamed chunk, see `--tts-log`);
-  * total_s: reply_s + tts_s, i.e. when BMO can start speaking.
+  * first audio: time from sending the chat message until the TTS sidecar
+    logs its first finished `POST /tts`, i.e. when BMO can start speaking
+    (the first sentence when replies are streamed);
+  * full reply: time until the `{"type": "chat"}` text reply arrives.
 
 After each reply it waits for the `Idle` state broadcast, because the
 server only reads the next message once playback has finished.
@@ -19,6 +18,7 @@ venv. Usage:
 
 import argparse
 import base64
+import datetime
 import json
 import os
 import socket
@@ -103,19 +103,25 @@ def tts_log_size(path: str) -> int:
         return 0
 
 
-def wait_tts(path: str, offset: int, timeout: float) -> float | None:
-    """Wait until the TTS log shows a finished request after `offset`."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with open(path, "rb") as f:
-                f.seek(offset)
-                new = f.read().decode(errors="replace")
-        except OSError:
-            new = ""
-        if "POST /tts" in new or "first audio chunk" in new:
-            return time.monotonic()
-        time.sleep(0.05)
+def first_tts_done(path: str, offset: int) -> float | None:
+    """Wall-clock time of the first finished `POST /tts` logged after `offset`.
+
+    Uses the sidecar's own log timestamp (millisecond precision), so it
+    is correct even when the first sentence finishes before the reply.
+    """
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            new = f.read().decode(errors="replace")
+    except OSError:
+        return None
+    for line in new.splitlines():
+        if "POST /tts" in line:
+            try:
+                stamp = datetime.datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S,%f")
+            except ValueError:
+                continue
+            return stamp.timestamp()
     return None
 
 
@@ -144,30 +150,28 @@ def main() -> None:
     args = ap.parse_args()
 
     ws = WsClient(args.host, args.port, "/ws")
-    rows = []
     for _ in range(args.repeat):
         for msg in args.messages:
             offset = tts_log_size(args.tts_log)
+            t0_wall = time.time()
             t0 = time.monotonic()
             ws.send_text(json.dumps({"action": "chat", "message": msg}))
             while True:
                 data = json.loads(ws.recv_text())
                 if data.get("type") == "chat":
                     break
-            t_reply = time.monotonic()
-            t_tts = wait_tts(args.tts_log, offset, 60)
-            reply_s = t_reply - t0
-            tts_s = (t_tts - t_reply) if t_tts else float("nan")
-            rows.append((msg, reply_s, tts_s, data.get("message", "")))
-            print(
-                f"{reply_s:6.2f}s reply  {tts_s:6.2f}s tts  {reply_s + tts_s:6.2f}s total"
-                f"  | {msg!r} -> {data.get('message', '')[:70]!r}",
-                flush=True,
-            )
+            reply_s = time.monotonic() - t0
             # The server speaks one reply at a time and only reads the next
             # message after playback, so wait until the face is Idle again;
             # otherwise the next reply time includes this one's audio.
             wait_idle(ws, 60)
+            t_audio = first_tts_done(args.tts_log, offset)
+            audio_s = (t_audio - t0_wall) if t_audio else float("nan")
+            print(
+                f"{audio_s:6.2f}s first audio  {reply_s:6.2f}s full reply"
+                f"  | {msg!r} -> {data.get('message', '')[:70]!r}",
+                flush=True,
+            )
             time.sleep(args.pause)
     ws.sock.close()
 

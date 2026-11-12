@@ -590,6 +590,14 @@ fn is_archive_component(value: &str, date: bool) -> bool {
         }
 }
 
+/// Queue `text` for the web chat speaker; a closed speaker only means the
+/// reply is shown without audio.
+fn send_speech(speech: &tokio::sync::mpsc::UnboundedSender<String>, text: &str) {
+    if speech.send(text.to_string()).is_err() {
+        tracing::debug!("web chat speaker already stopped");
+    }
+}
+
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
@@ -662,48 +670,71 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                                 })
                             };
 
+                            // Speech starts with the first generated sentence;
+                            // the face stays in Thinking until audio plays.
+                            let (speech_tx, speech_rx) =
+                                tokio::sync::mpsc::unbounded_channel::<String>();
+                            let tts = state2.tts.read().await.clone();
+                            let speaker_state = state2.clone();
+                            let speaker = tokio::spawn(async move {
+                                crate::tts::speaker::speak_stream(
+                                    &speaker_state,
+                                    tts,
+                                    speech_rx,
+                                    "hdmi_stereo",
+                                    "bmo_chat",
+                                )
+                                .await
+                            });
+
                             let response = match prepared_chat {
                                 Some(Ok((engine, system_prompt))) => {
-                                    match crate::tools::dispatch::chat_with_tools(
+                                    match crate::tools::dispatch::chat_with_tools_streaming(
                                         engine,
                                         state2.tools.clone(),
                                         &system_prompt,
                                         user_msg,
                                         &[],
+                                        speech_tx.clone(),
                                     )
                                     .await
                                     {
                                         Ok(response) => clean_chat_response(response),
-                                        Err(error) => format!("Error: {error}"),
+                                        Err(error) => {
+                                            let reply = format!("Error: {error}");
+                                            send_speech(&speech_tx, &reply);
+                                            reply
+                                        }
                                     }
                                 }
                                 Some(Err(error)) => {
                                     tracing::error!(%error, "failed to prepare web chat");
-                                    "Error interno de conversación".to_string()
+                                    let reply = "Error interno de conversación".to_string();
+                                    send_speech(&speech_tx, &reply);
+                                    reply
                                 }
-                                None => "LLM no disponible".to_string(),
+                                None => {
+                                    let reply = "LLM no disponible".to_string();
+                                    send_speech(&speech_tx, &reply);
+                                    reply
+                                }
                             };
+                            // Closing the channel lets the speaker finish.
+                            drop(speech_tx);
 
-                            // Show the text right away; the face stays in Thinking
-                            // while Piper synthesizes and switches to Speaking,
-                            // with lip-sync, the moment playback starts.
                             let resp = serde_json::json!({"type": "chat", "message": response})
                                 .to_string();
                             if tx_out2.send(resp).await.is_err() {
                                 tracing::debug!("web chat closed before the reply was sent");
                             }
 
-                            let tts = state2.tts.read().await;
-                            if let Err(error) = crate::tts::speaker::speak(
-                                &state2,
-                                tts.as_ref(),
-                                &response,
-                                "hdmi_stereo",
-                                "bmo_chat",
-                            )
-                            .await
-                            {
-                                tracing::warn!("web chat reply could not be spoken: {error:#}");
+                            // One reply at a time: wait until it has been spoken.
+                            match speaker.await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(error)) => {
+                                    tracing::warn!("web chat reply could not be spoken: {error:#}")
+                                }
+                                Err(error) => tracing::warn!(%error, "web chat speaker task failed"),
                             }
                         }
                     }

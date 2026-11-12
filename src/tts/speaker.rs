@@ -90,6 +90,132 @@ async fn speak_inner(
     }
 }
 
+/// Speak a reply that arrives sentence by sentence (see
+/// `dispatch::chat_with_tools_streaming`), playing each sentence as soon as
+/// it is synthesized.
+///
+/// Sentence *n+1* is synthesized while sentence *n* plays, so after the
+/// first one the gaps are only the player start-up. Each sentence gets its
+/// own lip-sync timeline; the face stays in *Speaking* between them. The
+/// speaker lock is taken at the first sentence and held to the end, so a
+/// walkie-talkie message can't cut in mid-reply. A sentence that fails to
+/// synthesize is skipped (the text is in the chat anyway) and the first
+/// error is returned at the end. Always leaves the state at
+/// [`BmoState::Idle`].
+pub async fn speak_stream(
+    state: &AppState,
+    tts: Option<TtsClient>,
+    sentences: tokio::sync::mpsc::UnboundedReceiver<String>,
+    output_device: &str,
+    cache_name: &str,
+) -> anyhow::Result<()> {
+    let result = speak_stream_inner(state, tts, sentences, output_device, cache_name).await;
+    state.set_state(BmoState::Idle).await;
+    result
+}
+
+async fn speak_stream_inner(
+    state: &AppState,
+    tts: Option<TtsClient>,
+    mut sentences: tokio::sync::mpsc::UnboundedReceiver<String>,
+    output_device: &str,
+    cache_name: &str,
+) -> anyhow::Result<()> {
+    let Some(tts) = tts else {
+        while let Some(sentence) = sentences.recv().await {
+            animate_without_audio(state, &sentence).await;
+        }
+        return Ok(());
+    };
+
+    // Synthesis runs ahead of playback, at most one sentence buffered.
+    let (audio_tx, mut audio_rx) = tokio::sync::mpsc::channel::<(String, anyhow::Result<Vec<u8>>)>(1);
+    let synth = tokio::spawn(async move {
+        while let Some(sentence) = sentences.recv().await {
+            let wav = tts.synthesize(&sentence).await;
+            if audio_tx.send((sentence, wav)).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let cache_dir = std::path::Path::new("data/cache/tts");
+    tokio::fs::create_dir_all(cache_dir).await?;
+    let audio_path = cache_dir.join(format!("{cache_name}.wav"));
+
+    let mut first_error: Option<anyhow::Error> = None;
+    let mut speaker = None;
+    while let Some((sentence, wav)) = audio_rx.recv().await {
+        let wav = match wav {
+            Ok(wav) => wav,
+            Err(error) => {
+                tracing::warn!("sentence could not be synthesized, skipping it: {error:#}");
+                first_error.get_or_insert(error.context("TTS synthesis failed"));
+                continue;
+            }
+        };
+        let timeline = SpeechTimeline::from_wav(&sentence, &wav);
+        // The previous sentence has finished playing, so the file is free.
+        tokio::fs::write(&audio_path, &wav).await?;
+
+        if speaker.is_none() {
+            // One sound at a time on the speaker (walkie-talkie included).
+            speaker = Some(state.speaker_lock.lock().await);
+        }
+        if let Err(error) = play(state, &audio_path, &timeline, output_device).await {
+            tracing::warn!("sentence playback failed: {error:#}");
+            first_error.get_or_insert(error);
+        }
+        if audio_rx.is_empty() && !audio_rx.is_closed() {
+            // The next sentence is still being generated or synthesized.
+            // Without a timeline the face would babble in silence, so it
+            // thinks until the audio is ready.
+            state.set_state(BmoState::Thinking).await;
+        }
+    }
+    if let Err(error) = synth.await {
+        tracing::warn!(%error, "speech synthesis task failed");
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Play one WAV with `pw-play`, publishing its timeline as it starts, and
+/// wait for it to finish (killing a stuck player after the audio length
+/// plus [`PLAYBACK_GRACE`]).
+async fn play(
+    state: &AppState,
+    audio_path: &std::path::Path,
+    timeline: &SpeechTimeline,
+    output_device: &str,
+) -> anyhow::Result<()> {
+    let mut child = tokio::process::Command::new("pw-play")
+        .args(["--target", output_device])
+        .arg(audio_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+
+    state.publish_face_event(timeline.to_event_json());
+    state.set_state(BmoState::Speaking).await;
+
+    let limit = Duration::from_millis(u64::from(timeline.duration_ms)) + PLAYBACK_GRACE;
+    match tokio::time::timeout(limit, child.wait()).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(status)) => anyhow::bail!("pw-play exited with {status}"),
+        Ok(Err(error)) => Err(anyhow::Error::from(error).context("waiting for pw-play")),
+        Err(_) => {
+            if let Err(error) = child.kill().await {
+                tracing::warn!(%error, "failed to stop a stuck pw-play");
+            }
+            anyhow::bail!("pw-play did not finish within {limit:?}")
+        }
+    }
+}
+
 /// Mouth the text with estimated timing when there is no audio to play.
 async fn animate_without_audio(state: &AppState, text: &str) {
     let timeline = SpeechTimeline::from_text(text);

@@ -36,6 +36,7 @@ use crate::llm::{LlmEngine, LlmError};
 use crate::state::{ChatMessage, MessageRole};
 
 use super::{ToolRegistry, functiongemma::FunctionGemmaRouter, intents};
+use crate::tts::sentences::SentenceSplitter;
 
 /// A parsed tool call, lifted out of an LLM response.
 #[derive(Debug, PartialEq, Eq)]
@@ -511,6 +512,128 @@ pub async fn chat_with_tools(
         1, // max_rounds
     )
     .await
+}
+
+/// Like [`chat_with_tools`], but sends the reply to `speech` piece by
+/// piece as it is generated, so the caller can start speaking the first
+/// sentence while the model writes the rest. Returns the full reply for
+/// display.
+///
+/// Everything sent on `speech`, concatenated, is what should be spoken;
+/// the caller must not also speak the returned text. Deterministic
+/// replies and replies from the non-streaming path are sent as one piece.
+///
+/// Streaming is only used when no tool is offered to the model
+/// ([`ToolRegistry::model_tool_names`] is empty): the reply is then plain
+/// prose and needs no tool-call parsing. A reply that still looks like a
+/// tool call is never spoken; [`UNKNOWN_TOOL_REPLY`] is sent instead.
+pub async fn chat_with_tools_streaming(
+    engine: Arc<Mutex<dyn LlmEngine>>,
+    registry: Arc<ToolRegistry>,
+    base_system_prompt: &str,
+    user_message: &str,
+    history: &[ChatMessage],
+    speech: tokio::sync::mpsc::UnboundedSender<String>,
+) -> Result<String, LlmError> {
+    let send = |text: &str| {
+        let text = strip_end_markers(text);
+        if !text.is_empty() && speech.send(text.to_string()).is_err() {
+            tracing::debug!(target: "bmo_ai::tools", "speech receiver dropped");
+        }
+    };
+
+    if let Some(reply) = deterministic_reply(&registry, user_message).await {
+        send(&reply);
+        return Ok(reply);
+    }
+    if !registry.model_tool_names().is_empty() {
+        let reply = chat_with_tools_inner(
+            engine,
+            registry,
+            base_system_prompt,
+            user_message,
+            history.to_vec(),
+            1,
+        )
+        .await?;
+        send(&reply);
+        return Ok(reply);
+    }
+
+    let system_prompt = format!("{}{}", base_system_prompt, registry.prompt_block());
+    let tools = registry.tools_hailo_json();
+    let past = history.to_vec();
+    let message = user_message.to_string();
+    let sentence_tx = speech.clone();
+    let started = std::time::Instant::now();
+    let (raw, spoke) = tokio::task::spawn_blocking(move || {
+        let mut eng = engine
+            .lock()
+            .map_err(|_| LlmError::InferenceFailed("LLM mutex poisoned".into()))?;
+        let mut splitter = SentenceSplitter::new();
+        let mut first_sentence_logged = false;
+        let mut on_chunk = |chunk: &str| {
+            for sentence in splitter.push(chunk) {
+                if !first_sentence_logged {
+                    first_sentence_logged = true;
+                    tracing::info!(
+                        target: "bmo_ai::tools",
+                        "first sentence ready after {:?}",
+                        started.elapsed()
+                    );
+                }
+                if sentence_tx.send(sentence).is_err() {
+                    tracing::debug!(target: "bmo_ai::tools", "speech receiver dropped");
+                }
+            }
+        };
+        let raw = eng.complete_structured_stream(&system_prompt, &past, &message, &tools, &mut on_chunk)?;
+        if let Some(rest) = splitter.finish() {
+            if sentence_tx.send(rest).is_err() {
+                tracing::debug!(target: "bmo_ai::tools", "speech receiver dropped");
+            }
+        }
+        Ok::<_, LlmError>((raw, splitter.emitted()))
+    })
+    .await
+    .map_err(|error| LlmError::InferenceFailed(format!("LLM task failed: {error}")))??;
+
+    tracing::info!(
+        target: "bmo_ai::tools",
+        "streamed LLM reply in {:?} (len={}): {:?}",
+        started.elapsed(),
+        raw.chars().count(),
+        preview_chars(&raw, 200),
+    );
+
+    let text = strip_end_markers(&raw);
+    if looks_like_tool_call_json(text) || extract_tool_call(text).is_some() {
+        // No tool is offered, so this is an invented call (Hailo FC-v1
+        // does that): never show or speak it.
+        tracing::warn!(
+            target: "bmo_ai::tools",
+            "streamed reply looks like a tool call; replying with fallback"
+        );
+        if !spoke {
+            send(UNKNOWN_TOOL_REPLY);
+        }
+        return Ok(UNKNOWN_TOOL_REPLY.to_string());
+    }
+    if !spoke {
+        // Held back (e.g. it started with markup) but turned out to be prose.
+        send(text);
+    }
+    Ok(text.to_string())
+}
+
+/// Cut a reply at the first chat-template end marker and trim it.
+fn strip_end_markers(text: &str) -> &str {
+    let end = ["<|im_end|>", "<|endoftext|>", "<|im_start|>"]
+        .iter()
+        .filter_map(|m| text.find(m))
+        .min()
+        .unwrap_or(text.len());
+    text[..end].trim()
 }
 
 /// Answer `user_message` without any model when a deterministic intent
@@ -1482,6 +1605,65 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out, "Un chiste");
+    }
+
+    async fn stream_reply(
+        engine: Arc<Mutex<dyn LlmEngine>>,
+        registry: Arc<ToolRegistry>,
+        message: &str,
+    ) -> (String, Vec<String>) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let reply = chat_with_tools_streaming(engine, registry, "SYS", message, &[], tx)
+            .await
+            .unwrap();
+        let mut spoken = Vec::new();
+        while let Some(s) = rx.recv().await {
+            spoken.push(s);
+        }
+        (reply, spoken)
+    }
+
+    fn time_only_registry() -> Arc<ToolRegistry> {
+        let mut reg = ToolRegistry::new();
+        reg.register(Arc::new(crate::tools::builtin::get_time::GetTime));
+        Arc::new(reg)
+    }
+
+    #[tokio::test]
+    async fn streaming_speaks_prose_sentence_by_sentence() {
+        let engine = engine_with(vec!["¡Claro! Aquí va un chiste. Fin.<|im_end|>".into()]);
+        let (reply, spoken) = stream_reply(engine, time_only_registry(), "Cuéntame un chiste").await;
+        assert_eq!(reply, "¡Claro! Aquí va un chiste. Fin.");
+        assert_eq!(spoken, vec!["¡Claro!", "Aquí va un chiste.", "Fin."]);
+    }
+
+    #[tokio::test]
+    async fn streaming_never_speaks_invented_tool_calls() {
+        let engine = engine_with(vec![r#"{"name": "inform", "arguments": {}}"#.into()]);
+        let (reply, spoken) = stream_reply(engine, time_only_registry(), "Cuéntame algo").await;
+        assert_eq!(reply, UNKNOWN_TOOL_REPLY);
+        assert_eq!(spoken, vec![UNKNOWN_TOOL_REPLY.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn streaming_sends_deterministic_replies_in_one_piece() {
+        let engine = engine_with(vec!["RESPUESTA DEL LLM".into()]);
+        let (reply, spoken) = stream_reply(engine, time_only_registry(), "¿Qué hora es?").await;
+        assert_eq!(spoken, vec![reply.clone()]);
+        assert_ne!(reply, "RESPUESTA DEL LLM");
+    }
+
+    #[tokio::test]
+    async fn streaming_with_model_tools_uses_the_tool_path() {
+        // `echo` is offered to the model, so its reply must be parsed for
+        // tool calls before anything is spoken.
+        let engine = engine_with(vec![
+            "Son las 12:34. ¿Algo más?".into(),
+            "[[TOOL name=\"echo\" args=\"12:34\"]]".into(),
+        ]);
+        let (reply, spoken) = stream_reply(engine, registry_with(echo_tool()), "dime algo").await;
+        assert_eq!(reply, "Son las 12:34. ¿Algo más?");
+        assert_eq!(spoken, vec![reply]);
     }
 
     #[tokio::test]
