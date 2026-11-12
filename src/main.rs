@@ -142,6 +142,24 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    // Warm the engine up in the background so the first chat after a
+    // restart is not slowed by model loading. A chat that arrives meanwhile
+    // waits on the engine mutex, which is no slower than loading it itself.
+    {
+        let engine = llm.clone();
+        tokio::task::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            let result = match engine.lock() {
+                Ok(mut eng) => eng.warm_up(),
+                Err(_) => Err(llm::LlmError::InferenceFailed("LLM mutex poisoned".into())),
+            };
+            match result {
+                Ok(()) => tracing::info!("LLM warmed up in {:?}", started.elapsed()),
+                Err(error) => tracing::warn!(%error, "LLM warm-up failed; first chat will be slower"),
+            }
+        });
+    }
+
     // Share LLM with web UI chat
     let conv = llm::ConversationManager::new(config.llm.system_prompt.clone());
     *app_state.llm.write().await = Some(state::LlmHandle {

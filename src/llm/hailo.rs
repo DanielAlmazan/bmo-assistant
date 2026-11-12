@@ -509,6 +509,16 @@ impl LlmEngine for HailoLlmEngine {
         Self::read_msg(stdout)
     }
 
+    /// Start the bridge (HEF load) and run one short throwaway generation.
+    /// Without this the first chat after a restart took ~11 s to its first
+    /// audio instead of ~1.5 s (2026-11-12).
+    fn warm_up(&mut self) -> Result<(), LlmError> {
+        let system_prompt = self.system_prompt.clone();
+        let reply = self.complete_structured_stream(&system_prompt, &[], "Hola", &[], &mut |_| {})?;
+        tracing::debug!(len = reply.len(), "Hailo warm-up reply discarded");
+        Ok(())
+    }
+
     fn complete_structured_stream(
         &mut self,
         system_prompt: &str,

@@ -68,6 +68,12 @@ pub trait LlmEngine: Send + Sync {
         self.chat(user_message, history)
     }
 
+    /// Load whatever the engine needs so the first real request is fast.
+    /// Called once in the background at startup; the default does nothing.
+    fn warm_up(&mut self) -> Result<(), LlmError> {
+        Ok(())
+    }
+
     /// Like [`LlmEngine::complete_structured`], but calls `on_chunk` with
     /// each piece of the reply as soon as the engine produces it, so the
     /// caller can start speaking before generation ends. Returns the full
