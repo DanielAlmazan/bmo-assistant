@@ -1,6 +1,6 @@
 # CHANGELOG — BMO Home AI Assistant
 
-## 2026-11-12 — Latencia del chat: intenciones deterministas y Piper persistente
+## 2026-11-12 — Latencia del chat: intenciones, voz rápida y habla por frases
 
 ### Medición inicial
 
@@ -72,15 +72,46 @@ activa, dos pasadas y Hailo ya caliente:
   leer el siguiente mensaje. `bench_chat_latency.py` espera el estado `Idle`
   para que una respuesta no cuente el audio de la anterior.
 
+### Habla por frases mientras Hailo genera
+
+- `hailo_bmo_bridge` acepta `msg_type 2`: envía cada fragmento generado en
+  su propio frame y termina con un frame vacío. Si la generación falla
+  escribe el frame `0xFFFFFFFF` en lugar de no responder; antes BMO se
+  quedaba esperando para siempre. Bridge recompilado en la Pi; el anterior
+  queda en `build/hailo_bmo_bridge.prev-2026-11-12`.
+- `LlmEngine::complete_structured_stream`: Hailo decodifica el UTF-8 aunque
+  un token corte un carácter. Si la tubería se rompe, reinicia el bridge.
+- `src/tts/sentences.rs` divide el texto en frases a medida que llega, quita
+  `<|im_end|>` y nunca habla una respuesta que empiece como una llamada a
+  herramienta. `chat_with_tools_streaming` solo hace streaming si ninguna
+  herramienta se ofrece al modelo; si no, usa el camino normal.
+- `speaker::speak_stream` sintetiza la frase siguiente mientras suena la
+  actual, con lip-sync por frase. Si la siguiente aún no está, la cara vuelve
+  a *Thinking* en lugar de mover la boca en silencio.
+- `bench_chat_latency.py` mide el tiempo hasta el primer audio con la marca
+  de tiempo del log de TTS.
+
+Medido por `/ws` (dos pasadas, visión activa, Hailo caliente):
+
+| Mensaje | Primer audio | Respuesta completa |
+|---|---|---|
+| «Hola BMO, ¿qué tal?» | 1,1–1,6 s | 0,0 s |
+| «¿Qué hora es?» | 0,6 s | 0,0 s |
+| «Cuéntame un chiste corto» | 3,7 s | 3,6 s |
+| «Cuéntame una historia corta sobre Finn y Jake» | **1,8 s** | 12,6 s |
+
+Todas por debajo de 4 s. Hailo genera unos 24 caracteres/s, más rápido de lo
+que BMO habla, así que tras la primera frase no hay que esperar.
+
 ### Pendiente
 
-- La charla libre sigue por encima de 4 s: los 6 s de Hailo son pura
-  generación (respuesta de ~150 caracteres). Próximos pasos: síntesis por
-  frases en `src/tts/speaker.rs` (empezar a hablar tras la primera frase) y
-  leer los tokens de Hailo en streaming.
+- La primera petición tras arrancar tarda ~11 s en dar el primer audio
+  (el bridge carga el HEF). Se podría precalentar al arrancar.
+- Solo el chat web hace streaming. Telegram envía texto y nota de voz (no lo
+  necesita) y la voz local está parada sin wake word; no se han medido.
 - El log sigue diciendo «FunctionGemma selected no tool» aunque el router ya
   no se ejecuta.
-- Telegram y voz usan el mismo `chat_with_tools`, pero solo se ha medido la web.
+- El texto aparece en el chat al terminar la respuesta, no frase a frase.
 
 ## 2026-11-11 — La visión y el LLM comparten la NPU Hailo
 
