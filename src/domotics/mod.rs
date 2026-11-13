@@ -76,6 +76,12 @@ impl Domotics {
         }
     }
 
+    /// Whether a Wi-Fi backend is available (today only eWeLink, and only
+    /// when its login worked at startup).
+    pub fn has_wifi_backend(&self) -> bool {
+        matches!(self, Self::Ewelink(_) | Self::Both { .. })
+    }
+
     /// Turn a Wi-Fi device on/off by the name its backend knows. The only
     /// Wi-Fi backend so far is the eWeLink cloud (Sonoff); without it
     /// this fails with a clear message.

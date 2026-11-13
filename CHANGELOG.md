@@ -2,8 +2,22 @@
 
 ## 2026-11-13 — Estancias, tipos de dispositivo, rutinas con frase y web nueva
 
-Prioridades A2–A6 del dueño. Todo está implementado y probado con tests, pero
-todavía no se ha probado en la Pi con el binario nuevo.
+Prioridades A2–A6 del dueño. Desplegado en la Pi el mismo día con
+compilación cruzada; el anterior se conserva en
+`target/release/bmo-ai.prev-2026-11-13c`.
+
+### Prueba en la Pi
+
+- Por el chat web (WebSocket, con el audio en el cliente) y por el API, con
+  entradas temporales que se borraron después:
+  - Rutina con frase: «Oye BMO, prueba de rutina» contesta en 0,5 s.
+  - «el monitor y la luz del laboratorio», «los enchufes del lab» y «el
+    enchufe del laboratorio» (que rechaza y pregunta cuál) se resuelven bien.
+  - El saludo y la hora siguen funcionando.
+- El `comandos.json` real se migró al arrancar: la estancia «pasillo» es
+  ahora una entidad.
+- No se ha podido probar con dispositivos de verdad: el Zigbee está en pausa
+  y no hay backend wifi.
 
 ### Órdenes (A5, A6)
 
@@ -22,8 +36,9 @@ todavía no se ha probado en la Pi con el binario nuevo.
   - Un nombre sin su palabra de tipo es un alias implícito, si no choca con
     otro: «enchufe monitor» responde a «enciende el monitor».
   - Los dispositivos wifi solo existen en el catálogo. Se mandan por
-    `Domotics::set_wifi`, que de momento solo sabe usar eWeLink. Sin
-    eWeLink, la orden falla con un mensaje claro.
+    `Domotics::set_wifi`, que de momento solo sabe usar eWeLink. Si eWeLink
+    no está (hoy su login falla), BMO se salta los wifi, lo dice («Todavía
+    no sé controlar «…»…») y ejecuta el resto de la orden.
 
 ### Rutinas con frase exacta (A2)
 

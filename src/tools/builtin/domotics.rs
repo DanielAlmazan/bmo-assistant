@@ -176,14 +176,22 @@ impl Tool for ControlDevice {
             // A routine that only answers.
             return Ok(args.reply);
         }
-        let domotics = self
-            .domotics
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| fail(anyhow::anyhow!("domotics is not connected")))?;
+        let domotics = self.domotics.read().await.clone();
+        // Wi-Fi devices can be catalogued before BMO can reach them: skip
+        // them and say so instead of failing the whole order.
+        let wifi_ready = domotics.as_ref().is_some_and(|d| d.has_wifi_backend());
+        let (skipped, runnable): (Vec<&DeviceAction>, Vec<&DeviceAction>) =
+            args.actions.iter().partition(|a| a.backend == Backend::Wifi && !wifi_ready);
+        let skipped: Vec<String> = skipped.into_iter().map(|a| a.device.clone()).collect();
+        if !skipped.is_empty() {
+            tracing::info!(devices = ?skipped, "no Wi-Fi backend; skipping Wi-Fi devices");
+        }
+        if runnable.is_empty() {
+            return Ok(wifi_pending_reply(None, &skipped));
+        }
+        let domotics = domotics.ok_or_else(|| fail(anyhow::anyhow!("domotics is not connected")))?;
         let mut failed = Vec::new();
-        for action in &args.actions {
+        for action in runnable {
             let result = match action.backend {
                 Backend::Zigbee => domotics.set(&action.device, action.on).await,
                 Backend::Wifi => domotics.set_wifi(&action.device, action.on).await,
@@ -194,7 +202,7 @@ impl Tool for ControlDevice {
             }
         }
         if failed.is_empty() {
-            Ok(args.reply)
+            Ok(wifi_pending_reply(Some(&args.reply), &skipped))
         } else {
             Err(fail(anyhow::anyhow!("failed devices: {}", failed.join(", "))))
         }
@@ -202,6 +210,32 @@ impl Tool for ControlDevice {
 
     fn user_facing_summary(&self, _user_message: &str, result: &str) -> Option<String> {
         Some(result.to_string())
+    }
+}
+
+/// "«a»", "«a» y «b»", "«a», «b» y «c»".
+fn quoted_list(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("«{n}»")).collect();
+    match quoted.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} y {last}", rest.join(", ")),
+    }
+}
+
+/// Reply when some Wi-Fi devices were skipped for lack of a backend.
+/// `done` is the normal confirmation when something else did run.
+pub fn wifi_pending_reply(done: Option<&str>, skipped: &[String]) -> String {
+    match (done, skipped.is_empty()) {
+        (Some(done), true) => done.to_string(),
+        (Some(done), false) => format!(
+            "{done} {} no: los dispositivos wifi todavía no los sé controlar.",
+            quoted_list(skipped)
+        ),
+        (None, _) => format!(
+            "Todavía no sé controlar {}: los dispositivos wifi aún no están conectados a BMO.",
+            quoted_list(skipped)
+        ),
     }
 }
 
@@ -426,6 +460,31 @@ mod tests {
         assert!(matches!(control("desactiva el modo noche"), ClauseMatch::Invalid(_)));
         assert_eq!(control("enciende la cocina"), ClauseMatch::NoMatch);
         assert_eq!(control("la luz del pasillo"), ClauseMatch::NoMatch);
+    }
+
+    #[test]
+    fn wifi_devices_without_a_backend_are_explained() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            wifi_pending_reply(None, &names(&["enchufe monitor"])),
+            "Todavía no sé controlar «enchufe monitor»: los dispositivos wifi aún no están conectados a BMO."
+        );
+        assert_eq!(
+            wifi_pending_reply(Some("He encendido el despacho."), &names(&["a", "b", "c"])),
+            "He encendido el despacho. «a», «b» y «c» no: los dispositivos wifi todavía no los sé controlar."
+        );
+        assert_eq!(wifi_pending_reply(Some("Hecho."), &[]), "Hecho.");
+    }
+
+    #[tokio::test]
+    async fn wifi_only_orders_answer_even_without_domotics() {
+        let tool = ControlDevice::new(slot());
+        let args = ControlArgs {
+            actions: vec![DeviceAction { device: "ventilador".into(), on: true, backend: Backend::Wifi }],
+            reply: "He encendido el ventilador.".into(),
+        };
+        let reply = tool.execute(&serde_json::to_string(&args).expect("json")).await.expect("not an error");
+        assert!(reply.starts_with("Todavía no sé controlar «ventilador»"), "{reply}");
     }
 
     #[test]
