@@ -41,6 +41,25 @@ mensaje.
 - Probado en la Pi con un cliente WebSocket real. «Hola BMO»: el primer WAV
   (192 KB) llega a 1,4 s y el Idle tras el ack. El chiste llega en dos frases;
   la primera, a 4,6 s. No se lanzó ningún `pw-play` en la Pi.
+- Primera prueba en el móvil: no sonó. El primer mensaje usó la página
+  vieja, que el móvil tenía en caché, y sonó por el HDMI de la Pi.
+
+### Corrección: caché y reproducción en el móvil
+
+- Los ficheros de `web/` se sirven con `Cache-Control: no-cache`. El
+  navegador revalida con `Last-Modified`, así que el móvil ya no se queda con
+  un cliente antiguo.
+- La voz se reproduce con un único elemento `<audio>` en lugar de Web Audio.
+  En iPhone, Web Audio lo silencia el interruptor de silencio y necesita su
+  propio desbloqueo. El `<audio>` se desbloquea con 50 ms de silencio al
+  pulsar Enviar y después reproduce cada frase. Además se pide
+  `navigator.audioSession.type = 'playback'` (Safari 17+).
+- La boca arranca con el evento `playing` del audio. Si el navegador bloquea
+  el sonido, BMO mueve la boca en silencio, la barra de estado explica el
+  motivo y el `spoken` informa al servidor de lo reproducido y del error.
+  Queda en el log como `web client could not play the reply audio`.
+- Cada mensaje del chat web registra en el log su salida (`Client` o
+  `Speaker`).
 - Pendiente: escucharlo en un móvil de verdad (iOS y Android). El Chromium
   headless de la Pi no carga hoy ninguna página http, así que no se pudo
   probar en un navegador.

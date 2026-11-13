@@ -25,6 +25,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
+use tower_http::set_header::SetResponseHeaderLayer;
 
 pub struct AppServer {
     config: ServerConfig,
@@ -122,7 +123,16 @@ impl AppServer {
             .route("/ws", get(ws_handler))
             .nest_service("/api/live", ServeDir::new("data/live"))
             .with_state(state)
-            .fallback_service(ServeDir::new(&self.config.web_dir))
+            // Phones keep pages without this and would run an old chat
+            // client; `no-cache` still revalidates cheaply via Last-Modified.
+            .fallback_service(
+                tower::ServiceBuilder::new()
+                    .layer(SetResponseHeaderLayer::overriding(
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static("no-cache"),
+                    ))
+                    .service(ServeDir::new(&self.config.web_dir)),
+            )
     }
 
     pub async fn run(self) -> anyhow::Result<()> {
@@ -731,6 +741,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     let Some(id) = data.get("id").and_then(|v| v.as_u64()) else {
                         continue;
                     };
+                    let played = data.get("played").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let failed = data.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let error = data.get("error").and_then(|v| v.as_str()).unwrap_or("");
+                    if failed > 0 {
+                        tracing::warn!(id, played, failed, error, "web client could not play the reply audio");
+                    } else {
+                        tracing::info!(id, played, "web client played the reply");
+                    }
                     if let Err(error) = ack_tx.try_send(id) {
                         tracing::warn!(%error, "dropped a web chat playback acknowledgement");
                     }
@@ -758,6 +776,7 @@ async fn answer_chat(
     client_speech: &tokio::sync::mpsc::Sender<crate::tts::speaker::ClientSpeech>,
     acks: &mut tokio::sync::mpsc::Receiver<u64>,
 ) {
+    tracing::info!(output = ?request.output, "web chat message");
     state.set_state(BmoState::Thinking).await;
 
     let prepared_chat = {
