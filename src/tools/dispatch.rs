@@ -636,9 +636,10 @@ fn strip_end_markers(text: &str) -> &str {
     text[..end].trim()
 }
 
-/// Answer `user_message` without any model when it is a bare greeting or
-/// a command that [`commands::resolve`](super::commands::resolve) turns
-/// into tool calls (possibly several, chained with "y"), or rejects.
+/// Answer `user_message` without any model when it is a routine's
+/// trigger phrase, a bare greeting, or a command that
+/// [`commands::resolve`](super::commands::resolve) turns into tool calls
+/// (possibly several, chained with "y"), or rejects.
 ///
 /// This skips the router and the LLM entirely (they cost ~6 s and
 /// ~8–15 s on the Pi). Returns `None`, so the caller falls back to the
@@ -651,14 +652,23 @@ async fn deterministic_reply(registry: &ToolRegistry, user_message: &str) -> Opt
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    if let Some(reply) = intents::greeting_reply(user_message, seed) {
-        tracing::info!(target: "bmo_ai::tools", "greeting answered deterministically");
-        return Some(reply.to_string());
+    let ctx = registry.command_context().await;
+    // A routine's trigger phrase wins over the greeting ("buenas noches"
+    // may be both).
+    let trigger = super::commands::resolve_trigger(registry, &ctx, user_message);
+    if trigger.is_none() {
+        if let Some(reply) = intents::greeting_reply(user_message, seed) {
+            tracing::info!(target: "bmo_ai::tools", "greeting answered deterministically");
+            return Some(reply.to_string());
+        }
     }
 
-    let ctx = registry.command_context().await;
     let started = std::time::Instant::now();
-    match super::commands::resolve(registry, &ctx, user_message) {
+    let resolution = match trigger {
+        Some(resolution) => resolution,
+        None => super::commands::resolve(registry, &ctx, user_message),
+    };
+    match resolution {
         super::commands::Resolution::NotACommand => None,
         super::commands::Resolution::Rejected(reply) => {
             tracing::info!(target: "bmo_ai::tools", "command rejected: {:?}", preview_chars(&reply, 120));
@@ -1548,6 +1558,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out, UNKNOWN_TOOL_REPLY);
+    }
+
+    #[tokio::test]
+    async fn routine_phrase_wins_over_the_greeting() {
+        use crate::tools::commands::catalog::Scene;
+        use crate::tools::commands::{CatalogStore, ContextSource, DomoticsSlot};
+        let dir = std::env::temp_dir().join(format!("bmo-dispatch-routine-{}", std::process::id()));
+        let catalog = Arc::new(CatalogStore::load(dir.join("comandos.json")));
+        catalog
+            .upsert_scene(&[], None, Scene {
+                name: "dormir".into(),
+                phrases: vec!["buenas noches [bmo]".into()],
+                reply: Some("¡Que descanses!".into()),
+                ..Scene::default()
+            })
+            .await
+            .expect("routine");
+        let slot: DomoticsSlot = Arc::new(tokio::sync::RwLock::new(None));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(crate::tools::builtin::domotics::ControlDevice::new(slot.clone())));
+        registry.set_context_source(ContextSource { catalog, domotics: slot });
+        let engine = engine_with(vec!["RESPUESTA DEL LLM".into()]);
+        let out = chat_with_tools(engine, Arc::new(registry), "SYS", "Buenas noches, BMO", &[])
+            .await
+            .unwrap();
+        assert_eq!(out, "¡Que descanses!");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

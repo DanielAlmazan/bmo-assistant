@@ -61,6 +61,15 @@ la página `/comandos`.
 | A5 | **Órdenes simples y encadenadas por tipo de dispositivo** | «Enciende monitor» y «enciende el monitor» → enchufe del monitor. «Enciende el monitor y la luz del despacho» (o «…y el interruptor del despacho») → enchufe del monitor e interruptor del despacho. «Enciende el despacho» → todos los dispositivos Zigbee/wifi de esa estancia. Falta saber el **tipo** de cada dispositivo (enchufe, interruptor, luz) para entender «el interruptor del despacho», y añadir los dispositivos wifi. |
 | A6 | **Modelo de estancias** | Hoy una habitación es solo un texto en cada dispositivo. Hace falta una entidad propia: nombre, alias y dispositivos (Zigbee y wifi), editable desde la web. |
 
+**Avance 2026-11-13.** A2, A3, A4, A5 y A6 están implementadas y tienen
+tests (ver CHANGELOG). Falta lo siguiente:
+
+- Desplegar el binario nuevo y probarlo de extremo a extremo en la Pi.
+- Elegir el backend de los dispositivos wifi: hoy solo existe eWeLink.
+- Que el dueño dé el visto bueno al estilo.
+
+A1 sigue sin empezar: depende de decidir cómo convivirá con la voz definitiva.
+
 ## Backlog priorizado
 
 Este es el orden de implementación acordado a 2026-08-25. Una prioridad no se

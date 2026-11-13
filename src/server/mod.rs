@@ -14,7 +14,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use bytes::Bytes;
@@ -109,14 +109,11 @@ impl AppServer {
         Router::new()
             .route("/api/state", get(get_state))
             .route("/api/settings", get(get_settings).patch(patch_settings))
-            .route("/ajustes", get(settings_page))
             .route("/api/recordings", get(list_recordings))
             .route("/api/cat-events", get(list_cat_events))
             .route("/api/recordings/{date}/{filename}", get(recording_file))
             .route("/camera", get(camera_page))
-            .route("/live", get(live_page))
             .route("/api/live/index.m3u8", get(live_playlist))
-            .route("/review", get(review_page))
             .route("/api/camera.mjpeg", get(camera_stream))
             .route(
                 "/api/walkie-talkie",
@@ -124,6 +121,10 @@ impl AppServer {
             )
             .route("/ws", get(ws_handler))
             .merge(catalog::routes())
+            .route_service("/live", self.page("directo.html"))
+            .route_service("/review", self.page("grabaciones.html"))
+            .route_service("/rutinas", self.page("rutinas.html"))
+            .route_service("/ajustes", self.page("ajustes.html"))
             .nest_service("/api/live", ServeDir::new("data/live"))
             .with_state(state)
             // Phones keep pages without this and would run an old chat
@@ -136,6 +137,21 @@ impl AppServer {
                     ))
                     .service(ServeDir::new(&self.config.web_dir)),
             )
+    }
+
+    /// A page under `web/`, served like the other static files: read from
+    /// disk on every request (so UI changes need no rebuild) and marked
+    /// `no-cache` so phones never keep an old copy.
+    fn page(
+        &self,
+        file: &str,
+    ) -> tower_http::set_header::SetResponseHeader<ServeFile, HeaderValue> {
+        tower::ServiceBuilder::new()
+            .layer(SetResponseHeaderLayer::overriding(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache"),
+            ))
+            .service(ServeFile::new(std::path::Path::new(&self.config.web_dir).join(file)))
     }
 
     pub async fn run(self) -> anyhow::Result<()> {
@@ -187,11 +203,6 @@ async fn live_playlist() -> Result<Response, StatusCode> {
     Ok(response)
 }
 
-async fn live_page() -> Html<&'static str> {
-    Html(
-        r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BMO · Directo</title><style>:root{color-scheme:dark;font-family:system-ui}body{margin:0;background:#101817;color:#e8f4ef;display:grid;place-items:center;min-height:100vh}main{width:min(94vw,1000px)}video{width:100%;background:#050807;border-radius:18px}a{color:#8de4c8}.muted{color:#a7c7bd}.controls{display:flex;gap:.8rem;align-items:center;flex-wrap:wrap}.ptt{border:0;border-radius:999px;padding:1rem 1.4rem;background:#168b68;color:white;font-weight:700;font-size:1rem;touch-action:none;user-select:none;cursor:pointer}.ptt.recording{background:#c43d4f;transform:scale(.98)}.ptt:disabled{opacity:.55;cursor:not-allowed}</style><script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20"></script></head><body><main><h1>Directo</h1><video id="live" controls autoplay muted playsinline></video><div class="controls"><button id="sound" type="button">Activar sonido</button><button id="go-live" type="button">Ir al directo</button><button id="ptt" class="ptt" type="button">🎙️ Mantén para hablar</button></div><p id="ptt-status" class="muted">El directo se silenciará mientras grabas.</p><p id="status" class="muted">Conectando al directo…</p></main><script>const video=document.querySelector('#live'),url='/api/live/index.m3u8',status=document.querySelector('#status'),sound=document.querySelector('#sound'),goLive=document.querySelector('#go-live'),ptt=document.querySelector('#ptt'),pttStatus=document.querySelector('#ptt-status');let recorder=null,stream=null,chunks=[],pressed=false,wasMuted=true,limit=null;function seekToLive(){if(video.seekable.length)video.currentTime=Math.max(0,video.seekable.end(video.seekable.length-1)-1.5)}goLive.onclick=seekToLive;sound.onclick=()=>{video.muted=false;video.play().catch(()=>{});sound.textContent='Sonido activado'};async function startTalking(event){event.preventDefault();if(recorder||ptt.disabled)return;pressed=true;wasMuted=video.muted;video.muted=true;ptt.classList.add('recording');ptt.textContent='🔴 Hablando… suelta para enviar';pttStatus.textContent='Grabando; el directo está silenciado.';try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});const preferred=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(MediaRecorder.isTypeSupported);recorder=preferred?new MediaRecorder(stream,{mimeType:preferred}):new MediaRecorder(stream);chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=sendRecording;recorder.start(250);limit=setTimeout(stopTalking,20000);if(!pressed)stopTalking()}catch(error){resetTalking();pttStatus.textContent=window.isSecureContext?'No se pudo acceder al micrófono.':'El micrófono web requiere HTTPS.'}}function stopTalking(event){if(event)event.preventDefault();pressed=false;if(recorder&&recorder.state==='recording')recorder.stop();else if(!recorder)resetTalking()}function resetTalking(){clearTimeout(limit);limit=null;if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;recorder=null;video.muted=wasMuted;ptt.classList.remove('recording');ptt.disabled=false;ptt.textContent='🎙️ Mantén para hablar'}async function sendRecording(){const mime=recorder.mimeType||'audio/webm',blob=new Blob(chunks,{type:mime});ptt.disabled=true;pttStatus.textContent='Enviando a BMO…';resetTalking();ptt.disabled=true;try{const response=await fetch('/api/walkie-talkie',{method:'POST',headers:{'Content-Type':mime},body:blob});if(!response.ok)throw new Error();pttStatus.textContent='Mensaje reproducido por HDMI.'}catch(_){pttStatus.textContent='No se pudo reproducir el mensaje.'}finally{ptt.disabled=false}}ptt.addEventListener('pointerdown',startTalking);window.addEventListener('pointerup',stopTalking);window.addEventListener('pointercancel',stopTalking);ptt.addEventListener('contextmenu',event=>event.preventDefault());ptt.addEventListener('keydown',event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat)startTalking(event)});ptt.addEventListener('keyup',event=>{if(event.key===' '||event.key==='Enter')stopTalking(event)});if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=url;video.addEventListener('loadedmetadata',()=>{seekToLive()},{once:true});status.textContent='Directo con baja latencia.'}else if(window.Hls&&Hls.isSupported()){const hls=new Hls({lowLatencyMode:true,liveSyncDuration:1.5,liveMaxLatencyDuration:5,maxLiveSyncPlaybackRate:1.2,maxBufferLength:4,backBufferLength:30});hls.loadSource(url);hls.attachMedia(video);hls.on(Hls.Events.MANIFEST_PARSED,()=>{seekToLive();status.textContent='Directo con baja latencia.';video.play().catch(()=>{})});hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)status.textContent='No se pudo conectar al directo.'})}else{status.textContent='Este navegador no soporta HLS.';}</script><script src="/nav.js" defer></script></body></html>"#,
-    )
-}
 
 const WALKIE_TALKIE_MAX_SECONDS: &str = "20";
 
@@ -307,118 +318,6 @@ async fn play_walkie_talkie(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn review_page() -> Html<&'static str> {
-    Html(
-        r#"<!doctype html>
-<html lang="es">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>BMO · Revisar</title>
-  <style>
-    :root{color-scheme:dark;font-family:system-ui}
-    body{margin:0;background:#101817;color:#e8f4ef;min-height:100vh}
-    main{width:min(94vw,1080px);margin:2rem auto}
-    a,button{color:#8de4c8}
-    section{padding:1rem;margin:1rem 0;border:1px solid #31564c;border-radius:14px}
-    button{background:#17352e;border:1px solid #4c947e;border-radius:8px;padding:.5rem .7rem;margin:.25rem;cursor:pointer}
-    button:disabled{cursor:default;opacity:.45}
-    .muted{color:#a7c7bd}
-    #player{width:100%;max-height:65vh;background:#050807;border-radius:12px}
-    .event{border-left:4px solid #e6bd57;padding:.6rem;margin:.5rem 0}
-    .block{font-variant-numeric:tabular-nums}
-    .pagination{display:flex;align-items:center;justify-content:center;gap:.5rem;margin-top:1rem}
-  </style>
-</head>
-<body>
-<main>
-  <h1>Revisar grabaciones</h1>
-  <p class="muted">El archivo y sus eventos comparten el periodo de conservación configurado. Los bloques son de una hora.</p>
-  <video id="player" controls playsinline></video>
-  <section>
-    <h2>Eventos de gatos</h2>
-    <div id="events" class="muted">Cargando…</div>
-    <nav id="event-pagination" class="pagination" aria-label="Paginación de eventos" hidden>
-      <button id="events-previous" type="button">← Anterior</button>
-      <span id="events-page" class="muted"></span>
-      <button id="events-next" type="button">Siguiente →</button>
-    </nav>
-  </section>
-  <section>
-    <h2>Bloques disponibles</h2>
-    <div id="blocks" class="muted">Cargando…</div>
-    <nav id="recording-pagination" class="pagination" aria-label="Paginación de grabaciones" hidden>
-      <button id="recordings-previous" type="button">← Anterior</button>
-      <span id="recordings-page" class="muted"></span>
-      <button id="recordings-next" type="button">Siguiente →</button>
-    </nav>
-  </section>
-</main>
-<script>
-const fmt=d=>new Date(d).toLocaleString('es-ES');
-const bytes=n=>n>1e9?(n/1e9).toFixed(2)+' GB':(n/1e6).toFixed(1)+' MB';
-const player=document.querySelector('#player');
-let blocks=[];
-let eventPage=1;
-let recordingPage=1;
-function url(path){const [date,file]=path.split('/');return '/api/recordings/'+encodeURIComponent(date)+'/'+encodeURIComponent(file)}
-function attr(value){return String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll("'",'&#39;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
-function play(path){player.src=url(path);player.play().catch(()=>{});window.scrollTo({top:0,behavior:'smooth'})}
-function bindPlayButtons(){document.querySelectorAll('[data-path]').forEach(button=>button.onclick=()=>play(button.dataset.path))}
-async function loadEvents(page=1){
-  const response=await fetch('/api/cat-events?page='+page);
-  if(!response.ok)throw new Error();
-  const result=await response.json();
-  eventPage=result.page;
-  document.querySelector('#events').innerHTML=result.events.length?result.events.map(event=>{
-    const recordingPath=result.recording_paths[event.id];
-    const end=event.ended_at?' · hasta '+fmt(event.ended_at):' · en curso o interrumpido';
-    return '<div class="event"><strong>Gato detectado</strong> · '+fmt(event.started_at)+end+' · '+Math.round(event.confidence*100)+'% '+(recordingPath?'<button data-path="'+attr(recordingPath)+'">Ir al vídeo</button>':'<span class="muted">sin bloque conservado</span>')+'</div>'
-  }).join(''):'<span class="muted">Aún no hay eventos guardados.</span>';
-  const pagination=document.querySelector('#event-pagination');
-  pagination.hidden=result.total_pages<=1;
-  document.querySelector('#events-page').textContent='Página '+result.page+' de '+Math.max(result.total_pages,1);
-  document.querySelector('#events-previous').disabled=result.page<=1;
-  document.querySelector('#events-next').disabled=result.page>=result.total_pages;
-  bindPlayButtons();
-}
-async function fetchRecordingPage(page){
-  const response=await fetch('/api/recordings?page='+page);
-  if(!response.ok)throw new Error();
-  return response.json();
-}
-async function loadRecordings(page=1){
-  const result=await fetchRecordingPage(page);
-  recordingPage=result.page;
-  document.querySelector('#blocks').innerHTML=result.recordings.length?result.recordings.map(block=>'<div class="block">'+fmt(block.started_at)+' · '+bytes(block.size_bytes)+' <button data-path="'+attr(block.path)+'">Reproducir</button> <a href="'+attr(url(block.path))+'" download>Descargar</a></div>').join(''):'<span class="muted">Aún no hay bloques grabados.</span>';
-  const pagination=document.querySelector('#recording-pagination');
-  pagination.hidden=result.total_pages<=1;
-  document.querySelector('#recordings-page').textContent='Página '+result.page+' de '+Math.max(result.total_pages,1);
-  document.querySelector('#recordings-previous').disabled=result.page<=1;
-  document.querySelector('#recordings-next').disabled=result.page>=result.total_pages;
-  bindPlayButtons();
-}
-async function load(){
-  try{
-    await loadRecordings();
-    await loadEvents();
-    bindPlayButtons();
-  }catch(_){
-    document.querySelector('#events').textContent='No se pudo cargar el catálogo.';
-    document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.';
-  }
-}
-document.querySelector('#events-previous').onclick=()=>loadEvents(eventPage-1).catch(()=>document.querySelector('#events').textContent='No se pudo cargar el catálogo.');
-document.querySelector('#events-next').onclick=()=>loadEvents(eventPage+1).catch(()=>document.querySelector('#events').textContent='No se pudo cargar el catálogo.');
-document.querySelector('#recordings-previous').onclick=()=>loadRecordings(recordingPage-1).catch(()=>document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.');
-document.querySelector('#recordings-next').onclick=()=>loadRecordings(recordingPage+1).catch(()=>document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.');
-load();
-</script>
-<script src="/nav.js" defer></script>
-</body>
-</html>"#,
-    )
-}
 
 async fn camera_stream(State(state): State<Arc<AppState>>) -> Response {
     let receiver = state.camera_frame_tx.subscribe();
@@ -493,9 +392,6 @@ async fn patch_settings(
     }
 }
 
-async fn settings_page() -> Html<&'static str> {
-    Html(include_str!("settings_page.html"))
-}
 
 async fn get_state(State(s): State<Arc<AppState>>) -> impl IntoResponse {
     let current = *s.bmo_state.read().await;
@@ -866,6 +762,22 @@ async fn answer_chat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pages_are_served_from_the_web_dir() {
+        use tower::ServiceExt;
+        let config = ServerConfig { host: "127.0.0.1".into(), port: 0, web_dir: std::path::PathBuf::from("web") };
+        let server = AppServer::new(config, Arc::new(AppState::new()));
+        for (uri, marker) in [("/rutinas", "BMO · Rutinas"), ("/ajustes", "BMO · Ajustes"), ("/live", "BMO · Directo"), ("/review", "BMO · Grabaciones")] {
+            let request = axum::http::Request::builder().uri(uri).body(Body::empty()).expect("request");
+            let response = server.router().oneshot(request).await.expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(response.headers().get(header::CACHE_CONTROL).map(|v| v.as_bytes()), Some(&b"no-cache"[..]), "{uri}");
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.expect("body");
+            let text = String::from_utf8_lossy(&body);
+            assert!(text.contains(marker) && text.contains("/theme.css") && text.contains("/nav.js"), "{uri}");
+        }
+    }
 
     #[test]
     fn reply_output_defaults_to_the_speaker() {

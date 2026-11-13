@@ -1,8 +1,10 @@
-//! Zigbee device control and status, resolved from text by
+//! Device control and status, resolved from text by
 //! [`commands`](crate::tools::commands).
 //!
 //! - `control_device`: "enciende la luz del pasillo", "apaga el salón y la
-//!   cocina", "activa el modo noche", "apaga todas las luces".
+//!   cocina", "enciende el monitor y el interruptor del despacho", "activa
+//!   el modo noche", "apaga todas las luces". It also runs routines fired
+//!   by a trigger phrase, including ones that only answer.
 //! - `device_status`: "¿está encendida la luz del pasillo?", "¿qué
 //!   dispositivos tienes?".
 //!
@@ -11,17 +13,20 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::tools::commands::{Clause, ClauseMatch, DomoticsSlot, ResolveContext, Target, Verb};
+use crate::tools::commands::{Backend, Clause, ClauseMatch, DomoticsSlot, ResolveContext, Target, Verb};
 use crate::tools::intents::normalize;
 use crate::tools::{Tool, ToolError};
 
 /// One on/off order for one device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceAction {
-    /// Zigbee2MQTT friendly name.
+    /// Zigbee2MQTT friendly name, or the Wi-Fi backend's name.
     pub device: String,
     /// Target state.
     pub on: bool,
+    /// How to reach the device.
+    #[serde(default, skip_serializing_if = "Backend::is_zigbee")]
+    pub backend: Backend,
 }
 
 /// Arguments of `control_device`, built by [`ControlDevice::match_clause`].
@@ -33,7 +38,7 @@ pub struct ControlArgs {
     pub reply: String,
 }
 
-/// Turns Zigbee devices, rooms and scenes on and off.
+/// Turns devices, rooms and scenes on and off.
 pub struct ControlDevice {
     domotics: DomoticsSlot,
 }
@@ -105,13 +110,21 @@ impl Tool for ControlDevice {
         let mut actions: Vec<DeviceAction> = Vec::new();
         let mut push = |device: &str, on: bool| {
             actions.retain(|a| a.device != device);
-            actions.push(DeviceAction { device: device.to_string(), on });
+            actions.push(DeviceAction { device: device.to_string(), on, backend: ctx.backend_of(device) });
         };
         let mut scene = false;
+        let mut scene_reply: Option<String> = None;
         for target in &targets {
             match target {
+                Target::Invalid(reason) => return ClauseMatch::Invalid(reason.clone()),
                 Target::Device { name, .. } => push(name, on),
-                Target::Room { devices, .. } => devices.iter().for_each(|d| push(d, on)),
+                Target::Room { name, devices } => {
+                    if devices.is_empty() {
+                        return ClauseMatch::Invalid(format!("En «{name}» no hay ningún dispositivo todavía."));
+                    }
+                    devices.iter().for_each(|d| push(d, on));
+                }
+                Target::Group { devices, .. } => devices.iter().for_each(|d| push(d, on)),
                 Target::All => {
                     let names = ctx.device_names();
                     if names.is_empty() {
@@ -128,6 +141,9 @@ impl Tool for ControlDevice {
                     scene = true;
                     if let Some(found) = ctx.catalog.scenes.iter().find(|s| s.name == *name) {
                         found.actions.iter().for_each(|a| push(&a.device, a.on));
+                        if targets.len() == 1 {
+                            scene_reply = found.reply.clone();
+                        }
                     }
                 }
             }
@@ -138,7 +154,11 @@ impl Tool for ControlDevice {
             (false, false) => "He apagado",
         };
         let object = object_phrase(clause);
-        let reply = if object.is_empty() { format!("{past} lo que me has pedido.") } else { format!("{past} {object}.") };
+        let reply = match scene_reply {
+            Some(reply) => reply,
+            None if object.is_empty() => format!("{past} lo que me has pedido."),
+            None => format!("{past} {object}."),
+        };
         let args = ControlArgs { actions, reply };
         match serde_json::to_string(&args) {
             Ok(json) => ClauseMatch::Call(json),
@@ -152,6 +172,10 @@ impl Tool for ControlDevice {
     async fn execute(&self, args: &str) -> Result<String, ToolError> {
         let fail = |source: anyhow::Error| ToolError { name: self.name().into(), source };
         let args: ControlArgs = serde_json::from_str(args).map_err(|e| fail(e.into()))?;
+        if args.actions.is_empty() {
+            // A routine that only answers.
+            return Ok(args.reply);
+        }
         let domotics = self
             .domotics
             .read()
@@ -160,7 +184,11 @@ impl Tool for ControlDevice {
             .ok_or_else(|| fail(anyhow::anyhow!("domotics is not connected")))?;
         let mut failed = Vec::new();
         for action in &args.actions {
-            if let Err(error) = domotics.set(&action.device, action.on).await {
+            let result = match action.backend {
+                Backend::Zigbee => domotics.set(&action.device, action.on).await,
+                Backend::Wifi => domotics.set_wifi(&action.device, action.on).await,
+            };
+            if let Err(error) = result {
                 tracing::warn!(device = %action.device, "device command failed: {error:#}");
                 failed.push(action.device.clone());
             }
@@ -265,8 +293,9 @@ impl Tool for DeviceStatus {
         for target in ctx.targets(clause) {
             match target {
                 Target::Device { name, .. } => devices.push(name),
-                Target::Room { devices: room, .. } => devices.extend(room),
+                Target::Room { devices: room, .. } | Target::Group { devices: room, .. } => devices.extend(room),
                 Target::All => devices.extend(ctx.device_names()),
+                Target::Invalid(reason) => return ClauseMatch::Invalid(reason),
                 Target::Scene { .. } => {}
             }
         }
@@ -349,18 +378,19 @@ pub fn status_reply(args: &StatusArgs, live: &[crate::domotics::DeviceInfo]) -> 
 mod tests {
     use super::*;
     use crate::domotics::DeviceInfo;
-    use crate::tools::commands::catalog::{Catalog, DeviceEntry, Scene, SceneAction};
+    use crate::tools::commands::catalog::{Catalog, DeviceEntry, Room, Scene, SceneAction};
     use crate::tools::commands::{LiveDevice, split_clauses};
     use std::sync::Arc;
 
     fn ctx() -> ResolveContext {
         ResolveContext {
             catalog: Catalog {
-                devices: vec![DeviceEntry { name: "luz pasillo".into(), aliases: vec![], room: Some("pasillo".into()) }],
+                rooms: vec![Room { name: "pasillo".into(), aliases: vec![] }],
+                devices: vec![DeviceEntry { name: "luz pasillo".into(), room: Some("pasillo".into()), ..DeviceEntry::default() }],
                 scenes: vec![Scene {
                     name: "modo noche".into(),
-                    aliases: vec![],
                     actions: vec![SceneAction { device: "luz pasillo".into(), on: false }],
+                    ..Scene::default()
                 }],
             },
             devices: vec![LiveDevice { name: "luz pasillo".into(), state: Some("ON".into()) }],
@@ -385,11 +415,11 @@ mod tests {
     #[test]
     fn control_builds_actions_and_a_natural_reply() {
         let a = args(control("Enciende la luz del pasillo, por favor"));
-        assert_eq!(a.actions, [DeviceAction { device: "luz pasillo".into(), on: true }]);
+        assert_eq!(a.actions, [DeviceAction { device: "luz pasillo".into(), on: true, backend: Backend::Zigbee }]);
         assert_eq!(a.reply, "He encendido la luz del pasillo.");
 
         let a = args(control("apaga todas las luces"));
-        assert_eq!(a.actions, [DeviceAction { device: "luz pasillo".into(), on: false }]);
+        assert_eq!(a.actions, [DeviceAction { device: "luz pasillo".into(), on: false, backend: Backend::Zigbee }]);
 
         let a = args(control("activa el modo noche"));
         assert_eq!(a.reply, "He activado el modo noche.");

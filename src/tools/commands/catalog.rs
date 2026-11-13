@@ -1,11 +1,22 @@
-//! User-editable catalogue of device aliases, rooms and scenes.
+//! User-editable catalogue of rooms, devices and routines.
 //!
-//! The catalogue is what lets "enciende el salón" mean two Zigbee lights:
-//! devices keep their Zigbee2MQTT friendly name and gain spoken aliases and
-//! an optional room; scenes are named lists of on/off actions. It is
-//! persisted as JSON (`data/comandos.json`, edited from the web page
-//! `/comandos`) and validated so that every spoken phrase points to exactly
-//! one thing.
+//! The catalogue is what lets "enciende el salón" mean two Zigbee lights
+//! and "el interruptor del despacho" one particular switch:
+//!
+//! - **Rooms** ([`Room`]) have a name and aliases. A device belongs to at
+//!   most one room ([`DeviceEntry::room`]).
+//! - **Devices** ([`DeviceEntry`]) keep their Zigbee2MQTT friendly name (or,
+//!   for Wi-Fi devices, the name their backend knows) and gain spoken
+//!   aliases, a room, a [`DeviceKind`] and a [`Backend`].
+//! - **Routines** ([`Scene`], called "rutinas" in the UI) are named lists of
+//!   on/off actions. They run with "activa …", or by saying one of their
+//!   trigger phrases exactly ([`Scene::phrases`], see [`super::patterns`]),
+//!   and may carry their own spoken reply.
+//!
+//! It is persisted as JSON (`data/comandos.json`, edited from the web page
+//! `/rutinas`) and validated so that every spoken phrase points to exactly
+//! one thing. Files from before rooms were an entity (rooms only as text
+//! on each device) are migrated on load.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{Mutex, watch};
 
+use super::patterns::{self, PatternError};
 use crate::tools::intents::normalize;
 
 /// Default location of the catalogue file.
@@ -24,6 +36,9 @@ const MAX_ALIASES: usize = 20;
 const MAX_SCENES: usize = 100;
 const MAX_DEVICES: usize = 200;
 const MAX_SCENE_ACTIONS: usize = 50;
+const MAX_ROOMS: usize = 50;
+const MAX_TRIGGER_PATTERNS: usize = 20;
+const MAX_REPLY_CHARS: usize = 300;
 
 /// Phrases with a fixed meaning ("every device") that no entry may take.
 pub const RESERVED_PHRASES: &[&str] = &[
@@ -53,18 +68,98 @@ pub enum CatalogError {
     Json(#[from] serde_json::Error),
 }
 
-/// Extra names and the room of one Zigbee device.
+impl From<PatternError> for CatalogError {
+    fn from(error: PatternError) -> Self {
+        CatalogError::Invalid(error.to_string())
+    }
+}
+
+/// What kind of thing a device is, so "el interruptor del despacho" or
+/// "apaga las luces" can pick devices by type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceKind {
+    /// A bulb or lamp ("luz", "lámpara", "bombilla").
+    Light,
+    /// A wall switch, usually driving a light ("interruptor").
+    Switch,
+    /// A smart plug ("enchufe"); whatever is plugged in is named by alias.
+    Plug,
+    /// Anything else (fan, blind…). Never included in "las luces".
+    Other,
+}
+
+impl DeviceKind {
+    /// Every kind, in the order the UI lists them.
+    pub const ALL: [DeviceKind; 4] = [DeviceKind::Light, DeviceKind::Switch, DeviceKind::Plug, DeviceKind::Other];
+
+    /// Normalized words that name this kind, singular first.
+    pub fn words(self) -> &'static [&'static str] {
+        match self {
+            DeviceKind::Light => &["luz", "lampara", "bombilla", "foco", "luces", "lamparas", "bombillas", "focos"],
+            DeviceKind::Switch => &["interruptor", "interruptores"],
+            DeviceKind::Plug => &["enchufe", "enchufes"],
+            DeviceKind::Other => &[],
+        }
+    }
+
+    /// Whether `word` (normalized) is a plural of this kind's words.
+    pub fn is_plural_word(self, word: &str) -> bool {
+        self.words().contains(&word) && word.ends_with('s')
+    }
+
+    /// Kind named by a normalized word, if any.
+    pub fn from_word(word: &str) -> Option<DeviceKind> {
+        Self::ALL.into_iter().find(|kind| kind.words().contains(&word))
+    }
+}
+
+/// How BMO reaches a device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    /// Local Zigbee2MQTT; `name` is the friendly name.
+    #[default]
+    Zigbee,
+    /// A Wi-Fi device; `name` is the name its cloud backend knows.
+    Wifi,
+}
+
+impl Backend {
+    /// Whether this is the default backend (used to keep JSON short).
+    pub fn is_zigbee(&self) -> bool {
+        *self == Backend::Zigbee
+    }
+}
+
+/// A room of the house.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceEntry {
-    /// Zigbee2MQTT friendly name (what MQTT topics use).
+pub struct Room {
+    /// Name as spoken ("despacho").
     pub name: String,
-    /// Other ways to call it ("lámpara", "luz de la entrada").
+    /// Other ways to call it ("estudio", "oficina").
     #[serde(default)]
     pub aliases: Vec<String>,
-    /// Room it belongs to ("salón"); devices sharing a room are switched
-    /// together by "enciende el salón".
+}
+/// Extra names, room, kind and backend of one device.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceEntry {
+    /// Zigbee2MQTT friendly name (what MQTT topics use), or the Wi-Fi
+    /// backend's name for the device.
+    pub name: String,
+    /// Other ways to call it ("monitor", "luz de la entrada").
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// Name of the [`Room`] it belongs to ("salón"); devices sharing a
+    /// room are switched together by "enciende el salón".
     #[serde(default)]
     pub room: Option<String>,
+    /// What it is; `None` until the user says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DeviceKind>,
+    /// How to reach it.
+    #[serde(default, skip_serializing_if = "Backend::is_zigbee")]
+    pub backend: Backend,
 }
 
 /// One step of a scene.
@@ -76,15 +171,25 @@ pub struct SceneAction {
     pub on: bool,
 }
 
-/// A named group of actions run together ("modo noche").
+/// A named group of actions run together ("modo noche"); a "rutina" in
+/// the UI.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scene {
-    /// Scene name as spoken.
+    /// Scene name as spoken after "activa".
     pub name: String,
     /// Other names for it.
     #[serde(default)]
     pub aliases: Vec<String>,
-    /// Actions, run in order.
+    /// Trigger patterns: saying one of their phrases exactly runs the
+    /// routine, with no verb needed ("buenas noches [bmo]"). Syntax in
+    /// [`super::patterns`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phrases: Vec<String>,
+    /// What BMO says when it runs; a generic confirmation when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
+    /// Actions, run in order. May be empty when there is a `reply`: then
+    /// the routine is a fixed answer to its phrases.
     #[serde(default)]
     pub actions: Vec<SceneAction>,
 }
@@ -92,18 +197,75 @@ pub struct Scene {
 /// The whole catalogue.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {
-    /// Per-device aliases and rooms.
+    /// Rooms.
+    #[serde(default)]
+    pub rooms: Vec<Room>,
+    /// Per-device aliases, rooms, kinds and backends.
     #[serde(default)]
     pub devices: Vec<DeviceEntry>,
-    /// Scenes.
+    /// Scenes (routines).
     #[serde(default)]
     pub scenes: Vec<Scene>,
 }
 
 impl Catalog {
-    /// Entry for the Zigbee device `name`, if it has one.
+    /// Entry for the device `name`, if it has one.
     pub fn device(&self, name: &str) -> Option<&DeviceEntry> {
         self.devices.iter().find(|d| d.name == name)
+    }
+
+    /// The room called `name` (compared normalized).
+    pub fn room(&self, name: &str) -> Option<&Room> {
+        let key = normalize(name);
+        self.rooms.iter().find(|r| normalize(&r.name) == key)
+    }
+
+    /// Names of the devices in room `name`, in catalogue order.
+    pub fn devices_in(&self, name: &str) -> Vec<String> {
+        let key = normalize(name);
+        self.devices
+            .iter()
+            .filter(|d| d.room.as_deref().is_some_and(|r| normalize(r) == key))
+            .map(|d| d.name.clone())
+            .collect()
+    }
+
+    /// Create a [`Room`] for every room a device names that has none.
+    /// Catalogues saved before rooms were an entity only have the text on
+    /// each device. Returns whether anything changed.
+    pub fn adopt_device_rooms(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.devices.len() {
+            let Some(room) = self.devices[index].room.clone() else { continue };
+            match self.room(&room) {
+                // Use the room's own spelling everywhere.
+                Some(existing) if existing.name != room => {
+                    self.devices[index].room = Some(existing.name.clone());
+                    changed = true;
+                }
+                Some(_) => {}
+                None => {
+                    self.rooms.push(Room { name: room, aliases: Vec::new() });
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Every trigger phrase (expanded and [`patterns::strip_wrappers`]ed)
+    /// with the index of its scene. Patterns that do not expand are
+    /// skipped; [`Catalog::validate`] reports them.
+    pub fn trigger_phrases(&self) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        for (index, scene) in self.scenes.iter().enumerate() {
+            for pattern in &scene.phrases {
+                for phrase in patterns::expand(pattern).unwrap_or_default() {
+                    out.push((patterns::strip_wrappers(&phrase), index));
+                }
+            }
+        }
+        out
     }
 
     /// Check sizes, empty names and phrase collisions.
@@ -117,11 +279,13 @@ impl Catalog {
             return Err(invalid(format!("como mucho {MAX_DEVICES} dispositivos")));
         }
         if self.scenes.len() > MAX_SCENES {
-            return Err(invalid(format!("como mucho {MAX_SCENES} escenas")));
+            return Err(invalid(format!("como mucho {MAX_SCENES} rutinas")));
+        }
+        if self.rooms.len() > MAX_ROOMS {
+            return Err(invalid(format!("como mucho {MAX_ROOMS} estancias")));
         }
 
-        // Every spoken phrase → what it names. Rooms may be shared by
-        // several devices, so they are recorded once per room.
+        // Every spoken phrase → what it names.
         let mut phrases: HashMap<String, String> = HashMap::new();
         let mut claim = |phrase: &str, owner: String| -> Result<(), CatalogError> {
             let key = check_phrase(phrase)?;
@@ -138,6 +302,21 @@ impl Catalog {
             Ok(())
         };
 
+        let mut seen_rooms = std::collections::HashSet::new();
+        for room in &self.rooms {
+            if !seen_rooms.insert(normalize(&room.name)) {
+                return Err(invalid(format!("la estancia «{}» está repetida", room.name)));
+            }
+            if room.aliases.len() > MAX_ALIASES {
+                return Err(invalid(format!("como mucho {MAX_ALIASES} alias por estancia")));
+            }
+            let owner = format!("la estancia «{}»", room.name);
+            claim(&room.name, owner.clone())?;
+            for alias in &room.aliases {
+                claim(alias, owner.clone())?;
+            }
+        }
+
         let mut seen_devices = std::collections::HashSet::new();
         for device in &self.devices {
             if !seen_devices.insert(device.name.as_str()) {
@@ -151,10 +330,13 @@ impl Catalog {
             for alias in &device.aliases {
                 claim(alias, owner.clone())?;
             }
-        }
-        for device in &self.devices {
             if let Some(room) = &device.room {
-                claim(room, format!("la habitación «{room}»"))?;
+                if self.room(room).is_none() {
+                    return Err(invalid(format!(
+                        "el dispositivo «{}» está en «{room}», que no es una estancia",
+                        device.name
+                    )));
+                }
             }
         }
         let mut seen_scenes = std::collections::HashSet::new();
@@ -165,8 +347,25 @@ impl Catalog {
             if scene.aliases.len() > MAX_ALIASES {
                 return Err(invalid(format!("como mucho {MAX_ALIASES} alias por escena")));
             }
-            if scene.actions.is_empty() {
-                return Err(invalid(format!("la escena «{}» no tiene acciones", scene.name)));
+            if scene.actions.is_empty() && scene.reply.is_none() {
+                return Err(invalid(format!(
+                    "la rutina «{}» no hace nada: ponle acciones o una respuesta",
+                    scene.name
+                )));
+            }
+            if scene.phrases.len() > MAX_TRIGGER_PATTERNS {
+                return Err(invalid(format!("como mucho {MAX_TRIGGER_PATTERNS} frases por rutina")));
+            }
+            if let Some(reply) = &scene.reply {
+                if reply.trim().is_empty() {
+                    return Err(invalid(format!("la respuesta de «{}» está vacía", scene.name)));
+                }
+                if reply.chars().count() > MAX_REPLY_CHARS {
+                    return Err(invalid(format!(
+                        "la respuesta de «{}» es demasiado larga (máximo {MAX_REPLY_CHARS} caracteres)",
+                        scene.name
+                    )));
+                }
             }
             if scene.actions.len() > MAX_SCENE_ACTIONS {
                 return Err(invalid(format!("como mucho {MAX_SCENE_ACTIONS} acciones por escena")));
@@ -180,10 +379,34 @@ impl Catalog {
                 for action in &scene.actions {
                     if !known.iter().any(|name| *name == action.device) {
                         return Err(invalid(format!(
-                            "la escena «{}» usa «{}», que no es un dispositivo conocido",
+                            "la rutina «{}» usa «{}», que no es un dispositivo conocido",
                             scene.name, action.device
                         )));
                     }
+                }
+            }
+        }
+
+        // Trigger phrases: each must expand and be said by one routine.
+        let mut triggers: HashMap<String, String> = HashMap::new();
+        for scene in &self.scenes {
+            for pattern in &scene.phrases {
+                if pattern.chars().count() > MAX_NAME_CHARS * 2 {
+                    return Err(invalid(format!("«{pattern}» es demasiado largo")));
+                }
+                for phrase in patterns::expand(pattern)? {
+                    let key = patterns::strip_wrappers(&phrase);
+                    if key.is_empty() {
+                        return Err(invalid(format!("«{pattern}» solo tiene palabras de cortesía")));
+                    }
+                    if let Some(previous) = triggers.get(&key) {
+                        if *previous != scene.name {
+                            return Err(invalid(format!(
+                                "la frase «{key}» ya dispara la rutina «{previous}»"
+                            )));
+                        }
+                    }
+                    triggers.insert(key, scene.name.clone());
                 }
             }
         }
@@ -232,6 +455,7 @@ impl CatalogStore {
             Ok(Some(catalog)) => {
                 tracing::info!(
                     path = %path.display(),
+                    rooms = catalog.rooms.len(),
                     devices = catalog.devices.len(),
                     scenes = catalog.scenes.len(),
                     "command catalog loaded"
@@ -260,9 +484,10 @@ impl CatalogStore {
         self.tx.borrow().clone()
     }
 
-    /// Apply `change` to a copy of the catalogue, validate it against
-    /// `known_devices`, persist it and publish it. On error nothing
-    /// changes.
+    /// Apply `change` to a copy of the catalogue, validate it, persist it
+    /// and publish it. Routine actions may name `known_devices` (what
+    /// Zigbee2MQTT reports) or any device of the changed catalogue. On
+    /// error nothing changes.
     pub async fn update(
         &self,
         known_devices: &[String],
@@ -271,10 +496,13 @@ impl CatalogStore {
         let _guard = self.update_lock.lock().await;
         let mut next = self.current();
         change(&mut next)?;
-        next.validate(Some(known_devices))?;
+        let mut known: Vec<String> = known_devices.to_vec();
+        known.extend(next.devices.iter().map(|d| d.name.clone()));
+        next.validate(Some(&known))?;
         write_catalog_atomically(&self.path, &next).await?;
         self.tx.send_replace(next.clone());
         tracing::info!(
+            rooms = next.rooms.len(),
             devices = next.devices.len(),
             scenes = next.scenes.len(),
             "command catalog updated"
@@ -294,14 +522,23 @@ impl CatalogStore {
         .await
     }
 
-    /// Remove the entry for device `name` (its aliases and room).
+    /// Remove the entry for device `name` (its aliases, room and kind).
+    /// A Wi-Fi device only exists in the catalogue, so its routine actions
+    /// go too, and a routine left with nothing to do is deleted. A Zigbee
+    /// device is still reported by Zigbee2MQTT, so routines keep it.
     pub async fn delete_device(&self, known: &[String], name: &str) -> Result<Catalog, CatalogError> {
         self.update(known, |catalog| {
-            let before = catalog.devices.len();
-            catalog.devices.retain(|d| d.name != name);
-            if catalog.devices.len() == before {
+            let Some(index) = catalog.devices.iter().position(|d| d.name == name) else {
                 return Err(CatalogError::NotFound(name.to_string()));
+            };
+            let removed = catalog.devices.remove(index);
+            if removed.backend.is_zigbee() {
+                return Ok(());
             }
+            for scene in &mut catalog.scenes {
+                scene.actions.retain(|a| a.device != name);
+            }
+            catalog.scenes.retain(|s| !s.actions.is_empty() || s.reply.is_some());
             Ok(())
         })
         .await
@@ -321,6 +558,71 @@ impl CatalogStore {
                 Some(existing) => *existing = scene,
                 None if previous.is_some() => return Err(CatalogError::NotFound(key.to_string())),
                 None => catalog.scenes.push(scene),
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Insert or replace a room. `previous` is its old name when it is
+    /// being renamed; its devices follow the new name. `members`, when
+    /// given, is the full list of devices that belong to it afterwards
+    /// (devices dropped from the list leave the room).
+    pub async fn upsert_room(
+        &self,
+        known: &[String],
+        previous: Option<&str>,
+        room: Room,
+        members: Option<Vec<String>>,
+    ) -> Result<Catalog, CatalogError> {
+        self.update(known, |catalog| {
+            let key = normalize(previous.unwrap_or(&room.name));
+            match catalog.rooms.iter_mut().find(|r| normalize(&r.name) == key) {
+                Some(existing) => *existing = room.clone(),
+                None if previous.is_some() => return Err(CatalogError::NotFound(key)),
+                None => catalog.rooms.push(room.clone()),
+            }
+            for device in &mut catalog.devices {
+                if device.room.as_deref().is_some_and(|r| normalize(r) == key) {
+                    device.room = Some(room.name.clone());
+                }
+            }
+            if let Some(members) = members {
+                for device in &mut catalog.devices {
+                    let inside = device.room.as_deref() == Some(room.name.as_str());
+                    if inside && !members.contains(&device.name) {
+                        device.room = None;
+                    }
+                }
+                for name in members {
+                    match catalog.devices.iter_mut().find(|d| d.name == name) {
+                        Some(device) => device.room = Some(room.name.clone()),
+                        None => catalog.devices.push(DeviceEntry {
+                            name,
+                            room: Some(room.name.clone()),
+                            ..DeviceEntry::default()
+                        }),
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Remove room `name`; its devices stay, without a room.
+    pub async fn delete_room(&self, known: &[String], name: &str) -> Result<Catalog, CatalogError> {
+        self.update(known, |catalog| {
+            let key = normalize(name);
+            let before = catalog.rooms.len();
+            catalog.rooms.retain(|r| normalize(&r.name) != key);
+            if catalog.rooms.len() == before {
+                return Err(CatalogError::NotFound(name.to_string()));
+            }
+            for device in &mut catalog.devices {
+                if device.room.as_deref().is_some_and(|r| normalize(r) == key) {
+                    device.room = None;
+                }
             }
             Ok(())
         })
@@ -350,7 +652,10 @@ fn read_catalog(path: &Path) -> Result<Option<Catalog>, CatalogError> {
     if metadata.len() > MAX_CATALOG_BYTES {
         return Err(invalid(format!("el catálogo pasa de {MAX_CATALOG_BYTES} bytes")));
     }
-    let catalog: Catalog = serde_json::from_slice(&std::fs::read(path)?)?;
+    let mut catalog: Catalog = serde_json::from_slice(&std::fs::read(path)?)?;
+    if catalog.adopt_device_rooms() {
+        tracing::info!(rooms = catalog.rooms.len(), "command catalog: rooms migrated from device entries");
+    }
     catalog.validate(None)?;
     Ok(Some(catalog))
 }
@@ -378,62 +683,114 @@ mod tests {
             name: name.into(),
             aliases: aliases.iter().map(|a| a.to_string()).collect(),
             room: room.map(str::to_string),
+            ..DeviceEntry::default()
         }
+    }
+
+    fn room(name: &str, aliases: &[&str]) -> Room {
+        Room { name: name.into(), aliases: aliases.iter().map(|a| a.to_string()).collect() }
     }
 
     fn known(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
     }
 
-    #[test]
-    fn shared_rooms_are_fine_but_aliases_must_be_unique() {
-        let ok = Catalog {
-            devices: vec![
-                device("luz pasillo", &["entrada"], Some("pasillo")),
-                device("lampara", &[], Some("pasillo")),
-            ],
-            scenes: vec![],
-        };
-        // "luz pasillo" and the room "pasillo" are different phrases.
-        assert!(ok.validate(None).is_ok());
-
-        let clash = Catalog {
-            devices: vec![device("luz pasillo", &["lámpara"], None), device("lampara", &[], None)],
-            scenes: vec![],
-        };
-        let error = clash.validate(None).expect_err("alias collides after normalization");
-        assert!(error.to_string().contains("ya se usa"), "{error}");
+    fn catalog(rooms: Vec<Room>, devices: Vec<DeviceEntry>) -> Catalog {
+        Catalog { rooms, devices, scenes: vec![] }
     }
 
     #[test]
-    fn room_cannot_reuse_a_device_name() {
-        let catalog = Catalog {
-            devices: vec![device("cocina", &[], None), device("luz techo", &[], Some("Cocina"))],
-            scenes: vec![],
-        };
-        assert!(catalog.validate(None).is_err());
+    fn shared_rooms_are_fine_but_aliases_must_be_unique() {
+        let ok = catalog(
+            vec![room("pasillo", &["recibidor"])],
+            vec![device("luz pasillo", &["entrada"], Some("pasillo")), device("lampara", &[], Some("Pasillo"))],
+        );
+        // "luz pasillo" and the room "pasillo" are different phrases.
+        assert!(ok.validate(None).is_ok());
+        assert_eq!(ok.devices_in("pasillo"), ["luz pasillo", "lampara"]);
+
+        let clash = catalog(vec![], vec![device("luz pasillo", &["lámpara"], None), device("lampara", &[], None)]);
+        let error = clash.validate(None).expect_err("alias collides after normalization");
+        assert!(error.to_string().contains("ya se usa"), "{error}");
+
+        let room_alias_clash = catalog(vec![room("pasillo", &["entrada"])], vec![device("luz", &["entrada"], None)]);
+        assert!(room_alias_clash.validate(None).is_err());
+    }
+
+    #[test]
+    fn devices_must_point_to_an_existing_room() {
+        let orphan = catalog(vec![], vec![device("luz techo", &[], Some("cocina"))]);
+        assert!(orphan.validate(None).is_err());
+        let named_like_a_room = catalog(vec![room("Cocina", &[])], vec![device("cocina", &[], None)]);
+        assert!(named_like_a_room.validate(None).is_err());
+    }
+
+    #[test]
+    fn old_catalogues_get_their_rooms_adopted() {
+        let mut old: Catalog =
+            serde_json::from_str(r#"{"devices":[{"name":"luz pasillo","aliases":["entrada"],"room":"pasillo"},{"name":"tira","room":"Pasillo"}],"scenes":[]}"#)
+                .expect("old format parses");
+        assert!(old.adopt_device_rooms());
+        assert_eq!(old.rooms, [room("pasillo", &[])]);
+        assert_eq!(old.devices[1].room.as_deref(), Some("pasillo"));
+        assert!(old.validate(None).is_ok());
+        assert!(!old.adopt_device_rooms());
+        // Kind and backend are left out of the JSON while unset.
+        let json = serde_json::to_string(&old.devices[0]).expect("serializes");
+        assert!(!json.contains("kind") && !json.contains("backend"), "{json}");
     }
 
     #[test]
     fn reserved_and_empty_phrases_are_rejected() {
-        let reserved = Catalog { devices: vec![device("luz", &["todas las luces"], None)], scenes: vec![] };
+        let reserved = catalog(vec![], vec![device("luz", &["todas las luces"], None)]);
         assert!(reserved.validate(None).is_err());
-        let empty = Catalog { devices: vec![device("luz", &["¿?"], None)], scenes: vec![] };
+        let empty = catalog(vec![], vec![device("luz", &["¿?"], None)]);
         assert!(empty.validate(None).is_err());
     }
 
     #[test]
-    fn scenes_need_actions_on_known_devices() {
+    fn scenes_need_actions_on_known_devices_or_a_reply() {
         let scene = |device: &str| Scene {
             name: "modo noche".into(),
             aliases: vec!["noche".into()],
             actions: vec![SceneAction { device: device.into(), on: false }],
+            ..Scene::default()
         };
-        let catalog = Catalog { devices: vec![], scenes: vec![scene("luz pasillo")] };
-        assert!(catalog.validate(Some(&known(&["luz pasillo"]))).is_ok());
-        assert!(catalog.validate(Some(&known(&["otra"]))).is_err());
-        let empty = Catalog { devices: vec![], scenes: vec![Scene { name: "vacía".into(), ..Scene::default() }] };
-        assert!(empty.validate(None).is_err());
+        let with = |scene: Scene| Catalog { scenes: vec![scene], ..Catalog::default() };
+        assert!(with(scene("luz pasillo")).validate(Some(&known(&["luz pasillo"]))).is_ok());
+        assert!(with(scene("luz pasillo")).validate(Some(&known(&["otra"]))).is_err());
+        let empty = Scene { name: "vacía".into(), ..Scene::default() };
+        assert!(with(empty.clone()).validate(None).is_err());
+        let answer = Scene { reply: Some("¡Soy BMO!".into()), phrases: vec!["quién eres".into()], ..empty };
+        assert!(with(answer).validate(None).is_ok());
+    }
+
+    #[test]
+    fn trigger_phrases_must_parse_and_be_unique() {
+        let routine = |name: &str, phrases: &[&str]| Scene {
+            name: name.into(),
+            phrases: phrases.iter().map(|p| p.to_string()).collect(),
+            reply: Some("Vale.".into()),
+            ..Scene::default()
+        };
+        let two = Catalog {
+            scenes: vec![routine("dormir", &["(me voy a dormir|buenas noches) [bmo]"]), routine("salir", &["me voy"])],
+            ..Catalog::default()
+        };
+        assert!(two.validate(None).is_ok());
+        let phrases: Vec<String> = two.trigger_phrases().into_iter().map(|(p, _)| p).collect();
+        assert_eq!(phrases, ["me voy a dormir", "me voy a dormir", "buenas noches", "buenas noches", "me voy"]);
+
+        let clash = Catalog {
+            scenes: vec![routine("dormir", &["buenas noches"]), routine("otra", &["oye bmo, buenas noches"])],
+            ..Catalog::default()
+        };
+        let error = clash.validate(None).expect_err("same phrase after stripping wrappers");
+        assert!(error.to_string().contains("ya dispara"), "{error}");
+        let broken = Catalog { scenes: vec![routine("x", &["(a|b"])], ..Catalog::default() };
+        assert!(broken.validate(None).is_err());
+        let courtesy = Catalog { scenes: vec![routine("x", &["por favor"])], ..Catalog::default() };
+        assert!(courtesy.validate(None).is_err());
     }
 
     #[tokio::test]
@@ -442,6 +799,8 @@ mod tests {
         let path = dir.join("comandos.json");
         let store = CatalogStore::load(&path);
         let names = known(&["luz pasillo"]);
+        assert!(store.upsert_device(&names, device("luz pasillo", &[], Some("pasillo"))).await.is_err());
+        store.upsert_room(&names, None, room("pasillo", &[]), None).await.expect("room");
         store
             .upsert_device(&names, device("luz pasillo", &["entrada"], Some("pasillo")))
             .await
@@ -457,6 +816,43 @@ mod tests {
             store.delete_scene(&names, "nada").await,
             Err(CatalogError::NotFound(_))
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rooms_rename_move_members_and_delete() {
+        let dir = std::env::temp_dir().join(format!("bmo-catalog-rooms-{}", std::process::id()));
+        let path = dir.join("comandos.json");
+        let store = CatalogStore::load(&path);
+        let live = known(&["luz techo", "enchufe monitor"]);
+        store
+            .upsert_room(&live, None, room("estudio", &[]), Some(known(&["luz techo"])))
+            .await
+            .expect("new room with a member");
+        let renamed = store
+            .upsert_room(&live, Some("Estudio"), room("despacho", &["estudio"]), Some(known(&["enchufe monitor"])))
+            .await
+            .expect("rename and change members");
+        assert_eq!(renamed.rooms, [room("despacho", &["estudio"])]);
+        assert_eq!(renamed.devices_in("despacho"), ["enchufe monitor"]);
+        assert_eq!(renamed.device("luz techo").and_then(|d| d.room.clone()), None);
+
+        let wifi = DeviceEntry { backend: Backend::Wifi, kind: Some(DeviceKind::Plug), ..device("ventilador", &[], Some("despacho")) };
+        store.upsert_device(&live, wifi).await.expect("wifi device");
+        store
+            .upsert_scene(&live, None, Scene {
+                name: "calor".into(),
+                actions: vec![SceneAction { device: "ventilador".into(), on: true }],
+                ..Scene::default()
+            })
+            .await
+            .expect("scene on a catalogue-only device");
+        let after = store.delete_device(&live, "ventilador").await.expect("delete wifi device");
+        assert!(after.scenes.is_empty(), "a routine left empty is removed");
+
+        let after = store.delete_room(&live, "despacho").await.expect("delete room");
+        assert!(after.rooms.is_empty());
+        assert!(after.devices.iter().all(|d| d.room.is_none()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

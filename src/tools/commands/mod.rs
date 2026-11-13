@@ -16,9 +16,14 @@
 //! el pasillo y la cocina" switches on both. Matching works on
 //! [`normalize`]d text (no case, accents or punctuation).
 //!
+//! Before any of that, a message that is exactly one of a routine's
+//! trigger phrases ("buenas noches", see [`patterns`]) runs that routine
+//! ([`resolve_trigger`]).
+//!
 //! [`Tool::match_clause`]: super::Tool::match_clause
 
 pub mod catalog;
+pub mod patterns;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +33,7 @@ use tokio::sync::RwLock;
 use super::intents::{contains_phrase, normalize};
 use super::{Tool, ToolRegistry};
 use crate::domotics::Domotics;
-pub use catalog::{Catalog, CatalogStore};
+pub use catalog::{Backend, Catalog, CatalogStore, DeviceKind};
 
 /// Shared, late-filled handle to the domotics layer: tools are built
 /// before the MQTT connection is up, `main.rs` fills it afterwards.
@@ -202,6 +207,18 @@ pub enum Target {
         /// Friendly names of its devices.
         devices: Vec<String>,
     },
+    /// Devices picked by kind, in a room or in the whole house ("el
+    /// interruptor del despacho", "los enchufes").
+    Group {
+        /// What the user said ("interruptor despacho").
+        spoken: String,
+        /// Friendly names of the devices.
+        devices: Vec<String>,
+    },
+    /// The clause names something that cannot be resolved as asked (two
+    /// plugs for "el enchufe del despacho", no light in a room). The
+    /// message is Spanish, for the user; the sentence is cancelled.
+    Invalid(String),
     /// A scene from the catalogue.
     Scene {
         /// Scene name.
@@ -220,12 +237,16 @@ pub struct ResolveContext {
     pub devices: Vec<LiveDevice>,
 }
 
-/// Phrases that always mean every device.
-const ALL_PHRASES: &[&str] = &["todo", "todos", "todas", "todas las luces", "todos los dispositivos"];
+/// Phrases that mean every device when nothing more specific matched
+/// ("apaga todo"; "apaga todo el salón" is the room).
+const ALL_PHRASES: &[&str] = &["todo", "todos", "todas", "todos los dispositivos"];
 
 /// Words ignored when comparing a device name with a clause word by word
 /// ("luz del salón" still matches the device "luz salon").
 const NAME_STOPWORDS: &[&str] = &["el", "la", "los", "las", "de", "del", "al", "mi", "tu"];
+
+/// Feminine kind words, for "ninguna luz" / "ningún enchufe".
+const FEMININE_KIND_WORDS: &[&str] = &["luz", "luces", "lampara", "lamparas", "bombilla", "bombillas"];
 
 impl ResolveContext {
     /// Names of every device commands may switch: live ones plus the
@@ -241,34 +262,131 @@ impl ResolveContext {
         names
     }
 
+    /// Kind of device `name`, if the catalogue says.
+    pub fn kind_of(&self, name: &str) -> Option<DeviceKind> {
+        self.catalog.device(name).and_then(|d| d.kind)
+    }
+
+    /// Backend of device `name` (Zigbee unless the catalogue says Wi-Fi).
+    pub fn backend_of(&self, name: &str) -> Backend {
+        self.catalog.device(name).map(|d| d.backend).unwrap_or_default()
+    }
+
+    /// Devices of `kind` among `names`. "Luz" also means a switch when
+    /// there is no actual light (a switch usually drives one), and then
+    /// devices whose kind is unknown.
+    fn of_kind(&self, names: &[String], kind: DeviceKind) -> Vec<String> {
+        let pick = |wanted: Option<DeviceKind>| -> Vec<String> {
+            names.iter().filter(|n| self.kind_of(n) == wanted).cloned().collect()
+        };
+        let found = pick(Some(kind));
+        if kind != DeviceKind::Light || !found.is_empty() {
+            return found;
+        }
+        let switches = pick(Some(DeviceKind::Switch));
+        if !switches.is_empty() {
+            return switches;
+        }
+        pick(None)
+    }
+
+    /// Every light-like device: lights, switches and devices of unknown
+    /// kind; never plugs or "other" (so "apaga las luces" leaves the
+    /// fridge alone).
+    fn lights(&self, names: &[String]) -> Vec<String> {
+        names
+            .iter()
+            .filter(|n| matches!(self.kind_of(n), Some(DeviceKind::Light | DeviceKind::Switch) | None))
+            .cloned()
+            .collect()
+    }
+
+    /// Target for "<kind word> <place>": the devices of that kind among
+    /// `names`, or why it cannot be resolved.
+    fn kind_target(&self, word: &str, kind: DeviceKind, place: &str, names: &[String]) -> Target {
+        let devices = if kind == DeviceKind::Light && kind.is_plural_word(word) {
+            self.lights(names)
+        } else {
+            self.of_kind(names, kind)
+        };
+        let spoken = format!("{word} {place}");
+        let feminine = FEMININE_KIND_WORDS.contains(&word);
+        match devices.len() {
+            0 => {
+                let none = if feminine { "ninguna" } else { "ningún" };
+                let singular = kind.words().first().copied().unwrap_or(word);
+                Target::Invalid(format!("En «{place}» no hay {none} {singular}."))
+            }
+            n if n > 1 && kind != DeviceKind::Light && !kind.is_plural_word(word) => Target::Invalid(format!(
+                "En «{place}» hay {n} {}: {}. Dime cuál.",
+                kind.words().iter().find(|w| w.ends_with('s')).copied().unwrap_or(word),
+                devices.join(", ")
+            )),
+            _ => Target::Group { spoken, devices },
+        }
+    }
+
     /// Every target named in `clause`, longest phrases first, without
     /// overlaps ("luz del pasillo" wins over the room "pasillo").
     pub fn targets(&self, clause: &Clause) -> Vec<Target> {
-        if clause.has_any(ALL_PHRASES) {
-            return vec![Target::All];
-        }
+        let names = self.device_names();
         // (normalized phrase, target) candidates.
         let mut candidates: Vec<(String, Target)> = Vec::new();
-        for name in self.device_names() {
+        let mut explicit: Vec<String> = Vec::new();
+        for name in &names {
             let device = |spoken: &str| Target::Device { name: name.clone(), spoken: spoken.to_string() };
-            candidates.push((normalize(&name), device(&name)));
-            if let Some(entry) = self.catalog.device(&name) {
+            explicit.push(normalize(name));
+            candidates.push((normalize(name), device(name)));
+            if let Some(entry) = self.catalog.device(name) {
                 for alias in &entry.aliases {
+                    explicit.push(normalize(alias));
                     candidates.push((normalize(alias), device(alias)));
                 }
             }
         }
-        let mut rooms: Vec<(String, Vec<String>)> = Vec::new();
-        for entry in &self.catalog.devices {
-            if let Some(room) = &entry.room {
-                match rooms.iter_mut().find(|(r, _)| normalize(r) == normalize(room)) {
-                    Some((_, devices)) => devices.push(entry.name.clone()),
-                    None => rooms.push((room.clone(), vec![entry.name.clone()])),
+        for room in &self.catalog.rooms {
+            let devices = self.catalog.devices_in(&room.name);
+            let typed = devices.iter().any(|d| self.kind_of(d).is_some());
+            for phrase in std::iter::once(&room.name).chain(&room.aliases) {
+                let key = normalize(phrase);
+                explicit.push(key.clone());
+                candidates.push((key.clone(), Target::Room { name: room.name.clone(), devices: devices.clone() }));
+                // "el interruptor del despacho": only once the room has
+                // typed devices, so untyped catalogues keep the old
+                // meaning (the whole room).
+                if typed {
+                    for kind in DeviceKind::ALL {
+                        for word in kind.words() {
+                            candidates.push((format!("{word} {key}"), self.kind_target(word, kind, phrase, &devices)));
+                        }
+                    }
                 }
             }
         }
-        for (room, devices) in rooms {
-            candidates.push((normalize(&room), Target::Room { name: room, devices }));
+        // Names without their kind word ("enchufe monitor" → "monitor"),
+        // when that is unambiguous and not already someone's phrase.
+        let mut implicit: Vec<(String, Vec<&String>)> = Vec::new();
+        for name in &names {
+            let key = normalize(name);
+            let stripped: Vec<&str> = key
+                .split(' ')
+                .filter(|w| DeviceKind::from_word(w).is_none() && !NAME_STOPWORDS.contains(w))
+                .collect();
+            let stripped = stripped.join(" ");
+            if stripped.is_empty() || stripped == key {
+                continue;
+            }
+            match implicit.iter_mut().find(|(phrase, _)| *phrase == stripped) {
+                Some((_, owners)) => owners.push(name),
+                None => implicit.push((stripped, vec![name])),
+            }
+        }
+        for (phrase, owners) in implicit {
+            if let [name] = owners.as_slice() {
+                if !explicit.contains(&phrase) {
+                    candidates.push((phrase.clone(), Target::Device { name: (*name).clone(), spoken: phrase }));
+                }
+            }
         }
         for scene in &self.catalog.scenes {
             let target = Target::Scene { name: scene.name.clone() };
@@ -291,12 +409,27 @@ impl ResolveContext {
                 found.push(target);
             }
         }
-        // "apaga las luces" means all of them, but "las luces del salón"
-        // means the room.
-        if found.is_empty() && clause.has_any(&["las luces", "luces"]) {
-            found.push(Target::All);
+        if !found.is_empty() {
+            return found;
         }
-        found
+        // A kind with no room: "apaga las luces", "enciende los enchufes",
+        // or "la lámpara" when there is only one.
+        for word in &words {
+            let Some(kind) = DeviceKind::from_word(word) else { continue };
+            let target = self.kind_target(word, kind, "casa", &names);
+            let plural = kind.is_plural_word(word);
+            match target {
+                Target::Group { devices, .. } if plural || devices.len() == 1 => {
+                    return vec![Target::Group { spoken: (*word).to_string(), devices }];
+                }
+                Target::Invalid(_) if plural => return vec![target],
+                _ => {}
+            }
+        }
+        if clause.has_any(ALL_PHRASES) {
+            return vec![Target::All];
+        }
+        Vec::new()
     }
 }
 
@@ -377,8 +510,40 @@ pub enum Resolution {
     Plan(Vec<PlannedCall>),
 }
 
+/// Name of the tool that runs device actions and routines.
+const CONTROL_TOOL: &str = "control_device";
+
+/// If `message` is exactly one of a routine's trigger phrases (wrappers
+/// like "oye BMO" or "por favor" aside), the plan that runs it.
+pub fn resolve_trigger(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> Option<Resolution> {
+    let key = patterns::strip_wrappers(&normalize(message));
+    if key.is_empty() {
+        return None;
+    }
+    let (_, index) = ctx.catalog.trigger_phrases().into_iter().find(|(phrase, _)| *phrase == key)?;
+    let scene = ctx.catalog.scenes.get(index)?;
+    let tool = registry.get(CONTROL_TOOL)?;
+    let args = serde_json::json!({
+        "actions": scene
+            .actions
+            .iter()
+            .map(|a| serde_json::json!({
+                "device": a.device,
+                "on": a.on,
+                "backend": ctx.backend_of(&a.device),
+            }))
+            .collect::<Vec<_>>(),
+        "reply": scene.reply.clone().unwrap_or_else(|| format!("He activado «{}».", scene.name)),
+    });
+    tracing::info!(target: "bmo_ai::tools", routine = %scene.name, "trigger phrase matched");
+    Some(Resolution::Plan(vec![PlannedCall { tool, args: args.to_string(), clause: message.trim().to_string() }]))
+}
+
 /// Resolve `message` against every tool in `registry`.
 pub fn resolve(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> Resolution {
+    if let Some(resolution) = resolve_trigger(registry, ctx, message) {
+        return resolution;
+    }
     let clauses = split_clauses(message);
     if clauses.is_empty() || clauses.len() > MAX_CLAUSES {
         return Resolution::NotACommand;
@@ -522,20 +687,25 @@ impl ContextSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catalog::{DeviceEntry, Scene, SceneAction};
+    use catalog::{DeviceEntry, Room, Scene, SceneAction};
 
     fn ctx() -> ResolveContext {
+        let room = |name: &str| Room { name: name.into(), aliases: vec![] };
+        let device = |name: &str, aliases: &[&str], room: &str| DeviceEntry {
+            name: name.into(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            room: Some(room.into()),
+            ..DeviceEntry::default()
+        };
         ResolveContext {
             catalog: Catalog {
-                devices: vec![
-                    DeviceEntry { name: "luz pasillo".into(), aliases: vec!["entrada".into()], room: Some("pasillo".into()) },
-                    DeviceEntry { name: "lampara".into(), aliases: vec![], room: Some("salón".into()) },
-                    DeviceEntry { name: "tira led".into(), aliases: vec![], room: Some("salón".into()) },
-                ],
+                rooms: vec![room("pasillo"), room("salón")],
+                devices: vec![device("luz pasillo", &["entrada"], "pasillo"), device("lampara", &[], "salón"), device("tira led", &[], "salón")],
                 scenes: vec![Scene {
                     name: "modo noche".into(),
                     aliases: vec!["buenas noches".into()],
                     actions: vec![SceneAction { device: "lampara".into(), on: false }],
+                    ..Scene::default()
                 }],
             },
             devices: vec![LiveDevice { name: "luz pasillo".into(), state: Some("OFF".into()) }],
@@ -580,7 +750,11 @@ mod tests {
             [Target::Room { name: "salón".into(), devices: vec!["lampara".into(), "tira led".into()] }]
         );
         assert_eq!(ctx.targets(&clause("enciende la entrada")).len(), 1);
-        assert_eq!(ctx.targets(&clause("apaga todas las luces")), [Target::All]);
+        assert_eq!(ctx.targets(&clause("apaga todo")), [Target::All]);
+        assert_eq!(
+            ctx.targets(&clause("apaga todas las luces")),
+            [Target::Group { spoken: "luces".into(), devices: vec!["lampara".into(), "luz pasillo".into(), "tira led".into()] }]
+        );
         assert_eq!(ctx.targets(&clause("activa el modo noche")), [Target::Scene { name: "modo noche".into() }]);
         assert!(ctx.targets(&clause("enciende la cocina")).is_empty());
         // Two targets in one clause.
@@ -593,21 +767,45 @@ mod tests {
             name: name.into(),
             aliases: aliases.iter().map(|a| a.to_string()).collect(),
             room: Some(room.into()),
+            ..DeviceEntry::default()
         };
+        let typed = |name: &str, room: &str, kind: DeviceKind| DeviceEntry { kind: Some(kind), ..device(name, &[], room) };
+        let room = |name: &str, aliases: &[&str]| Room { name: name.into(), aliases: aliases.iter().map(|a| a.to_string()).collect() };
         let off = |device: &str| SceneAction { device: device.into(), on: false };
-        let catalog = Catalog {
+        let mut catalog = Catalog {
+            rooms: vec![room("despacho", &["estudio"])],
             devices: vec![
                 device("luz pasillo", &["entrada"], "pasillo"),
                 device("lampara", &[], "salón"),
                 device("tira led", &[], "salón"),
                 device("luz cocina", &[], "cocina"),
+                typed("enchufe monitor", "despacho", DeviceKind::Plug),
+                typed("interruptor despacho", "despacho", DeviceKind::Switch),
+                typed("enchufe impresora", "despacho", DeviceKind::Plug),
+                DeviceEntry { backend: Backend::Wifi, ..typed("ventilador", "dormitorio", DeviceKind::Plug) },
             ],
-            scenes: vec![Scene {
-                name: "modo noche".into(),
-                aliases: vec!["noche".into()],
-                actions: vec![off("lampara"), off("tira led"), off("luz cocina")],
-            }],
+            scenes: vec![
+                Scene {
+                    name: "modo noche".into(),
+                    aliases: vec!["noche".into()],
+                    actions: vec![off("lampara"), off("tira led"), off("luz cocina")],
+                    ..Scene::default()
+                },
+                Scene {
+                    name: "dormir".into(),
+                    phrases: vec!["(buenas noches|me voy a dormir) [bmo|bimo]".into()],
+                    actions: vec![off("lampara"), off("luz pasillo")],
+                    ..Scene::default()
+                },
+                Scene {
+                    name: "presentación".into(),
+                    phrases: vec!["(quién eres|cómo te llamas)".into()],
+                    reply: Some("¡Soy BMO!".into()),
+                    ..Scene::default()
+                },
+            ],
         };
+        catalog.adopt_device_rooms();
         catalog.validate(None).expect("corpus catalog is valid");
         ResolveContext {
             catalog,

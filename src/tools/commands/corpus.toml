@@ -10,11 +10,18 @@
 # - "rechazada": parece una orden pero algo no se conoce; no se ejecuta nada.
 # - "llm": no es una orden y va al modelo.
 #
-# Catálogo de prueba (ver `corpus_catalog` en el test):
-#   luz pasillo (alias «entrada», habitación «pasillo»)
-#   lampara y tira led (habitación «salón»)
-#   luz cocina (habitación «cocina»)
+# Catálogo de prueba (ver `corpus_ctx` en el test):
+#   luz pasillo (alias «entrada», estancia «pasillo»)
+#   lampara y tira led (estancia «salón»)
+#   luz cocina (estancia «cocina»)
+#   estancia «despacho» (alias «estudio»), con tipos:
+#     enchufe monitor (enchufe), interruptor despacho (interruptor),
+#     enchufe impresora (enchufe)
+#   ventilador (enchufe wifi, estancia «dormitorio»)
 #   escena «modo noche» (alias «noche»): apaga lampara, tira led y luz cocina
+#   rutina «dormir», frases «(buenas noches|me voy a dormir) [bmo]»:
+#     apaga lampara y luz pasillo
+#   rutina «presentación», frase «(quién eres|cómo te llamas)»: solo responde
 
 # --- Domótica: una orden ---
 [[case]]
@@ -39,7 +46,15 @@ expect = ["control_device lampara=on tira led=on"]
 
 [[case]]
 text = "Apaga todas las luces"
-expect = ["control_device lampara=off luz cocina=off luz pasillo=off tira led=off"]
+expect = ["control_device interruptor despacho=off lampara=off luz cocina=off luz pasillo=off tira led=off"]
+
+[[case]]
+text = "apaga las luces"
+expect = ["control_device interruptor despacho=off lampara=off luz cocina=off luz pasillo=off tira led=off"]
+
+[[case]]
+text = "apaga todo"
+expect = ["control_device enchufe impresora=off enchufe monitor=off interruptor despacho=off lampara=off luz cocina=off luz pasillo=off tira led=off ventilador=off"]
 
 [[case]]
 text = "activa el modo noche"
@@ -206,4 +221,82 @@ expect = "llm"
 
 [[case]]
 text = "¿cuál es la temperatura de la CPU?"
+expect = "llm"
+
+# --- Tipos de dispositivo y estancias (A5, A6) ---
+[[case]]
+text = "Enciende monitor"
+expect = ["control_device enchufe monitor=on"]
+
+[[case]]
+text = "enciende el monitor"
+expect = ["control_device enchufe monitor=on"]
+
+[[case]]
+text = "Enciende el monitor y la luz del despacho"
+expect = ["control_device enchufe monitor=on", "control_device interruptor despacho=on"]
+
+[[case]]
+text = "enciende el monitor y el interruptor del despacho"
+expect = ["control_device enchufe monitor=on", "control_device interruptor despacho=on"]
+
+[[case]]
+text = "enciende el despacho"
+expect = ["control_device enchufe monitor=on interruptor despacho=on enchufe impresora=on"]
+
+[[case]]
+text = "apaga el estudio"
+expect = ["control_device enchufe monitor=off interruptor despacho=off enchufe impresora=off"]
+
+[[case]]
+text = "apaga todo el despacho"
+expect = ["control_device enchufe monitor=off interruptor despacho=off enchufe impresora=off"]
+
+[[case]]
+text = "apaga el enchufe del despacho"
+expect = "rechazada"
+
+[[case]]
+text = "apaga los enchufes del despacho"
+expect = ["control_device enchufe monitor=off enchufe impresora=off"]
+
+[[case]]
+text = "apaga los enchufes"
+expect = ["control_device enchufe impresora=off enchufe monitor=off ventilador=off"]
+
+[[case]]
+text = "enciende la impresora y apaga el ventilador"
+expect = ["control_device enchufe impresora=on", "control_device ventilador=off"]
+
+[[case]]
+text = "enciende la luz del dormitorio"
+expect = "rechazada"
+
+[[case]]
+text = "enciende la luz de la cocina"
+expect = ["control_device luz cocina=on"]
+
+# --- Rutinas con frase exacta (A2) ---
+[[case]]
+text = "Buenas noches"
+expect = ["control_device lampara=off luz pasillo=off"]
+
+[[case]]
+text = "Oye BMO, me voy a dormir"
+expect = ["control_device lampara=off luz pasillo=off"]
+
+[[case]]
+text = "buenas noches bimo, por favor"
+expect = ["control_device lampara=off luz pasillo=off"]
+
+[[case]]
+text = "¿Quién eres?"
+expect = ["control_device"]
+
+[[case]]
+text = "buenas noches, enciende la cocina"
+expect = ["control_device luz cocina=on"]
+
+[[case]]
+text = "me voy a dormir pronto"
 expect = "llm"

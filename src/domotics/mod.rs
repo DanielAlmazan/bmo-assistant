@@ -76,6 +76,23 @@ impl Domotics {
         }
     }
 
+    /// Turn a Wi-Fi device on/off by the name its backend knows. The only
+    /// Wi-Fi backend so far is the eWeLink cloud (Sonoff); without it
+    /// this fails with a clear message.
+    pub async fn set_wifi(&self, name: &str, on: bool) -> anyhow::Result<()> {
+        let ewelink = match self {
+            Self::Ewelink(e) => e,
+            Self::Both { ewelink, .. } => ewelink,
+            Self::Zigbee(_) => anyhow::bail!("no Wi-Fi backend is configured for {name}"),
+        };
+        let devices = ewelink.list_devices().await?;
+        let dev = devices
+            .into_iter()
+            .find(|d| d.name == name)
+            .ok_or_else(|| anyhow::anyhow!("Wi-Fi device {name} not found"))?;
+        ewelink.set_switch(&dev.id, if on { "on" } else { "off" }).await
+    }
+
     /// Devices known locally through Zigbee2MQTT, with their last state.
     /// Never touches the eWeLink cloud, so it is cheap enough to call on
     /// every message. Zigbee2MQTT's own `bridge` topic is not a device.

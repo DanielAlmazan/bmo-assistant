@@ -26,7 +26,7 @@ pub struct AppState {
     /// command tools, which are built before MQTT connects.
     pub domotics: DomoticsSlot,
 
-    /// Device aliases, rooms and scenes for commands (web `/comandos`).
+    /// Rooms, devices and routines for commands (web `/rutinas`).
     pub catalog: Arc<CatalogStore>,
 
     /// Tool registry shared across integrations (Telegram bot,

@@ -1,5 +1,68 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-13 — Estancias, tipos de dispositivo, rutinas con frase y web nueva
+
+Prioridades A2–A6 del dueño. Todo está implementado y probado con tests, pero
+todavía no se ha probado en la Pi con el binario nuevo.
+
+### Órdenes (A5, A6)
+
+- Las estancias son una entidad propia en el catálogo (`rooms`: nombre y
+  alias). Cada dispositivo pertenece a una como mucho. Los catálogos
+  antiguos, con la habitación solo como texto, se migran al cargarlos.
+- Los dispositivos tienen **tipo** (`light`, `switch`, `plug`, `other`) y
+  **backend** (`zigbee` o `wifi`):
+  - «el interruptor del despacho», «los enchufes del despacho» y «la luz de
+    la cocina» eligen por tipo dentro de la estancia. «La luz» también vale
+    para un interruptor si en la estancia no hay ninguna luz.
+  - «apaga las luces» ya no apaga los enchufes ni lo marcado como «otro».
+    «apaga todo» sí lo apaga todo. «apaga todo el despacho» es solo el
+    despacho (antes lo apagaba todo).
+  - «el enchufe del despacho» con dos enchufes se rechaza y pregunta cuál.
+  - Un nombre sin su palabra de tipo es un alias implícito, si no choca con
+    otro: «enchufe monitor» responde a «enciende el monitor».
+  - Los dispositivos wifi solo existen en el catálogo. Se mandan por
+    `Domotics::set_wifi`, que de momento solo sabe usar eWeLink. Sin
+    eWeLink, la orden falla con un mensaje claro.
+
+### Rutinas con frase exacta (A2)
+
+- Las escenas pasan a llamarse «rutinas» en la interfaz y ganan:
+  - `phrases`: frases disparadoras, dichas tal cual y sin verbo, como en
+    Alexa. Admiten patrones: `(a|b)` para alternativas y `[x]` para algo
+    opcional (`src/tools/commands/patterns.rs`, hasta 64 variantes por
+    patrón).
+  - `reply`: lo que dice BMO al lanzarla. Una rutina sin acciones y con
+    respuesta es una contestación fija.
+- Las frases se comprueban antes que el saludo, así que «buenas noches»
+  puede ser una rutina. «Oye BMO» o «por favor» alrededor de la frase no
+  cuentan.
+- Se valida que cada frase lance una sola rutina.
+- El corpus pasa de 46 a 67 frases.
+
+### Web (A3, A4)
+
+- Un menú lateral animado (`web/nav.js`) en todas las páginas: Chat,
+  Directo, Grabaciones, Rutinas y Ajustes. En la cara es un solo botón
+  flotante con la cara de BMO, que se esconde solo.
+- Tema compartido `web/theme.css` con un aire a BMO sin pasarse: el verde
+  azulado de su cuerpo, el verde claro de su pantalla y los colores de sus
+  botones como acentos. Oscuro por defecto; claro si el sistema lo pide.
+- Todas las páginas viven en `web/` (`directo.html`, `grabaciones.html`,
+  `rutinas.html`, `ajustes.html`) y se sirven con `no-cache`. Cambiar la
+  interfaz ya no obliga a recompilar.
+- `/rutinas` sustituye a `/comandos`, que redirige allí:
+  - Estancias: nombre, alias y casillas con sus dispositivos.
+  - Dispositivos: tipo, estancia y alias, y también dispositivos wifi.
+  - Rutinas: frases, con vista previa de lo que generan, respuesta y
+    acciones.
+  - Cada elemento es una fila plegable con su resumen.
+- API nueva: `PUT/DELETE /api/catalog/rooms` y `POST /api/catalog/expand`.
+  `/api/catalog/devices` acepta `kind` y `backend`, y `/api/catalog/scenes`
+  acepta `phrases` y `reply`.
+- Se descarta Astro: un tema y un menú compartidos resuelven lo mismo sin
+  añadir un paso de build con Node.
+
 ## 2026-11-13 — Órdenes sin LLM: dispositivos, ajustes y tiempo, encadenadas
 
 BMO entiende órdenes por texto sin usar ningún modelo, sueltas o
