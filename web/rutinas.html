@@ -71,7 +71,7 @@
 
   <section>
     <h2 class="dot dot-red">Rutinas</h2>
-    <p class="hint">Un grupo de acciones con nombre. Se lanza con «activa <em>nombre</em>» o diciendo exactamente una de sus frases, como en Alexa. Si solo tiene respuesta, es una contestación fija.</p>
+    <p class="hint">Un grupo de acciones con nombre. Se lanza con «activa <em>nombre</em>» o diciendo exactamente una de sus frases, como en Alexa. La domótica funciona en silencio: BMO solo habla si la rutina tiene respuesta. Si solo tiene respuesta, es una contestación fija.</p>
     <details class="help">
       <summary>Cómo escribir frases</summary>
       <ul>
@@ -393,7 +393,7 @@ function describeCall(call) {
   const label = TOOL_LABELS[call.tool] || call.tool;
   if (call.tool === 'control_device') {
     const actions = (call.args.actions || []).map(a => `${a.on ? 'encender' : 'apagar'} ${a.device}${a.backend === 'wifi' ? ' (wifi)' : ''}`);
-    const said = call.args.reply ? ` → «${call.args.reply}»` : '';
+    const said = call.args.speak ? ` → dirá «${call.args.reply}»` : ' (en silencio)';
     return `${label}: ${actions.length ? actions.join(', ') : 'solo responde'}${said}`;
   }
   if (call.tool === 'device_status') {

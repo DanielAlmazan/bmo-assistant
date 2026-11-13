@@ -42,7 +42,7 @@ async fn speak_inner(
     output_device: &str,
     cache_name: &str,
 ) -> anyhow::Result<()> {
-    if text.trim().is_empty() {
+    if !super::is_speakable(text) {
         return Ok(());
     }
     let Some(tts) = tts else {
@@ -124,7 +124,9 @@ async fn speak_stream_inner(
 ) -> anyhow::Result<()> {
     let Some(tts) = tts else {
         while let Some(sentence) = sentences.recv().await {
-            animate_without_audio(state, &sentence).await;
+            if super::is_speakable(&sentence) {
+                animate_without_audio(state, &sentence).await;
+            }
         }
         return Ok(());
     };
@@ -133,6 +135,9 @@ async fn speak_stream_inner(
     let (audio_tx, mut audio_rx) = tokio::sync::mpsc::channel::<(String, anyhow::Result<Vec<u8>>)>(1);
     let synth = tokio::spawn(async move {
         while let Some(sentence) = sentences.recv().await {
+            if !super::is_speakable(&sentence) {
+                continue;
+            }
             let wav = tts.synthesize(&sentence).await;
             if audio_tx.send((sentence, wav)).await.is_err() {
                 break;
@@ -273,6 +278,9 @@ async fn speak_stream_to_client_inner(
     let mut first_error: Option<anyhow::Error> = None;
     let mut started = false;
     while let Some(sentence) = sentences.recv().await {
+        if !super::is_speakable(&sentence) {
+            continue;
+        }
         let (timeline, wav) = match &tts {
             None => (SpeechTimeline::from_text(&sentence), None),
             Some(tts) => match tts.synthesize(&sentence).await {

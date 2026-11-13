@@ -21,6 +21,14 @@ const VOICE_CHECK_INTERVAL: Duration = Duration::from_secs(300);
 /// Timeout of the `/health` request that reads the voice id.
 const VOICE_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Whether `text` has anything to say. A reply made only of symbols (the
+/// silent `✓` of a device order, see
+/// [`commands::SILENT_ACK`](crate::tools::commands::SILENT_ACK)) is shown
+/// but never synthesized.
+pub fn is_speakable(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
 #[derive(Debug, Default)]
 struct VoiceState {
     id: Option<String>,
@@ -174,6 +182,9 @@ mod tests {
         let client = TtsClient::new(config);
         assert_eq!(client.config.sidecar_url, "http://127.0.0.1:5005");
         assert!(client.cache.is_some(), "the phrase cache is on by default");
+        assert!(is_speakable("He encendido la luz."));
+        assert!(!is_speakable("✓"));
+        assert!(!is_speakable("  ¡! "));
     }
 
     /// Fake sidecar: `/health` with `voice`, `/tts` counting requests.

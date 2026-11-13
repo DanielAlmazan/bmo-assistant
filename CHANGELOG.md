@@ -1,5 +1,39 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-13 — La domótica funciona en silencio
+
+El dueño no quiere que BMO confirme las órdenes de domótica en voz alta. Solo
+habla una rutina que tenga su propia respuesta.
+
+### Cambios
+
+- `control_device` lleva una marca `speak`, que solo se activa cuando la
+  respuesta la escribió el usuario en una rutina. Sin ella, la orden no dice
+  nada.
+- Si en un plan ningún paso tiene nada que decir, la respuesta es `✓`
+  (`commands::SILENT_ACK`): aparece como texto en el chat y en Telegram,
+  pero nunca se sintetiza.
+- `tts::is_speakable`: un texto sin letras ni números no se dice. Vale para
+  el altavoz de la Pi, el audio del cliente web y la nota de voz de
+  Telegram.
+- Lo que sigue hablando:
+  - Los problemas: «No sé qué es…», «hay 2 enchufes, dime cuál», «No he
+    podido…» y los wifi sin backend.
+  - Las preguntas («¿está encendida…?»).
+  - Lo que no es domótica en una frase mixta («apaga el pasillo y dime qué
+    hora es» solo dice la hora).
+- El precalentado ya solo genera los saludos y las respuestas de las
+  rutinas.
+- La prueba de frases de `/rutinas` indica si BMO lo dirá o lo hará en
+  silencio.
+
+### Probado en la Pi
+
+- «enciende la entrada» → `✓`, sin audio (0,04 s).
+- Una rutina sin respuesta → `✓`. Con respuesta → la dice.
+- «apaga el garaje» sigue avisando de que no lo conoce.
+- BMO vuelve a reposo tras un `✓`.
+
 ## 2026-11-13 — Caché de frases por voz (A1)
 
 BMO guarda el WAV de cada frase que sintetiza y las repetidas las sirve
@@ -29,6 +63,8 @@ grabar nada a mano.
   - «He encendido / He apagado» + «el/la» + cada estancia, dispositivo y
     alias.
   - «las luces», «todo» y «los enchufes».
+  - (Ese mismo día la domótica pasó a ser silenciosa: el precalentado se
+    quedó con los saludos y las respuestas de las rutinas.)
 - `main.rs` usa un único `TtsClient` clonado, para que todos compartan la
   caché.
 - Arreglo: los dos puntos también separan cláusulas. Antes «Dime una cosa:

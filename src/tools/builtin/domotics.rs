@@ -34,8 +34,14 @@ pub struct DeviceAction {
 pub struct ControlArgs {
     /// Orders, in execution order.
     pub actions: Vec<DeviceAction>,
-    /// Spoken confirmation ("He encendido la luz del pasillo.").
+    /// Confirmation ("He encendido la luz del pasillo."), shown by the
+    /// dry run; only said when [`ControlArgs::speak`] is set.
     pub reply: String,
+    /// Whether to say `reply`. Device orders are silent unless a routine
+    /// sets its own reply; problems (unknown device, Wi-Fi not reachable,
+    /// failures) are always said.
+    #[serde(default)]
+    pub speak: bool,
 }
 
 /// Turns devices, rooms and scenes on and off.
@@ -154,12 +160,13 @@ impl Tool for ControlDevice {
             (false, false) => "He apagado",
         };
         let object = object_phrase(clause);
+        let speak = scene_reply.is_some();
         let reply = match scene_reply {
             Some(reply) => reply,
             None if object.is_empty() => format!("{past} lo que me has pedido."),
             None => format!("{past} {object}."),
         };
-        let args = ControlArgs { actions, reply };
+        let args = ControlArgs { actions, reply, speak };
         match serde_json::to_string(&args) {
             Ok(json) => ClauseMatch::Call(json),
             Err(error) => {
@@ -172,9 +179,10 @@ impl Tool for ControlDevice {
     async fn execute(&self, args: &str) -> Result<String, ToolError> {
         let fail = |source: anyhow::Error| ToolError { name: self.name().into(), source };
         let args: ControlArgs = serde_json::from_str(args).map_err(|e| fail(e.into()))?;
+        let done = args.speak.then_some(args.reply.as_str());
         if args.actions.is_empty() {
             // A routine that only answers.
-            return Ok(args.reply);
+            return Ok(done.unwrap_or_default().to_string());
         }
         let domotics = self.domotics.read().await.clone();
         // Wi-Fi devices can be catalogued before BMO can reach them: skip
@@ -187,7 +195,7 @@ impl Tool for ControlDevice {
             tracing::info!(devices = ?skipped, "no Wi-Fi backend; skipping Wi-Fi devices");
         }
         if runnable.is_empty() {
-            return Ok(wifi_pending_reply(None, &skipped));
+            return Ok(wifi_pending_reply(done, &skipped));
         }
         let domotics = domotics.ok_or_else(|| fail(anyhow::anyhow!("domotics is not connected")))?;
         let mut failed = Vec::new();
@@ -202,7 +210,7 @@ impl Tool for ControlDevice {
             }
         }
         if failed.is_empty() {
-            Ok(wifi_pending_reply(Some(&args.reply), &skipped))
+            Ok(wifi_pending_reply(done, &skipped))
         } else {
             Err(fail(anyhow::anyhow!("failed devices: {}", failed.join(", "))))
         }
@@ -223,10 +231,12 @@ fn quoted_list(names: &[String]) -> String {
     }
 }
 
-/// Reply when some Wi-Fi devices were skipped for lack of a backend.
-/// `done` is the normal confirmation when something else did run.
+/// What `control_device` says after running: `done` (a routine's own
+/// reply, if any), plus a note on Wi-Fi devices skipped for lack of a
+/// backend. Empty when there is nothing to say.
 pub fn wifi_pending_reply(done: Option<&str>, skipped: &[String]) -> String {
     match (done, skipped.is_empty()) {
+        (None, true) => String::new(),
         (Some(done), true) => done.to_string(),
         (Some(done), false) => format!(
             "{done} {} no: los dispositivos wifi todavía no los sé controlar.",
@@ -479,6 +489,7 @@ mod tests {
             "He encendido el despacho. «a», «b» y «c» no: los dispositivos wifi todavía no los sé controlar."
         );
         assert_eq!(wifi_pending_reply(Some("Hecho."), &[]), "Hecho.");
+        assert_eq!(wifi_pending_reply(None, &[]), "");
     }
 
     #[tokio::test]
@@ -487,9 +498,21 @@ mod tests {
         let args = ControlArgs {
             actions: vec![DeviceAction { device: "ventilador".into(), on: true, backend: Backend::Wifi }],
             reply: "He encendido el ventilador.".into(),
+            speak: false,
         };
         let reply = tool.execute(&serde_json::to_string(&args).expect("json")).await.expect("not an error");
         assert!(reply.starts_with("Todavía no sé controlar «ventilador»"), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn device_orders_are_silent_unless_a_routine_sets_a_reply() {
+        let tool = ControlDevice::new(slot());
+        let a = args(control("activa el modo noche"));
+        assert!(!a.speak, "a scene without its own reply is silent");
+        let silent = ControlArgs { actions: vec![], reply: "He activado algo.".into(), speak: false };
+        assert_eq!(tool.execute(&serde_json::to_string(&silent).expect("json")).await.expect("ok"), "");
+        let said = ControlArgs { speak: true, reply: "¡Buenas noches!".into(), ..silent };
+        assert_eq!(tool.execute(&serde_json::to_string(&said).expect("json")).await.expect("ok"), "¡Buenas noches!");
     }
 
     #[test]

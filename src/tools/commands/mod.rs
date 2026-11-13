@@ -39,6 +39,12 @@ pub use catalog::{Backend, Catalog, CatalogStore, DeviceKind};
 /// before the MQTT connection is up, `main.rs` fills it afterwards.
 pub type DomoticsSlot = Arc<RwLock<Option<Arc<Domotics>>>>;
 
+/// Reply to a command that did everything and has nothing to say: device
+/// orders are silent unless a routine sets its own reply. Shown as text in
+/// the chat and Telegram; [`crate::tts::is_speakable`] keeps it off the
+/// speaker.
+pub const SILENT_ACK: &str = "✓";
+
 /// How long one tool call in a plan may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -534,6 +540,8 @@ pub fn resolve_trigger(registry: &ToolRegistry, ctx: &ResolveContext, message: &
             }))
             .collect::<Vec<_>>(),
         "reply": scene.reply.clone().unwrap_or_else(|| format!("He activado «{}».", scene.name)),
+        // Only a reply the user wrote is spoken.
+        "speak": scene.reply.is_some(),
     });
     tracing::info!(target: "bmo_ai::tools", routine = %scene.name, "trigger phrase matched");
     Some(Resolution::Plan(vec![PlannedCall { tool, args: args.to_string(), clause: message.trim().to_string() }]))
@@ -609,7 +617,9 @@ fn cancelled(reason: &str) -> String {
 /// Run `plan` in order and build the spoken reply.
 ///
 /// Each step's reply comes from [`Tool::user_facing_summary`] (falling
-/// back to the raw result). A failing step is reported and the rest still
+/// back to the raw result). Steps that reply with nothing (a silent device
+/// order) are left out; when no step has anything to say the reply is
+/// [`SILENT_ACK`]. A failing step is reported and the rest still
 /// run: the plan was validated up front, so a failure here is an outage
 /// (MQTT down, no network), not a misunderstanding.
 pub async fn execute(plan: &[PlannedCall]) -> String {
@@ -638,9 +648,12 @@ pub async fn execute(plan: &[PlannedCall]) -> String {
             "command executed"
         );
         let reply = as_sentence(&reply);
-        if !replies.contains(&reply) {
+        if !reply.is_empty() && !replies.contains(&reply) {
             replies.push(reply);
         }
+    }
+    if replies.is_empty() {
+        return SILENT_ACK.to_string();
     }
     replies.join(" ")
 }
@@ -899,6 +912,22 @@ mod tests {
         }
         assert!(corpus.case.len() >= 40, "the corpus should stay representative");
         assert!(failures.is_empty(), "{} de {} frases fallan:\n{}", failures.len(), corpus.case.len(), failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn silent_orders_answer_with_the_ack_and_routine_replies_are_said() {
+        let registry = corpus_registry();
+        let tool = registry.get(CONTROL_TOOL).expect("control_device");
+        let call = |args: serde_json::Value| PlannedCall { tool: tool.clone(), args: args.to_string(), clause: "x".into() };
+        let silent = call(serde_json::json!({"actions": [], "reply": "He encendido la luz.", "speak": false}));
+        assert_eq!(execute(&[silent.clone()]).await, SILENT_ACK);
+        assert!(!crate::tts::is_speakable(SILENT_ACK));
+        let Resolution::Plan(plan) = resolve(&registry, &corpus_ctx(), "¿Quién eres?") else { panic!("routine") };
+        assert_eq!(execute(&plan).await, "¡Soy BMO!");
+        // Silent steps leave the others alone.
+        let mut both = plan;
+        both.insert(0, silent);
+        assert_eq!(execute(&both).await, "¡Soy BMO!");
     }
 
     #[test]

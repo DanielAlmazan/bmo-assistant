@@ -366,7 +366,9 @@ impl TelegramBot {
         }
 
         // 3. Optional voice note.
-        if let Some(tts) = self.state.tts.read().await.as_ref() {
+        // A silent device order ("✓") gets no voice note.
+        let tts = if crate::tts::is_speakable(&response) { self.state.tts.read().await.clone() } else { None };
+        if let Some(tts) = tts.as_ref() {
             match tts.synthesize(&response).await {
                 Ok(wav) => {
                     let media = TelegramMediaFiles::new("outgoing", chat_id.0, msg.id.0)

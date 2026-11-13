@@ -1,11 +1,10 @@
 //! Fill the phrase cache ([`super::cache`]) with replies BMO can predict.
 //!
-//! The deterministic paths answer with a small set of texts built from
-//! templates: the greetings, a routine's reply, and "He encendido / He
-//! apagado" plus the name of a room or device. [`phrases`] expands those
-//! templates against the catalogue; [`spawn`] synthesizes the ones not yet
-//! cached, one at a time and only while BMO is idle, at startup and again
-//! whenever the catalogue changes.
+//! The deterministic paths say a small set of fixed texts: the greetings
+//! and the replies the user wrote for routines (device orders themselves
+//! are silent). [`phrases`] lists them from the catalogue; [`spawn`]
+//! synthesizes the ones not yet cached, one at a time and only while BMO
+//! is idle, at startup and again whenever the catalogue changes.
 //!
 //! Anything else BMO says is cached the first time it is said, so the list
 //! only has to cover what should already be instant the *first* time.
@@ -16,8 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::state::{AppState, BmoState};
-use crate::tools::commands::{Catalog, DeviceKind, as_sentence};
-use crate::tools::intents::{GREETING_REPLIES, normalize};
+use crate::tools::commands::{Catalog, as_sentence};
+use crate::tools::intents::GREETING_REPLIES;
 
 /// Wait after startup, so the LLM warm-up and the first real requests go
 /// first.
@@ -47,40 +46,8 @@ pub fn phrases(catalog: &Catalog) -> Vec<String> {
         push((*reply).to_string());
     }
     for scene in &catalog.scenes {
-        match &scene.reply {
-            Some(reply) => push(reply.clone()),
-            None => push(format!("He activado «{}».", scene.name)),
-        }
-        // "activa el modo noche" → "He activado el modo noche."
-        for name in std::iter::once(&scene.name).chain(&scene.aliases) {
-            push(format!("He activado el {name}."));
-            push(format!("He activado la {name}."));
-        }
-    }
-
-    // What "enciende el despacho" / "apaga la entrada" confirm with. The
-    // user's own article is kept in the reply, so both are warmed.
-    let mut names: Vec<String> = Vec::new();
-    for room in &catalog.rooms {
-        names.push(room.name.clone());
-        names.extend(room.aliases.iter().cloned());
-    }
-    for device in &catalog.devices {
-        names.push(device.name.clone());
-        names.extend(device.aliases.iter().cloned());
-        // "enchufe monitor" also answers to "el monitor".
-        let stripped: Vec<&str> = device.name.split_whitespace().filter(|w| DeviceKind::from_word(&normalize(w)).is_none()).collect();
-        if !stripped.is_empty() && stripped.len() < device.name.split_whitespace().count() {
-            names.push(stripped.join(" "));
-        }
-    }
-    for verb in ["He encendido", "He apagado"] {
-        for whole in ["las luces", "todas las luces", "todo", "los enchufes"] {
-            push(format!("{verb} {whole}."));
-        }
-        for name in &names {
-            push(format!("{verb} el {name}."));
-            push(format!("{verb} la {name}."));
+        if let Some(reply) = &scene.reply {
+            push(reply.clone());
         }
     }
     out
@@ -143,65 +110,20 @@ async fn wait_until_idle(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::commands::catalog::{DeviceEntry, Room, Scene};
+    use crate::tools::commands::catalog::Scene;
 
     #[test]
-    fn phrases_cover_greetings_routines_rooms_and_devices() {
+    fn phrases_are_greetings_and_routine_replies() {
         let catalog = Catalog {
-            rooms: vec![Room { name: "despacho".into(), aliases: vec!["estudio".into()] }],
-            devices: vec![DeviceEntry {
-                name: "enchufe monitor".into(),
-                aliases: vec!["pantalla".into()],
-                room: Some("despacho".into()),
-                kind: Some(DeviceKind::Plug),
-                ..DeviceEntry::default()
-            }],
             scenes: vec![
-                Scene { name: "dormir".into(), reply: Some("¡Buenas noches!".into()), ..Scene::default() },
+                Scene { name: "dormir".into(), reply: Some("¡buenas noches!".into()), ..Scene::default() },
                 Scene { name: "modo cine".into(), ..Scene::default() },
+                Scene { name: "otra".into(), reply: Some("¡Buenas noches!".into()), ..Scene::default() },
             ],
+            ..Catalog::default()
         };
         let list = phrases(&catalog);
-        for expected in [
-            GREETING_REPLIES[0],
-            "¡Buenas noches!",
-            "He activado «modo cine».",
-            "He activado el modo cine.",
-            "He encendido el despacho.",
-            "He apagado el estudio.",
-            "He encendido el monitor.",
-            "He apagado la pantalla.",
-            "He apagado las luces.",
-        ] {
-            assert!(list.iter().any(|p| p == expected), "missing «{expected}» in {list:?}");
-        }
-        let lower: Vec<String> = list.iter().map(|p| p.to_lowercase()).collect();
-        let mut unique = lower.clone();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(unique.len(), lower.len(), "no duplicates");
-    }
-
-    #[test]
-    fn phrases_match_what_control_device_says() {
-        use crate::tools::Tool;
-        use crate::tools::builtin::domotics::{ControlArgs, ControlDevice};
-        use crate::tools::commands::{ClauseMatch, ResolveContext, split_clauses};
-        let catalog = Catalog {
-            rooms: vec![Room { name: "despacho".into(), aliases: vec![] }],
-            devices: vec![DeviceEntry { name: "luz techo".into(), room: Some("despacho".into()), ..DeviceEntry::default() }],
-            scenes: vec![],
-        };
-        let ctx = ResolveContext { catalog: catalog.clone(), devices: vec![] };
-        let tool = ControlDevice::new(Arc::new(tokio::sync::RwLock::new(None)));
-        let list = phrases(&catalog);
-        for text in ["Enciende el despacho", "apaga la luz techo", "apaga las luces"] {
-            let ClauseMatch::Call(json) = tool.match_clause(&split_clauses(text).remove(0), &ctx) else {
-                panic!("«{text}» should be a command");
-            };
-            let args: ControlArgs = serde_json::from_str(&json).expect("args");
-            let spoken = as_sentence(&args.reply);
-            assert!(list.contains(&spoken), "«{spoken}» is not pre-warmed");
-        }
+        assert_eq!(list.len(), GREETING_REPLIES.len() + 1, "{list:?}");
+        assert_eq!(list.last().map(String::as_str), Some("¡buenas noches!"));
     }
 }
