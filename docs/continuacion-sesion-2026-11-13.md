@@ -50,8 +50,10 @@ Sesión del 2026-11-11 al 2026-11-13, en la rama `feature/filtro-falsos-positivo
 frases pregeneradas, órdenes tipo Alexa, rediseño web con menú lateral y
 estilo BMO, tipos de dispositivo y modelo de estancias.
 
-**Zigbee**: el dongle no aparece en `lsusb` y `bmo-zigbee2mqtt` reinicia en
-bucle. Hay que reconectarlo para que las órdenes enciendan algo de verdad.
+**Zigbee**: en pausa a propósito. Los dispositivos están vinculados a Alexa y
+el dongle está desenchufado, así que `bmo-zigbee2mqtt` reinicia en bucle. No
+hay que diagnosticarlo: la prueba con luces reales espera a que el dueño los
+vuelva a vincular.
 
 **Otros:**
 
