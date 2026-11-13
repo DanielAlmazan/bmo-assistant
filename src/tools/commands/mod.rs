@@ -920,7 +920,7 @@ mod tests {
         let Resolution::Rejected(reply) = resolve(&corpus_registry(), &corpus_ctx(), "apaga el garaje") else {
             panic!("an unknown target is rejected")
         };
-        let word = oops::INTERJECTIONS.iter().find(|w| reply.starts_with(*w));
+        let word = oops::all_exclaimed().find(|w| reply.starts_with(w.as_str()));
         assert!(word.is_some(), "{reply}");
         assert!(reply.ends_with("No sé qué es «el garaje». No he hecho nada.") || reply.ends_with("No he hecho nada."), "{reply}");
     }

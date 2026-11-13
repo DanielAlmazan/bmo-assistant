@@ -7,11 +7,15 @@ azar, nunca la misma dos veces seguidas.
 
 ### Cambios
 
-- Nuevo `tools/commands/oops.rs` con 14 exclamaciones:
+- Nuevo `tools/commands/oops.rs` con 16 exclamaciones:
   - ¡Mecachis!, ¡Jopetas!, ¡Puñeta!, ¡Jolines!, ¡Recórcholis!, ¡Córcholis!,
-    ¡Caramba!
-  - ¡Ostras!, ¡Porras!, ¡Rayos!, ¡Atiza!, ¡Cáspita!, ¡Rediez!, ¡Vaya por
-    Dios!
+    ¡Caramba!, ¡Ostras!
+  - ¡Porras!, ¡Rayos!, ¡Atiza!, ¡Cáspita!, ¡Pardiez!, ¡Vaya por Dios!,
+    ¡Santo cielo!
+  - ¡Santabárbara bendita, madre de Sanagustín! (por los Simpson)
+- En `INTERJECTIONS` las palabras van sin signos («Mecachis»).
+  `oops::exclaim` añade los `¡…!` al usarlas, y un test comprueba que
+  ninguna lleva signos que corten la frase.
 - La llevan todos los fallos de las órdenes:
   - las órdenes rechazadas («No sé qué es…», ambigüedades);
   - los dispositivos que no contestan, están desconectados o no se pueden

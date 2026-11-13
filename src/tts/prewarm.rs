@@ -46,8 +46,8 @@ pub fn phrases(catalog: &Catalog) -> Vec<String> {
     for reply in GREETING_REPLIES {
         push((*reply).to_string());
     }
-    for word in oops::INTERJECTIONS {
-        push((*word).to_string());
+    for word in oops::all_exclaimed() {
+        push(word);
     }
     push("No he hecho nada.".to_string());
     for scene in &catalog.scenes {
