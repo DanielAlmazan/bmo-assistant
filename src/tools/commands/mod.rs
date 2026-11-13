@@ -132,13 +132,13 @@ fn verb_of(normalized: &str) -> Option<Verb> {
     })
 }
 
-/// Split `message` into clauses at punctuation and at the connectors
+/// Split `message` into clauses at punctuation (`,` `;` `:` `.`) and at the connectors
 /// "y", "e", "luego", "después", "además", "también", handing the verb
 /// down to short verb-less clauses.
 pub fn split_clauses(message: &str) -> Vec<Clause> {
     let mut clauses = Vec::new();
     let mut previous_verb = None;
-    for chunk in message.split([',', ';', '.', '\n']) {
+    for chunk in message.split([',', ';', ':', '.', '\n']) {
         let mut current: Vec<&str> = Vec::new();
         let mut pieces: Vec<String> = Vec::new();
         for word in chunk.split_whitespace() {
@@ -637,7 +637,7 @@ pub async fn execute(plan: &[PlannedCall]) -> String {
             elapsed = ?started.elapsed(),
             "command executed"
         );
-        let reply = sentence(&reply);
+        let reply = as_sentence(&reply);
         if !replies.contains(&reply) {
             replies.push(reply);
         }
@@ -646,8 +646,9 @@ pub async fn execute(plan: &[PlannedCall]) -> String {
 }
 
 /// Capitalize and end with punctuation, so joined replies read (and are
-/// spoken) as separate sentences.
-fn sentence(reply: &str) -> String {
+/// spoken) as separate sentences. Public so the TTS cache can be
+/// pre-warmed with replies in exactly the form they are spoken.
+pub fn as_sentence(reply: &str) -> String {
     let reply = reply.trim();
     let mut chars = reply.chars();
     let Some(first) = chars.next() else { return String::new() };
@@ -902,9 +903,9 @@ mod tests {
 
     #[test]
     fn joined_replies_are_sentences() {
-        assert_eq!(sentence("las tres y tres de la noche"), "Las tres y tres de la noche.");
-        assert_eq!(sentence("¿Vale?"), "¿Vale?");
-        assert_eq!(sentence("  "), "");
+        assert_eq!(as_sentence("las tres y tres de la noche"), "Las tres y tres de la noche.");
+        assert_eq!(as_sentence("¿Vale?"), "¿Vale?");
+        assert_eq!(as_sentence("  "), "");
     }
 
     #[test]

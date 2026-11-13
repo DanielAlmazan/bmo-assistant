@@ -1,5 +1,49 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-13 — Caché de frases por voz (A1)
+
+BMO guarda el WAV de cada frase que sintetiza y las repetidas las sirve
+desde disco. Las respuestas predecibles se generan por adelantado. La caché
+va por voz: cuando llegue la voz entrenada de BMO, todo se regenera solo, sin
+grabar nada a mano.
+
+### Cambios
+
+- `src/tts/cache.rs`: `data/cache/tts/phrases/<voz>/<hash>.wav`.
+  - La clave es el texto, sin distinguir mayúsculas ni espacios repetidos.
+    La puntuación sí cuenta, porque cambia la entonación.
+  - El lip-sync se recalcula del WAV (microsegundos), así que nunca queda
+    desfasado.
+  - Límite de tamaño (`[tts] cache_max_mb`, 300 MB por defecto): se borran
+    primero las frases menos usadas, para que las del LLM no se acumulen.
+  - Escritura atómica. Nunca se guarda una respuesta que no sea un WAV.
+- La voz la identifica el sidecar: `/health` devuelve `voice_id` (modelo,
+  tamaño y fecha del fichero). Si cambia, la caché pasa a la carpeta de la
+  voz nueva y borra las otras. Se vuelve a consultar cada 5 minutos. Si el
+  sidecar no responde, se sintetiza sin caché.
+- `src/tts/prewarm.rs`: un minuto después de arrancar, y otra vez tras cada
+  cambio del catálogo, genera las frases predecibles. Lo hace una a una y
+  solo con BMO en reposo:
+  - Los saludos.
+  - Las respuestas de las rutinas.
+  - «He encendido / He apagado» + «el/la» + cada estancia, dispositivo y
+    alias.
+  - «las luces», «todo» y «los enchufes».
+- `main.rs` usa un único `TtsClient` clonado, para que todos compartan la
+  caché.
+- Arreglo: los dos puntos también separan cláusulas. Antes «Dime una cosa:
+  enciende la entrada» respondía «He encendido Dime una cosa la entrada.».
+
+### Medido en la Pi
+
+- La misma respuesta sintetizada pasa de 0,42–0,76 s a 0,04–0,05 s al
+  repetirse.
+- El primer precalentado hizo 23 frases en 25 s (2,7 MB).
+- Después, «Hola BMO», «apaga las luces» y «Dime una cosa: apaga la
+  entrada» salieron de la caché a la primera: 0,01–0,05 s hasta el audio.
+- La hora no se precalienta (1.440 frases que se piden como mucho una vez al
+  día): la primera vez tarda ~1 s.
+
 ## 2026-11-13 — Estancias, tipos de dispositivo, rutinas con frase y web nueva
 
 Prioridades A2–A6 del dueño. Desplegado en la Pi el mismo día con

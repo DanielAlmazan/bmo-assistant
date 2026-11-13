@@ -455,6 +455,11 @@ mod tests {
         let a = args(control("apaga todas las luces"));
         assert_eq!(a.actions, [DeviceAction { device: "luz pasillo".into(), on: false, backend: Backend::Zigbee }]);
 
+        // Lead-in text before a colon is its own clause, not part of the reply.
+        let clauses = split_clauses("Dime una cosa: enciende la luz del pasillo");
+        let found = ControlDevice::new(slot()).match_clause(&clauses[1], &ctx());
+        assert_eq!(args(found).reply, "He encendido la luz del pasillo.");
+
         let a = args(control("activa el modo noche"));
         assert_eq!(a.reply, "He activado el modo noche.");
         assert!(matches!(control("desactiva el modo noche"), ClauseMatch::Invalid(_)));

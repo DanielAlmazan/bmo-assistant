@@ -479,6 +479,11 @@ impl CatalogStore {
         }
     }
 
+    /// Receiver that sees every published change.
+    pub fn subscribe(&self) -> watch::Receiver<Catalog> {
+        self.tx.subscribe()
+    }
+
     /// Snapshot of the current catalogue.
     pub fn current(&self) -> Catalog {
         self.tx.borrow().clone()

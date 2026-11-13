@@ -69,7 +69,8 @@ faltan dos cosas:
 - Un backend wifi. Hoy los wifi son solo un esqueleto en el catálogo, y el dueño
   tiene pocos.
 
-A1 sigue sin empezar: depende de decidir cómo convivirá con la voz definitiva.
+A1 también está hecha: hay una caché de frases por voz con precalentado. Al
+cambiar a la voz de Carmen se regenera sola (ver CHANGELOG).
 
 ## Backlog priorizado
 

@@ -144,8 +144,9 @@ pub fn is_greeting(message: &str) -> bool {
 }
 
 /// In-character replies to a bare greeting. Short on purpose: TTS time
-/// grows with the length of the text.
-const GREETING_REPLIES: &[&str] = &[
+/// grows with the length of the text. Public so the TTS cache can be
+/// pre-warmed with them.
+pub const GREETING_REPLIES: &[&str] = &[
     "¡Hola! Soy BMO. ¡Qué bien que vengas a jugar conmigo!",
     "¡Hola, amigo! BMO está muy contento de verte.",
     "¡Hola! Aquí BMO, listo para la aventura. ¿Qué hacemos?",

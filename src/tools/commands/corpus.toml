@@ -300,3 +300,8 @@ expect = ["control_device luz cocina=on"]
 [[case]]
 text = "me voy a dormir pronto"
 expect = "llm"
+
+# Los dos puntos también separan: el relleno no se cuela en la respuesta.
+[[case]]
+text = "Dime una cosa: enciende la entrada"
+expect = ["control_device luz pasillo=on"]

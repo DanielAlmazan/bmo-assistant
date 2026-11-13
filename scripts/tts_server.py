@@ -170,12 +170,28 @@ def synthesize(text: str) -> bytes:
 # ── HTTP endpoints ───────────────────────────────────────────────────────────
 
 
+def voice_id() -> str:
+    """Identity of the loaded voice, for the Rust phrase cache.
+
+    BMO keeps the WAV of repeated phrases per voice id
+    (`data/cache/tts/phrases/<voice_id>/`). Including the model file's size
+    and mtime means a retrained model saved under the same name still
+    counts as a new voice, so stale audio is never served.
+    """
+    try:
+        stat = PIPER_MODEL.stat()
+        return f"piper-{PIPER_MODEL.stem}-{stat.st_size}-{int(stat.st_mtime)}"
+    except OSError:
+        return f"piper-{PIPER_MODEL.stem}"
+
+
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({
         "status": "ok",
         "model_loaded": _piper_ready,
         "model": str(PIPER_MODEL.name),
+        "voice_id": voice_id(),
     })
 
 

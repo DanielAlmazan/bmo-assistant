@@ -245,6 +245,39 @@ fn default_mqtt_client_id() -> String {
 pub struct TtsConfig {
     #[serde(default = "default_sidecar_url")]
     pub sidecar_url: String,
+    /// Keep the WAV of every synthesized phrase, per voice, and serve
+    /// repeats from disk (see `tts::cache`).
+    #[serde(default = "default_true")]
+    pub cache: bool,
+    /// Where the phrase cache lives (one folder per voice).
+    #[serde(default = "default_tts_cache_dir")]
+    pub cache_dir: PathBuf,
+    /// Size limit of the phrase cache; least recently used phrases go first.
+    #[serde(default = "default_tts_cache_max_mb")]
+    pub cache_max_mb: u64,
+}
+
+impl Default for TtsConfig {
+    fn default() -> Self {
+        Self {
+            sidecar_url: default_sidecar_url(),
+            cache: true,
+            cache_dir: default_tts_cache_dir(),
+            cache_max_mb: default_tts_cache_max_mb(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_tts_cache_dir() -> PathBuf {
+    PathBuf::from("data/cache/tts/phrases")
+}
+
+fn default_tts_cache_max_mb() -> u64 {
+    300
 }
 
 fn default_sidecar_url() -> String {

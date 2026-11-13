@@ -185,9 +185,11 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // ── TTS client ──────────────────────────────────────────────────────
+    // One client, cloned: clones share the phrase cache and its index.
     let tts = tts::TtsClient::new(config.tts.clone());
-    let tts_for_state = tts::TtsClient::new(config.tts.clone());
-    *app_state.tts.write().await = Some(tts_for_state);
+    *app_state.tts.write().await = Some(tts.clone());
+    // Fill the phrase cache with predictable replies while BMO is idle.
+    let _prewarm = tts::prewarm::spawn(app_state.clone());
 
     // ── Domotics: Zigbee2MQTT (Dongle-E) + eWeLink (ZB Bridge-U) ─────
     let _domotics = build_domotics(&config.mqtt).await;

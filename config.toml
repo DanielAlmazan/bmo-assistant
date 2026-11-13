@@ -38,6 +38,9 @@ client_id = "bmo-assistant"
 
 [tts]
 sidecar_url = "http://127.0.0.1:5005"
+# Caché de frases por voz (data/cache/tts/phrases/<voz>/). Valores por defecto:
+# cache = true
+# cache_max_mb = 300
 
 [vision]
 camera_device = "/dev/video0"
