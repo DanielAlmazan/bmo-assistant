@@ -607,6 +607,52 @@ fn clean_chat_response(response: String) -> String {
     response.replace("<|im_end|>", "").trim().to_owned()
 }
 
+/// A chat message from one WebSocket client.
+struct ChatRequest {
+    message: String,
+    /// Where the reply is heard: on the client itself or on the Pi.
+    output: ReplyOutput,
+}
+
+/// Where a web chat reply is played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyOutput {
+    /// The browser that asked plays it (`"audio":"client"`).
+    Client,
+    /// The Pi's HDMI speaker (the default, for older pages).
+    Speaker,
+}
+
+impl ReplyOutput {
+    fn from_request(data: &serde_json::Value) -> Self {
+        match data.get("audio").and_then(|value| value.as_str()) {
+            Some("client") => Self::Client,
+            _ => Self::Speaker,
+        }
+    }
+}
+
+/// Turn one [`ClientSpeech`](crate::tts::speaker::ClientSpeech) into the
+/// WebSocket frames the page expects: a `speak_audio` JSON event, followed
+/// by the WAV as a binary frame when there is audio, or a `speak_end` event.
+fn client_speech_frames(speech: crate::tts::speaker::ClientSpeech) -> Vec<Message> {
+    use crate::tts::speaker::ClientSpeech;
+    match speech {
+        ClientSpeech::Sentence { timeline, wav } => {
+            let event = timeline.to_client_event_json(wav.is_some());
+            let mut frames = vec![Message::Text(event.into())];
+            if let Some(wav) = wav {
+                frames.push(Message::Binary(Bytes::from(wav)));
+            }
+            frames
+        }
+        ClientSpeech::End { id } => {
+            let event = serde_json::json!({"type": "speak_end", "id": id}).to_string();
+            vec![Message::Text(event.into())]
+        }
+    }
+}
+
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let (mut sender, mut receiver) = socket.split();
 
@@ -616,142 +662,219 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     // Send current state
     let current = *state.bmo_state.read().await;
     let msg = serde_json::json!({"type": "state", "state": format!("{current:?}")}).to_string();
-    let _ = sender.send(Message::Text(msg.into())).await;
+    if let Err(error) = sender.send(Message::Text(msg.into())).await {
+        tracing::debug!(%error, "web client left before the first state");
+        return;
+    }
 
-    // Channel for chat responses from the receive task
+    // Chat text replies and, for replies heard on the client, its audio.
     let (tx_out, mut rx_out) = tokio::sync::mpsc::channel::<String>(32);
-    let tx_out2 = tx_out.clone();
+    let (speech_tx, mut speech_rx) =
+        tokio::sync::mpsc::channel::<crate::tts::speaker::ClientSpeech>(4);
 
-    // Forward state changes and chat responses to WebSocket
+    // Forward state changes, face events and replies to the WebSocket.
     let mut send_task = tokio::spawn(async move {
         loop {
-            tokio::select! {
+            let frames = tokio::select! {
                 Ok(new_state) = rx.recv() => {
                     let msg = serde_json::json!({"type": "state", "state": format!("{new_state:?}")}).to_string();
-                    if sender.send(Message::Text(msg.into())).await.is_err() {
-                        break;
-                    }
+                    vec![Message::Text(msg.into())]
                 }
-                Ok(event) = face_rx.recv() => {
-                    if sender.send(Message::Text(event.as_ref().into())).await.is_err() {
-                        break;
-                    }
-                }
-                Some(text) = rx_out.recv() => {
-                    if sender.send(Message::Text(text.into())).await.is_err() {
-                        break;
-                    }
+                Ok(event) = face_rx.recv() => vec![Message::Text(event.as_ref().into())],
+                Some(text) = rx_out.recv() => vec![Message::Text(text.into())],
+                Some(speech) = speech_rx.recv() => client_speech_frames(speech),
+                else => break,
+            };
+            for frame in frames {
+                if sender.send(frame).await.is_err() {
+                    return;
                 }
             }
         }
     });
 
-    // Handle incoming chat messages
-    let state2 = state.clone();
-    let recv_task = tokio::spawn(async move {
+    // Chats are answered one at a time by a worker, so the receive loop
+    // stays free to read the client's "spoken" acknowledgements.
+    let (chat_tx, mut chat_rx) = tokio::sync::mpsc::channel::<ChatRequest>(8);
+    let (ack_tx, mut ack_rx) = tokio::sync::mpsc::channel::<u64>(8);
+    let worker_state = state.clone();
+    let worker = tokio::spawn(async move {
+        let mut reply_id: u64 = 0;
+        while let Some(request) = chat_rx.recv().await {
+            reply_id += 1;
+            // Acks for earlier replies that timed out are stale now.
+            while ack_rx.try_recv().is_ok() {}
+            answer_chat(&worker_state, request, reply_id, &tx_out, &speech_tx, &mut ack_rx).await;
+        }
+    });
+
+    let mut recv_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = receiver.next().await {
-            if let Message::Text(text) = msg {
-                if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) {
-                    if data.get("action").and_then(|v| v.as_str()) == Some("chat") {
-                        if let Some(user_msg) = data.get("message").and_then(|v| v.as_str()) {
-                            // Update state to Thinking
-                            state2.set_state(BmoState::Thinking).await;
-
-                            let prepared_chat = {
-                                let llm = state2.llm.read().await;
-                                llm.as_ref().map(|handle| match handle.conv.lock() {
-                                    Ok(conversation) => Ok((
-                                        handle.engine.clone(),
-                                        conversation.system_prompt().to_string(),
-                                    )),
-                                    Err(error) => {
-                                        Err(format!("conversation lock poisoned: {error}"))
-                                    }
-                                })
-                            };
-
-                            // Speech starts with the first generated sentence;
-                            // the face stays in Thinking until audio plays.
-                            let (speech_tx, speech_rx) =
-                                tokio::sync::mpsc::unbounded_channel::<String>();
-                            let tts = state2.tts.read().await.clone();
-                            let speaker_state = state2.clone();
-                            let speaker = tokio::spawn(async move {
-                                crate::tts::speaker::speak_stream(
-                                    &speaker_state,
-                                    tts,
-                                    speech_rx,
-                                    "hdmi_stereo",
-                                    "bmo_chat",
-                                )
-                                .await
-                            });
-
-                            let response = match prepared_chat {
-                                Some(Ok((engine, system_prompt))) => {
-                                    match crate::tools::dispatch::chat_with_tools_streaming(
-                                        engine,
-                                        state2.tools.clone(),
-                                        &system_prompt,
-                                        user_msg,
-                                        &[],
-                                        speech_tx.clone(),
-                                    )
-                                    .await
-                                    {
-                                        Ok(response) => clean_chat_response(response),
-                                        Err(error) => {
-                                            let reply = format!("Error: {error}");
-                                            send_speech(&speech_tx, &reply);
-                                            reply
-                                        }
-                                    }
-                                }
-                                Some(Err(error)) => {
-                                    tracing::error!(%error, "failed to prepare web chat");
-                                    let reply = "Error interno de conversación".to_string();
-                                    send_speech(&speech_tx, &reply);
-                                    reply
-                                }
-                                None => {
-                                    let reply = "LLM no disponible".to_string();
-                                    send_speech(&speech_tx, &reply);
-                                    reply
-                                }
-                            };
-                            // Closing the channel lets the speaker finish.
-                            drop(speech_tx);
-
-                            let resp = serde_json::json!({"type": "chat", "message": response})
-                                .to_string();
-                            if tx_out2.send(resp).await.is_err() {
-                                tracing::debug!("web chat closed before the reply was sent");
-                            }
-
-                            // One reply at a time: wait until it has been spoken.
-                            match speaker.await {
-                                Ok(Ok(())) => {}
-                                Ok(Err(error)) => {
-                                    tracing::warn!("web chat reply could not be spoken: {error:#}")
-                                }
-                                Err(error) => tracing::warn!(%error, "web chat speaker task failed"),
-                            }
-                        }
+            let Message::Text(text) = msg else { continue };
+            let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            match data.get("action").and_then(|v| v.as_str()) {
+                Some("chat") => {
+                    let Some(message) = data.get("message").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let request = ChatRequest {
+                        message: message.to_string(),
+                        output: ReplyOutput::from_request(&data),
+                    };
+                    if chat_tx.send(request).await.is_err() {
+                        break;
                     }
                 }
+                Some("spoken") => {
+                    let Some(id) = data.get("id").and_then(|v| v.as_u64()) else {
+                        continue;
+                    };
+                    if let Err(error) = ack_tx.try_send(id) {
+                        tracing::warn!(%error, "dropped a web chat playback acknowledgement");
+                    }
+                }
+                _ => {}
             }
         }
     });
 
     tokio::select! {
-        _ = &mut send_task => {},
-        _ = recv_task => {},
+        _ = &mut send_task => recv_task.abort(),
+        _ = &mut recv_task => {},
+    }
+    // A reply in progress finishes (or notices the client left) on its own.
+    drop(worker);
+}
+
+/// Answer one web chat message: stream the LLM reply into speech, send the
+/// text, and wait until it has been spoken on the chosen output.
+async fn answer_chat(
+    state: &Arc<AppState>,
+    request: ChatRequest,
+    reply_id: u64,
+    tx_out: &tokio::sync::mpsc::Sender<String>,
+    client_speech: &tokio::sync::mpsc::Sender<crate::tts::speaker::ClientSpeech>,
+    acks: &mut tokio::sync::mpsc::Receiver<u64>,
+) {
+    state.set_state(BmoState::Thinking).await;
+
+    let prepared_chat = {
+        let llm = state.llm.read().await;
+        llm.as_ref().map(|handle| match handle.conv.lock() {
+            Ok(conversation) => Ok((handle.engine.clone(), conversation.system_prompt().to_string())),
+            Err(error) => Err(format!("conversation lock poisoned: {error}")),
+        })
+    };
+
+    // Speech starts with the first generated sentence; the face stays in
+    // Thinking until audio plays.
+    let (speech_tx, speech_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let tts = state.tts.read().await.clone();
+
+    let reply = async move {
+        let response = match prepared_chat {
+            Some(Ok((engine, system_prompt))) => {
+                match crate::tools::dispatch::chat_with_tools_streaming(
+                    engine,
+                    state.tools.clone(),
+                    &system_prompt,
+                    &request.message,
+                    &[],
+                    speech_tx.clone(),
+                )
+                .await
+                {
+                    Ok(response) => clean_chat_response(response),
+                    Err(error) => {
+                        let reply = format!("Error: {error}");
+                        send_speech(&speech_tx, &reply);
+                        reply
+                    }
+                }
+            }
+            Some(Err(error)) => {
+                tracing::error!(%error, "failed to prepare web chat");
+                let reply = "Error interno de conversación".to_string();
+                send_speech(&speech_tx, &reply);
+                reply
+            }
+            None => {
+                let reply = "LLM no disponible".to_string();
+                send_speech(&speech_tx, &reply);
+                reply
+            }
+        };
+        // Closing the channel lets the speaker finish.
+        drop(speech_tx);
+        let resp = serde_json::json!({"type": "chat", "message": response}).to_string();
+        if tx_out.send(resp).await.is_err() {
+            tracing::debug!("web chat closed before the reply was sent");
+        }
+    };
+
+    let speak = async {
+        match request.output {
+            ReplyOutput::Client => {
+                crate::tts::speaker::speak_stream_to_client(
+                    state,
+                    tts,
+                    speech_rx,
+                    client_speech,
+                    acks,
+                    reply_id,
+                )
+                .await
+            }
+            ReplyOutput::Speaker => {
+                crate::tts::speaker::speak_stream(state, tts, speech_rx, "hdmi_stereo", "bmo_chat")
+                    .await
+            }
+        }
+    };
+
+    // One reply at a time: this returns once it has been spoken.
+    let ((), spoken) = tokio::join!(reply, speak);
+    if let Err(error) = spoken {
+        tracing::warn!("web chat reply could not be spoken: {error:#}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_output_defaults_to_the_speaker() {
+        let client = serde_json::json!({"action": "chat", "message": "hola", "audio": "client"});
+        let bmo = serde_json::json!({"action": "chat", "message": "hola", "audio": "bmo"});
+        let old = serde_json::json!({"action": "chat", "message": "hola"});
+        assert_eq!(ReplyOutput::from_request(&client), ReplyOutput::Client);
+        assert_eq!(ReplyOutput::from_request(&bmo), ReplyOutput::Speaker);
+        assert_eq!(ReplyOutput::from_request(&old), ReplyOutput::Speaker);
+    }
+
+    #[test]
+    fn client_speech_frames_put_the_wav_after_its_timeline() {
+        use crate::tts::speaker::ClientSpeech;
+        let timeline = crate::lipsync::SpeechTimeline::from_text("Hola");
+        let frames = client_speech_frames(ClientSpeech::Sentence {
+            timeline,
+            wav: Some(vec![1, 2, 3]),
+        });
+        assert_eq!(frames.len(), 2);
+        let Message::Text(event) = &frames[0] else { panic!("text first") };
+        let event: serde_json::Value = serde_json::from_str(event.as_str()).expect("json");
+        assert_eq!(event["type"], "speak_audio");
+        assert_eq!(event["audio"], true);
+        assert!(matches!(&frames[1], Message::Binary(wav) if wav.as_ref() == [1, 2, 3]));
+
+        let frames = client_speech_frames(ClientSpeech::End { id: 4 });
+        let Message::Text(event) = &frames[0] else { panic!("text") };
+        let event: serde_json::Value = serde_json::from_str(event.as_str()).expect("json");
+        assert_eq!(event, serde_json::json!({"type": "speak_end", "id": 4}));
+    }
     use chrono::{TimeZone, Utc};
 
     fn events(count: usize) -> Vec<recording::CatEvent> {

@@ -11,7 +11,7 @@
 // and the loudness envelope of the real audio (one byte per 20 ms). The
 // face replays them against its own clock, so there is no drift.
 //
-// Public API (window.BmoFace): setState(name), speak(timeline), demo().
+// Public API (window.BmoFace): setState(name), speak(timeline, {offsetMs}), demo().
 // `?lipsync=<ms>` shifts the mouth to compensate speaker latency.
 (function () {
     'use strict';
@@ -412,10 +412,13 @@
         wake();
     }
 
-    function speak(timeline) {
+    // `options.offsetMs` replaces the default speaker latency, for audio
+    // played by this browser (whose own output latency is known).
+    function speak(timeline, options) {
         if (!timeline || !Array.isArray(timeline.visemes)) return;
+        const offset = options && Number.isFinite(options.offsetMs) ? options.offsetMs : OFFSET_MS;
         speech = {
-            t0: performance.now() + OFFSET_MS,
+            t0: performance.now() + offset,
             dur: Number(timeline.duration_ms) || 0,
             frame: Number(timeline.frame_ms) || 20,
             env: Array.isArray(timeline.env) ? Uint8Array.from(timeline.env) : new Uint8Array(0),

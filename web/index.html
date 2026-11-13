@@ -44,7 +44,141 @@
         const chatSend = document.getElementById('chat-send');
         const chatStatus = document.getElementById('chat-status');
         const bmoFace = window.BmoFace || { setState() {}, speak() {} };
+        // `?audio=bmo` keeps replies on the Pi's speaker; by default the
+        // device you chat from plays them.
+        const CLIENT_AUDIO = new URLSearchParams(location.search).get('audio') !== 'bmo';
+        // Give up on a reply that never finishes (lost speak_end).
+        const REPLY_WATCHDOG_MS = 120000;
         let ws;
+
+        // ---- Replies played on this device -----------------------------------
+        // The server sends, per sentence, a `speak_audio` event (lip-sync
+        // timeline) followed by the WAV as a binary frame, and `speak_end`
+        // after the last one. Sentences are queued gap-free on a Web Audio
+        // clock; the face starts each timeline when its audio starts. While a
+        // reply of ours is in flight the face follows this queue, not the
+        // server's global state.
+        const player = {
+            ctx: null,
+            chain: Promise.resolve(),
+            pending: null,      // timeline waiting for its binary frame
+            nextStart: 0,       // AudioContext time when the queue ends
+            active: 0,          // sentences scheduled and not yet finished
+            ended: null,        // reply id once speak_end has arrived
+            busy: false,        // a reply of ours is in flight
+            watchdog: 0,
+        };
+
+        // Must run inside a user gesture: mobile browsers only let audio
+        // start from a context created or resumed by one.
+        function unlockAudio() {
+            if (!CLIENT_AUDIO) return;
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return;
+            if (!player.ctx) {
+                player.ctx = new Ctx();
+                // A silent sample, for older iOS versions that need a sound
+                // played inside the gesture.
+                const buffer = player.ctx.createBuffer(1, 1, 22050);
+                const source = player.ctx.createBufferSource();
+                source.buffer = buffer;
+                source.connect(player.ctx.destination);
+                source.start(0);
+            }
+            if (player.ctx.state === 'suspended') {
+                player.ctx.resume().catch((error) => console.warn('audio resume failed', error));
+            }
+        }
+
+        function beginReply() {
+            player.busy = true;
+            player.ended = null;
+            player.pending = null;
+            clearTimeout(player.watchdog);
+            player.watchdog = setTimeout(finishReply, REPLY_WATCHDOG_MS);
+        }
+
+        function finishReply() {
+            clearTimeout(player.watchdog);
+            if (player.ended !== null && ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ action: 'spoken', id: player.ended }));
+            }
+            player.busy = false;
+            player.ended = null;
+            player.active = 0;
+            bmoFace.setState('idle');
+        }
+
+        function sentenceDone() {
+            player.active -= 1;
+            if (player.active > 0) return;
+            if (player.ended !== null) {
+                finishReply();
+            } else {
+                // The next sentence is still being generated.
+                bmoFace.setState('thinking');
+            }
+        }
+
+        // Play (or, without audio, just mouth) one sentence after the ones
+        // already queued.
+        async function enqueueSentence(timeline, wav) {
+            let buffer = null;
+            if (wav && player.ctx) {
+                try {
+                    buffer = await player.ctx.decodeAudioData(wav);
+                } catch (error) {
+                    console.warn('could not decode BMO audio', error);
+                }
+            }
+            player.active += 1;
+            if (!buffer) {
+                const wait = Math.max(0, (player.nextStart - (player.ctx ? player.ctx.currentTime : 0)) * 1000);
+                setTimeout(() => {
+                    bmoFace.speak(timeline);
+                    setTimeout(sentenceDone, Number(timeline.duration_ms) || 0);
+                }, wait);
+                return;
+            }
+            const ctx = player.ctx;
+            const start = Math.max(ctx.currentTime + 0.02, player.nextStart);
+            const source = ctx.createBufferSource();
+            source.buffer = buffer;
+            source.connect(ctx.destination);
+            source.onended = sentenceDone;
+            source.start(start);
+            player.nextStart = start + buffer.duration;
+            // The face runs on performance.now(): start it when the sound
+            // reaches the speaker.
+            const latency = (ctx.outputLatency || ctx.baseLatency || 0) * 1000;
+            const lead = (start - ctx.currentTime) * 1000;
+            setTimeout(() => bmoFace.speak(timeline, { offsetMs: latency }), Math.max(0, lead));
+        }
+
+        function onSpeakAudio(d) {
+            if (!player.busy) beginReply();
+            if (d.audio) {
+                player.pending = d;
+            } else {
+                const timeline = d;
+                player.chain = player.chain.then(() => enqueueSentence(timeline, null));
+            }
+        }
+
+        async function onAudioFrame(data) {
+            const timeline = player.pending;
+            player.pending = null;
+            if (!timeline) return;
+            const wav = data instanceof ArrayBuffer ? data : await data.arrayBuffer();
+            player.chain = player.chain.then(() => enqueueSentence(timeline, wav));
+        }
+
+        function onSpeakEnd(d) {
+            player.chain = player.chain.then(() => {
+                player.ended = d.id;
+                if (player.active === 0) finishReply();
+            });
+        }
 
         function addLog(who, text) {
             const d = document.createElement('div');
@@ -61,8 +195,10 @@
                 return;
             }
             addLog('user', t);
+            unlockAudio();
+            if (CLIENT_AUDIO) beginReply();
             bmoFace.setState('thinking');
-            ws.send(JSON.stringify({ action: 'chat', message: t }));
+            ws.send(JSON.stringify({ action: 'chat', message: t, audio: CLIENT_AUDIO ? 'client' : 'bmo' }));
             chatInput.value = '';
         }
 
@@ -98,15 +234,25 @@
             chatStatus.textContent = 'Conectando con BMO…';
             chatSend.disabled = true;
             ws = new WebSocket(WS_URL);
+            ws.binaryType = 'arraybuffer';
             ws.onopen = () => {
                 chatStatus.textContent = 'Conectado';
                 chatSend.disabled = false;
             };
             ws.onmessage = (e) => {
+                if (typeof e.data !== 'string') {
+                    onAudioFrame(e.data);
+                    return;
+                }
                 const d = JSON.parse(e.data);
                 if (d.type === 'state') {
-                    bmoFace.setState(String(d.state || '').toLowerCase());
-                } else if (d.type === 'speak') {
+                    // Our own reply drives the face from the audio queue.
+                    if (!player.busy) bmoFace.setState(String(d.state || '').toLowerCase());
+                } else if (d.type === 'speak_audio') {
+                    onSpeakAudio(d);
+                } else if (d.type === 'speak_end') {
+                    onSpeakEnd(d);
+                } else if (d.type === 'speak' && !player.busy) {
                     // Sent the moment the speaker starts: drives the lip-sync.
                     bmoFace.speak(d);
                 } else if (d.type === 'chat') {
@@ -114,6 +260,10 @@
                 }
             };
             ws.onclose = () => {
+                if (player.busy) {
+                    player.ended = null;
+                    finishReply();
+                }
                 bmoFace.setState('offline');
                 chatStatus.textContent = 'Sin conexión; reintentando…';
                 chatSend.disabled = true;

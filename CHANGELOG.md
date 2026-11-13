@@ -1,5 +1,50 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-13 — La voz del chat web suena en el dispositivo que pregunta
+
+Antes, las respuestas del chat web sonaban siempre por el HDMI de la Pi,
+aunque escribieras desde el móvil. Ahora suenan en el navegador que envía el
+mensaje.
+
+### Cambios
+
+- La página envía `"audio":"client"` en cada mensaje. Para cada frase, el
+  servidor manda un evento `speak_audio` con su sincronización labial y, a
+  continuación, el WAV en un frame binario del WebSocket. Al final manda
+  `speak_end`.
+- El navegador encola las frases sin huecos con Web Audio. La boca arranca
+  cuando suena cada frase y compensa la latencia de salida del propio
+  dispositivo. Al terminar, el navegador responde `{"action":"spoken"}`, y
+  solo entonces el estado global vuelve a Idle; si no responde, vuelve a los
+  10 s de margen.
+- Mientras dura su propia respuesta, la cara de esa pestaña sigue a su cola
+  de audio y no al estado global. Entre frases, si la siguiente aún se está
+  generando, pone cara de pensar.
+- Nada suena en la Pi ni se toma el turno del altavoz, así que un mensaje de
+  walkie-talkie puede sonar a la vez.
+- Los navegadores móviles solo permiten reproducir audio tras un gesto del
+  usuario. Por eso el contexto de audio se desbloquea al pulsar Enviar o
+  Enter.
+- `?audio=bmo` en la URL mantiene el comportamiento anterior (altavoz de la
+  Pi). Los clientes que no envían `audio`, como el benchmark, también siguen
+  sonando por el HDMI.
+- El WebSocket lee los mensajes en un bucle aparte del que contesta, para
+  poder recibir el `spoken` mientras se responde. Las respuestas siguen
+  saliendo de una en una.
+- La voz local (micrófono) y Telegram no cambian.
+
+### Verificación
+
+- 257 tests pasan, entre ellos los nuevos de `speaker::speak_stream_to_client`
+  (respuesta vacía, cliente que se va, acks antiguos) y de los frames del
+  WebSocket.
+- Probado en la Pi con un cliente WebSocket real. «Hola BMO»: el primer WAV
+  (192 KB) llega a 1,4 s y el Idle tras el ack. El chiste llega en dos frases;
+  la primera, a 4,6 s. No se lanzó ningún `pw-play` en la Pi.
+- Pendiente: escucharlo en un móvil de verdad (iOS y Android). El Chromium
+  headless de la Pi no carga hoy ninguna página http, así que no se pudo
+  probar en un navegador.
+
 ## 2026-11-12 — Latencia del chat: intenciones, voz rápida y habla por frases
 
 ### Medición inicial

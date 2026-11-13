@@ -177,14 +177,28 @@ impl SpeechTimeline {
 
     /// Serialize as the `{"type":"speak", ...}` WebSocket event.
     pub fn to_event_json(&self) -> String {
+        self.to_json("speak", None)
+    }
+
+    /// Serialize as the `{"type":"speak_audio", "audio": bool, ...}` event
+    /// sent to a web client that plays the sentence itself. When `has_audio`
+    /// is true the WAV follows as the next binary WebSocket frame.
+    pub fn to_client_event_json(&self, has_audio: bool) -> String {
+        self.to_json("speak_audio", Some(has_audio))
+    }
+
+    fn to_json(&self, kind: &str, audio: Option<bool>) -> String {
         #[derive(Serialize)]
         struct Event<'a> {
-            r#type: &'static str,
+            r#type: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            audio: Option<bool>,
             #[serde(flatten)]
             timeline: &'a SpeechTimeline,
         }
         match serde_json::to_string(&Event {
-            r#type: "speak",
+            r#type: kind,
+            audio,
             timeline: self,
         }) {
             Ok(json) => json,
@@ -192,7 +206,8 @@ impl SpeechTimeline {
                 // Only plain numbers and enums are serialized, so this cannot
                 // really fail; keep the face moving with an empty timeline.
                 tracing::warn!(%error, "lip-sync: failed to serialize timeline");
-                format!(r#"{{"type":"speak","duration_ms":{},"frame_ms":{FRAME_MS},"env":[],"visemes":[],"mood":"neutral"}}"#, self.duration_ms)
+                let audio = audio.map_or(String::new(), |audio| format!(r#","audio":{audio}"#));
+                format!(r#"{{"type":"{kind}"{audio},"duration_ms":{},"frame_ms":{FRAME_MS},"env":[],"visemes":[],"mood":"neutral"}}"#, self.duration_ms)
             }
         }
     }
@@ -753,6 +768,20 @@ mod tests {
         assert_eq!(value["type"], "speak");
         assert_eq!(value["mood"], "curious");
         assert_eq!(value["visemes"][0], serde_json::json!([0, "O"]));
+        assert!(value.get("audio").is_none());
+    }
+
+    #[test]
+    fn client_event_json_says_whether_audio_follows() {
+        let timeline = SpeechTimeline::from_text("Hola");
+        let with: serde_json::Value =
+            serde_json::from_str(&timeline.to_client_event_json(true)).expect("json");
+        assert_eq!(with["type"], "speak_audio");
+        assert_eq!(with["audio"], true);
+        assert_eq!(with["duration_ms"], timeline.duration_ms);
+        let without: serde_json::Value =
+            serde_json::from_str(&timeline.to_client_event_json(false)).expect("json");
+        assert_eq!(without["audio"], false);
     }
 
     #[test]

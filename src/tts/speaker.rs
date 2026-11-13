@@ -1,4 +1,5 @@
-//! Speak a reply on the local speaker with a synchronized face.
+//! Speak a reply with a synchronized face, on the Pi's speaker or on the
+//! web client that asked (see [`speak_stream_to_client`]).
 //!
 //! The flow is: synthesize (face stays in *Thinking*) → build the lip-sync
 //! timeline from the real WAV → start `pw-play` → publish the timeline and
@@ -216,10 +217,183 @@ async fn play(
     }
 }
 
+/// Extra time a web client gets, past the audio still queued, to report
+/// that it finished playing (download, decoding and output latency).
+const CLIENT_GRACE: Duration = Duration::from_secs(10);
+
+/// One message for a web client that plays BMO's voice itself.
+#[derive(Debug)]
+pub enum ClientSpeech {
+    /// A sentence to play: its lip-sync timeline and the WAV (`None` when
+    /// there is no TTS, so the client only mouths the text).
+    Sentence {
+        /// Lip-sync for this sentence.
+        timeline: SpeechTimeline,
+        /// Audio to play, if any.
+        wav: Option<Vec<u8>>,
+    },
+    /// No more sentences for reply `id`. The client answers with
+    /// `{"action":"spoken","id":id}` once everything has played.
+    End {
+        /// Reply number within the connection.
+        id: u64,
+    },
+}
+
+/// Speak a reply on the web client that asked for it instead of the Pi's
+/// speaker: every sentence is synthesized and sent as soon as it is ready,
+/// and the client queues, plays and lip-syncs them on its own clock.
+///
+/// The global state goes to *Speaking* with the first sentence and back to
+/// [`BmoState::Idle`] when the client acknowledges reply `id` through
+/// `acks` (or after the queued audio plus [`CLIENT_GRACE`]). The Pi's
+/// speaker lock is not taken: nothing plays here.
+pub async fn speak_stream_to_client(
+    state: &AppState,
+    tts: Option<TtsClient>,
+    sentences: tokio::sync::mpsc::UnboundedReceiver<String>,
+    client: &tokio::sync::mpsc::Sender<ClientSpeech>,
+    acks: &mut tokio::sync::mpsc::Receiver<u64>,
+    id: u64,
+) -> anyhow::Result<()> {
+    let result = speak_stream_to_client_inner(state, tts, sentences, client, acks, id).await;
+    state.set_state(BmoState::Idle).await;
+    result
+}
+
+async fn speak_stream_to_client_inner(
+    state: &AppState,
+    tts: Option<TtsClient>,
+    mut sentences: tokio::sync::mpsc::UnboundedReceiver<String>,
+    client: &tokio::sync::mpsc::Sender<ClientSpeech>,
+    acks: &mut tokio::sync::mpsc::Receiver<u64>,
+    id: u64,
+) -> anyhow::Result<()> {
+    let mut queued_ms: u64 = 0;
+    let mut first_error: Option<anyhow::Error> = None;
+    let mut started = false;
+    while let Some(sentence) = sentences.recv().await {
+        let (timeline, wav) = match &tts {
+            None => (SpeechTimeline::from_text(&sentence), None),
+            Some(tts) => match tts.synthesize(&sentence).await {
+                Ok(wav) => (SpeechTimeline::from_wav(&sentence, &wav), Some(wav)),
+                Err(error) => {
+                    tracing::warn!("sentence could not be synthesized, skipping it: {error:#}");
+                    first_error.get_or_insert(error.context("TTS synthesis failed"));
+                    continue;
+                }
+            },
+        };
+        queued_ms += u64::from(timeline.duration_ms);
+        if client.send(ClientSpeech::Sentence { timeline, wav }).await.is_err() {
+            anyhow::bail!("web client disconnected before the reply was spoken");
+        }
+        if !started {
+            started = true;
+            state.set_state(BmoState::Speaking).await;
+        }
+    }
+    // Always close the reply, even an empty one: the page holds its face
+    // until it hears this.
+    if client.send(ClientSpeech::End { id }).await.is_err() {
+        anyhow::bail!("web client disconnected before the reply was spoken");
+    }
+    if !started {
+        return first_error.map_or(Ok(()), Err);
+    }
+
+    let limit = Duration::from_millis(queued_ms) + CLIENT_GRACE;
+    let acked = tokio::time::timeout(limit, async {
+        while let Some(acked) = acks.recv().await {
+            if acked == id {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    match acked {
+        Ok(true) => {}
+        Ok(false) => anyhow::bail!("web client disconnected while playing the reply"),
+        Err(_) => anyhow::bail!("web client did not confirm playback within {limit:?}"),
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 /// Mouth the text with estimated timing when there is no audio to play.
 async fn animate_without_audio(state: &AppState, text: &str) {
     let timeline = SpeechTimeline::from_text(text);
     state.publish_face_event(timeline.to_event_json());
     state.set_state(BmoState::Speaking).await;
     tokio::time::sleep(Duration::from_millis(u64::from(timeline.duration_ms))).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    fn sentences(texts: &[&str]) -> mpsc::UnboundedReceiver<String> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        for text in texts {
+            tx.send((*text).to_string()).expect("send");
+        }
+        rx
+    }
+
+    #[tokio::test]
+    async fn client_reply_streams_sentences_then_waits_for_its_ack() {
+        let state = AppState::default();
+        let (client_tx, mut client_rx) = mpsc::channel(8);
+        let (ack_tx, mut ack_rx) = mpsc::channel(8);
+        // A stale ack from an older reply must not end this one.
+        ack_tx.send(1).await.expect("ack");
+        ack_tx.send(2).await.expect("ack");
+        let result = speak_stream_to_client(
+            &state,
+            None,
+            sentences(&["Hola.", "¿Qué tal?"]),
+            &client_tx,
+            &mut ack_rx,
+            2,
+        )
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        let mut kinds = Vec::new();
+        while let Ok(speech) = client_rx.try_recv() {
+            kinds.push(match speech {
+                ClientSpeech::Sentence { wav, .. } => {
+                    assert!(wav.is_none(), "no TTS means no audio");
+                    "sentence".to_string()
+                }
+                ClientSpeech::End { id } => format!("end {id}"),
+            });
+        }
+        assert_eq!(kinds, ["sentence", "sentence", "end 2"]);
+        assert_eq!(*state.bmo_state.read().await, BmoState::Idle);
+    }
+
+    #[tokio::test]
+    async fn empty_client_reply_still_ends() {
+        let state = AppState::default();
+        let (client_tx, mut client_rx) = mpsc::channel(8);
+        let (_ack_tx, mut ack_rx) = mpsc::channel(8);
+        let result =
+            speak_stream_to_client(&state, None, sentences(&[]), &client_tx, &mut ack_rx, 7).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert!(matches!(client_rx.try_recv(), Ok(ClientSpeech::End { id: 7 })));
+    }
+
+    #[tokio::test]
+    async fn client_that_leaves_fails_the_reply() {
+        let state = AppState::default();
+        let (client_tx, client_rx) = mpsc::channel(8);
+        drop(client_rx);
+        let (_ack_tx, mut ack_rx) = mpsc::channel(8);
+        let result =
+            speak_stream_to_client(&state, None, sentences(&["Hola."]), &client_tx, &mut ack_rx, 1)
+                .await;
+        assert!(result.is_err());
+        assert_eq!(*state.bmo_state.read().await, BmoState::Idle);
+    }
 }
