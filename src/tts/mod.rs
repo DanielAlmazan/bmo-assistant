@@ -6,6 +6,7 @@
 //! is idle.
 
 pub mod cache;
+pub mod chime;
 pub mod prewarm;
 pub mod sentences;
 pub mod speaker;

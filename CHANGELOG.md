@@ -1,5 +1,38 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Sonido de confirmación para la domótica
+
+Con la domótica en silencio, una orden por voz no daba ninguna señal. Ahora
+el `✓` suena como un «tilín» corto, al estilo del tono de Alexa.
+
+### Cambios
+
+- Nuevo `tts/chime.rs`. Son dos notas cortas que suben (do6 y sol6) con
+  onda triangular, un guiño a que BMO es una consola. Dura 0,38 s y suena
+  más bajo que la voz.
+  - Se genera en memoria la primera vez. No hay archivo que instalar ni que
+    regenerar al cambiar de voz.
+- Las tres vías de voz tocan el sonido en lugar de saltarse el `✓`:
+  - `speak` (bucle de voz);
+  - `speak_stream` (altavoz de la Pi);
+  - `speak_stream_to_client` (el móvil que chatea).
+- Mientras suena, la cara pone gesto contento con la boca cerrada
+  (`SpeechTimeline::silent`).
+- Telegram sigue mostrando solo `✓` en texto, sin nota de voz.
+- Nuevo ajuste `confirm_chime`, activado por defecto. Se cambia desde
+  `/ajustes` en la web (sección «Voz») y desde `/ajustes` en Telegram
+  (botón «🎵 Sonido de confirmación»). Apagado, el silencio es total.
+
+### Prueba en la Pi
+
+- Por el chat web, «enciende la entrada» → `✓` con un WAV de 22 050 Hz
+  mono, en 0,04 s.
+- «apaga todas las luces» → igual, 0,04 s.
+- Con el ajuste apagado, «apaga la entrada» → `✓` sin audio.
+- BMO vuelve a reposo.
+- No he probado el altavoz de la Pi para no hacer ruido de madrugada; usa la
+  misma función `play` que la voz.
+
 ## 2026-11-13 — La domótica funciona en silencio
 
 El dueño no quiere que BMO confirme las órdenes de domótica en voz alta. Solo

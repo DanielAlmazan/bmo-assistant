@@ -7,7 +7,7 @@
 //! Publishing right after the player starts is what keeps the mouth in
 //! sync; the web face only adds a small fixed output-latency offset.
 
-use super::TtsClient;
+use super::{TtsClient, chime};
 use crate::lipsync::SpeechTimeline;
 use crate::state::{AppState, BmoState};
 use std::process::Stdio;
@@ -22,6 +22,7 @@ const PLAYBACK_GRACE: Duration = Duration::from_secs(5);
 /// `cache_name` names the WAV under `data/cache/tts/` so concurrent callers
 /// do not overwrite each other's file. Without a TTS client the face still
 /// "speaks" the text with estimated timing; if synthesis fails it does not.
+/// The silent acknowledgement plays the [`chime`] instead, when enabled.
 /// Always leaves the state at [`BmoState::Idle`].
 pub async fn speak(
     state: &AppState,
@@ -43,6 +44,11 @@ async fn speak_inner(
     cache_name: &str,
 ) -> anyhow::Result<()> {
     if !super::is_speakable(text) {
+        if chime::is_ack(text) && chime_enabled(state) {
+            let audio_path = write_cache_wav(cache_name, chime::wav()).await?;
+            let _speaker = state.speaker_lock.lock().await;
+            return play(state, &audio_path, &chime::timeline(), output_device).await;
+        }
         return Ok(());
     }
     let Some(tts) = tts else {
@@ -58,37 +64,36 @@ async fn speak_inner(
         Err(error) => return Err(error.context("TTS synthesis failed")),
     };
     let timeline = SpeechTimeline::from_wav(text, &wav);
-
-    let cache_dir = std::path::Path::new("data/cache/tts");
-    tokio::fs::create_dir_all(cache_dir).await?;
-    let audio_path = cache_dir.join(format!("{cache_name}.wav"));
-    tokio::fs::write(&audio_path, &wav).await?;
+    let audio_path = write_cache_wav(cache_name, &wav).await?;
 
     // One sound at a time on the speaker (walkie-talkie included).
     let _speaker = state.speaker_lock.lock().await;
-    let mut child = tokio::process::Command::new("pw-play")
-        .args(["--target", output_device])
-        .arg(&audio_path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
+    play(state, &audio_path, &timeline, output_device).await
+}
 
-    state.publish_face_event(timeline.to_event_json());
-    state.set_state(BmoState::Speaking).await;
+/// Whether the silent acknowledgement should sound (runtime setting).
+fn chime_enabled(state: &AppState) -> bool {
+    state.settings.current().confirm_chime
+}
 
-    let limit = Duration::from_millis(u64::from(timeline.duration_ms)) + PLAYBACK_GRACE;
-    match tokio::time::timeout(limit, child.wait()).await {
-        Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(Ok(status)) => anyhow::bail!("pw-play exited with {status}"),
-        Ok(Err(error)) => Err(anyhow::Error::from(error).context("waiting for pw-play")),
-        Err(_) => {
-            if let Err(error) = child.kill().await {
-                tracing::warn!(%error, "failed to stop a stuck pw-play");
-            }
-            anyhow::bail!("pw-play did not finish within {limit:?}")
-        }
+/// Lip-sync for one clip of a reply: the chime keeps the mouth closed,
+/// speech follows its own audio.
+fn timeline_for(sentence: &str, wav: &[u8]) -> SpeechTimeline {
+    if chime::is_ack(sentence) {
+        chime::timeline()
+    } else {
+        SpeechTimeline::from_wav(sentence, wav)
     }
+}
+
+/// Write `wav` as `data/cache/tts/<cache_name>.wav`, the file `pw-play`
+/// reads.
+async fn write_cache_wav(cache_name: &str, wav: &[u8]) -> anyhow::Result<std::path::PathBuf> {
+    let cache_dir = std::path::Path::new("data/cache/tts");
+    tokio::fs::create_dir_all(cache_dir).await?;
+    let audio_path = cache_dir.join(format!("{cache_name}.wav"));
+    tokio::fs::write(&audio_path, wav).await?;
+    Ok(audio_path)
 }
 
 /// Speak a reply that arrives sentence by sentence (see
@@ -122,10 +127,15 @@ async fn speak_stream_inner(
     output_device: &str,
     cache_name: &str,
 ) -> anyhow::Result<()> {
+    let chime_on = chime_enabled(state);
     let Some(tts) = tts else {
         while let Some(sentence) = sentences.recv().await {
             if super::is_speakable(&sentence) {
                 animate_without_audio(state, &sentence).await;
+            } else if chime_on && chime::is_ack(&sentence) {
+                let audio_path = write_cache_wav(cache_name, chime::wav()).await?;
+                let _speaker = state.speaker_lock.lock().await;
+                play(state, &audio_path, &chime::timeline(), output_device).await?;
             }
         }
         return Ok(());
@@ -135,10 +145,13 @@ async fn speak_stream_inner(
     let (audio_tx, mut audio_rx) = tokio::sync::mpsc::channel::<(String, anyhow::Result<Vec<u8>>)>(1);
     let synth = tokio::spawn(async move {
         while let Some(sentence) = sentences.recv().await {
-            if !super::is_speakable(&sentence) {
+            let wav = if super::is_speakable(&sentence) {
+                tts.synthesize(&sentence).await
+            } else if chime_on && chime::is_ack(&sentence) {
+                Ok(chime::wav().to_vec())
+            } else {
                 continue;
-            }
-            let wav = tts.synthesize(&sentence).await;
+            };
             if audio_tx.send((sentence, wav)).await.is_err() {
                 break;
             }
@@ -160,7 +173,7 @@ async fn speak_stream_inner(
                 continue;
             }
         };
-        let timeline = SpeechTimeline::from_wav(&sentence, &wav);
+        let timeline = timeline_for(&sentence, &wav);
         // The previous sentence has finished playing, so the file is free.
         tokio::fs::write(&audio_path, &wav).await?;
 
@@ -274,23 +287,28 @@ async fn speak_stream_to_client_inner(
     acks: &mut tokio::sync::mpsc::Receiver<u64>,
     id: u64,
 ) -> anyhow::Result<()> {
+    let chime_on = chime_enabled(state);
     let mut queued_ms: u64 = 0;
     let mut first_error: Option<anyhow::Error> = None;
     let mut started = false;
     while let Some(sentence) = sentences.recv().await {
-        if !super::is_speakable(&sentence) {
-            continue;
-        }
-        let (timeline, wav) = match &tts {
-            None => (SpeechTimeline::from_text(&sentence), None),
-            Some(tts) => match tts.synthesize(&sentence).await {
-                Ok(wav) => (SpeechTimeline::from_wav(&sentence, &wav), Some(wav)),
-                Err(error) => {
-                    tracing::warn!("sentence could not be synthesized, skipping it: {error:#}");
-                    first_error.get_or_insert(error.context("TTS synthesis failed"));
-                    continue;
-                }
-            },
+        let (timeline, wav) = if !super::is_speakable(&sentence) {
+            if !(chime_on && chime::is_ack(&sentence)) {
+                continue;
+            }
+            (chime::timeline(), Some(chime::wav().to_vec()))
+        } else {
+            match &tts {
+                None => (SpeechTimeline::from_text(&sentence), None),
+                Some(tts) => match tts.synthesize(&sentence).await {
+                    Ok(wav) => (SpeechTimeline::from_wav(&sentence, &wav), Some(wav)),
+                    Err(error) => {
+                        tracing::warn!("sentence could not be synthesized, skipping it: {error:#}");
+                        first_error.get_or_insert(error.context("TTS synthesis failed"));
+                        continue;
+                    }
+                },
+            }
         };
         queued_ms += u64::from(timeline.duration_ms);
         if client.send(ClientSpeech::Sentence { timeline, wav }).await.is_err() {
@@ -390,6 +408,57 @@ mod tests {
             speak_stream_to_client(&state, None, sentences(&[]), &client_tx, &mut ack_rx, 7).await;
         assert!(result.is_ok(), "{result:?}");
         assert!(matches!(client_rx.try_recv(), Ok(ClientSpeech::End { id: 7 })));
+    }
+
+    /// State with default settings (chime on) unless `chime` is false;
+    /// never reads the real `data/settings.json`.
+    async fn state_with_chime(chime: bool) -> (AppState, std::path::PathBuf) {
+        use crate::settings::{SettingsPatch, SettingsStore};
+        let dir = std::env::temp_dir().join(format!("bmo-chime-test-{}", uuid::Uuid::new_v4()));
+        let store = SettingsStore::load(dir.join("settings.json"));
+        if !chime {
+            let patch = SettingsPatch { confirm_chime: Some(false), ..SettingsPatch::default() };
+            store.update(&patch).await.expect("valid patch");
+        }
+        let state = AppState::with_tools(
+            std::sync::Arc::new(crate::tools::ToolRegistry::new()),
+            std::sync::Arc::new(store),
+        );
+        (state, dir)
+    }
+
+    #[tokio::test]
+    async fn silent_ack_reaches_the_client_as_a_chime() {
+        let (state, dir) = state_with_chime(true).await;
+        let (client_tx, mut client_rx) = mpsc::channel(8);
+        let (ack_tx, mut ack_rx) = mpsc::channel(8);
+        ack_tx.send(3).await.expect("ack");
+        let result =
+            speak_stream_to_client(&state, None, sentences(&["✓"]), &client_tx, &mut ack_rx, 3)
+                .await;
+        assert!(result.is_ok(), "{result:?}");
+        match client_rx.try_recv() {
+            Ok(ClientSpeech::Sentence { timeline, wav }) => {
+                assert_eq!(wav.as_deref(), Some(chime::wav()));
+                assert_eq!(timeline.visemes, vec![(0, crate::lipsync::Viseme::Rest)]);
+            }
+            other => panic!("expected the chime, got {other:?}"),
+        }
+        assert!(matches!(client_rx.try_recv(), Ok(ClientSpeech::End { id: 3 })));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn silent_ack_stays_silent_with_the_chime_off() {
+        let (state, dir) = state_with_chime(false).await;
+        let (client_tx, mut client_rx) = mpsc::channel(8);
+        let (_ack_tx, mut ack_rx) = mpsc::channel(8);
+        let result =
+            speak_stream_to_client(&state, None, sentences(&["✓"]), &client_tx, &mut ack_rx, 4)
+                .await;
+        assert!(result.is_ok(), "{result:?}");
+        assert!(matches!(client_rx.try_recv(), Ok(ClientSpeech::End { id: 4 })));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

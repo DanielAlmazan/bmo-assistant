@@ -115,6 +115,10 @@ pub struct RuntimeSettings {
     pub alert_schedule: AlertSchedule,
     /// Minimum minutes between two alerts; `0` disables the cooldown.
     pub alert_cooldown_minutes: u32,
+    /// Play a short chime when a command succeeds silently (device
+    /// orders say nothing, see [`crate::tts::chime`]). Off means total
+    /// silence.
+    pub confirm_chime: bool,
 }
 
 impl Default for RuntimeSettings {
@@ -126,6 +130,7 @@ impl Default for RuntimeSettings {
             cat_alerts: true,
             alert_schedule: AlertSchedule::default(),
             alert_cooldown_minutes: 0,
+            confirm_chime: true,
         }
     }
 }
@@ -174,6 +179,9 @@ impl RuntimeSettings {
         if let Some(value) = patch.alert_cooldown_minutes {
             next.alert_cooldown_minutes = value;
         }
+        if let Some(value) = patch.confirm_chime {
+            next.confirm_chime = value;
+        }
         next
     }
 }
@@ -188,6 +196,7 @@ pub struct SettingsPatch {
     pub cat_alerts: Option<bool>,
     pub alert_schedule: Option<AlertSchedule>,
     pub alert_cooldown_minutes: Option<u32>,
+    pub confirm_chime: Option<bool>,
 }
 
 /// Outcome of [`alert_decision`].
@@ -438,6 +447,7 @@ mod tests {
         assert_eq!(settings.cat_min_confidence_percent, 60);
         assert!(settings.ignore_cats_on_person);
         assert_eq!(settings.alert_cooldown_minutes, 10);
+        assert!(settings.confirm_chime, "the chime is on unless switched off");
     }
 
     #[test]

@@ -157,6 +157,19 @@ impl SpeechTimeline {
         }
     }
 
+    /// A timeline that keeps the mouth closed for `duration_ms` while the
+    /// face shows `mood`: for sounds that are not speech (the confirmation
+    /// chime).
+    pub fn silent(duration_ms: u32, mood: Mood) -> Self {
+        Self {
+            duration_ms,
+            frame_ms: FRAME_MS,
+            env: Vec::new(),
+            visemes: vec![(0, Viseme::Rest)],
+            mood,
+        }
+    }
+
     fn from_envelope(text: &str, envelope: &Envelope) -> Self {
         let phrases = spanish_phrases(text);
         let mut segments = envelope.voiced_segments();

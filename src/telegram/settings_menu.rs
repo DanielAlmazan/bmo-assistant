@@ -155,6 +155,7 @@ pub fn callback_patch(data: &str, current: &RuntimeSettings) -> Option<SettingsP
         }
         "personas" => patch.ignore_cats_on_person = Some(!current.ignore_cats_on_person),
         "avisos" => patch.cat_alerts = Some(!current.cat_alerts),
+        "sonido" => patch.confirm_chime = Some(!current.confirm_chime),
         "horario" => {
             patch.alert_schedule = Some(AlertSchedule {
                 enabled: !current.alert_schedule.enabled,
@@ -220,13 +221,15 @@ pub fn summary_text(settings: &RuntimeSettings, vision_available: bool) -> Strin
          🧍 Ignorar gatos sobre personas: {}\n\
          🔔 Avisos por Telegram: {}\n\
          🕘 Horario de avisos: {}\n\
-         ⏱ Mínimo entre avisos: {}",
+         ⏱ Mínimo entre avisos: {}\n\
+         🎵 Sonido de confirmación: {}",
         on_off(settings.cat_detection),
         settings.cat_min_confidence_percent,
         on_off(settings.ignore_cats_on_person),
         on_off(settings.cat_alerts),
         schedule_label(&settings.alert_schedule),
         cooldown_label(settings.alert_cooldown_minutes),
+        on_off(settings.confirm_chime),
     );
     if !vision_available {
         text.push_str(
@@ -283,6 +286,10 @@ pub fn keyboard(settings: &RuntimeSettings) -> InlineKeyboardMarkup {
                 cooldown_label(settings.alert_cooldown_minutes)
             ),
             "intervalo",
+        )],
+        vec![button(
+            format!("🎵 Sonido de confirmación: {}", on_off(settings.confirm_chime)),
+            "sonido",
         )],
     ])
 }
@@ -385,6 +392,10 @@ mod tests {
         );
         assert_eq!(
             callback_patch("ajustes:avisos", &current).and_then(|patch| patch.cat_alerts),
+            Some(false)
+        );
+        assert_eq!(
+            callback_patch("ajustes:sonido", &current).and_then(|patch| patch.confirm_chime),
             Some(false)
         );
         assert_eq!(

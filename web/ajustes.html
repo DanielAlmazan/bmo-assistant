@@ -12,7 +12,7 @@
 <body>
 <main>
   <h1>Ajustes</h1>
-  <p class="lead">Lo que hace BMO cuando ve a los gatos. Los cambios se aplican al momento, sin reiniciar.</p>
+  <p class="lead">Lo que hace BMO cuando ve a los gatos y cómo te confirma las órdenes. Los cambios se aplican al momento, sin reiniciar.</p>
   <p id="vision-warning" class="notice warn" hidden>La visión no está en marcha (desactivada en <code>config.toml</code> o detenida). Los ajustes se guardan, pero no tendrán efecto hasta que arranque.</p>
 
   <section>
@@ -68,11 +68,19 @@
     </div>
   </section>
 
+  <section>
+    <h2 class="dot dot-blue">Voz</h2>
+    <div class="row">
+      <label for="confirm_chime">Sonido de confirmación<span class="hint">Cuando una orden de domótica sale bien, BMO no habla: suena un «tilín» corto. Apagado, silencio total. Las rutinas con respuesta la dicen igual.</span></label>
+      <span class="switch"><input type="checkbox" id="confirm_chime"><span></span></span>
+    </div>
+  </section>
+
   <p id="status" class="status" role="status">Cargando…</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const fields = ['cat_detection','cat_confidence','ignore_on_person','cat_alerts','schedule_enabled','schedule_start','schedule_end','cooldown'];
+const fields = ['cat_detection','cat_confidence','ignore_on_person','cat_alerts','schedule_enabled','schedule_start','schedule_end','cooldown','confirm_chime'];
 const status = $('status');
 
 function setStatus(text, error = false) {
@@ -101,6 +109,7 @@ function render({settings, vision_available}) {
   $('schedule_start').value = settings.alert_schedule.start;
   $('schedule_end').value = settings.alert_schedule.end;
   setSelect($('cooldown'), settings.alert_cooldown_minutes, value => `${value} min`);
+  $('confirm_chime').checked = settings.confirm_chime;
   const alertsOff = !settings.cat_alerts;
   $('schedule_enabled').disabled = alertsOff;
   $('cooldown').disabled = alertsOff;
@@ -136,7 +145,7 @@ async function save(patch) {
     await load();
     return;
   } finally {
-    ['cat_detection','cat_alerts'].forEach(id => $(id).disabled = false);
+    ['cat_detection','cat_alerts','confirm_chime'].forEach(id => $(id).disabled = false);
   }
 }
 
@@ -156,6 +165,7 @@ $('schedule_enabled').addEventListener('change', () => save(schedulePatch()));
 $('schedule_start').addEventListener('change', () => save(schedulePatch()));
 $('schedule_end').addEventListener('change', () => save(schedulePatch()));
 $('cooldown').addEventListener('change', e => save({alert_cooldown_minutes: Number(e.target.value)}));
+$('confirm_chime').addEventListener('change', e => save({confirm_chime: e.target.checked}));
 load();
 </script>
 <script src="/nav.js" defer></script>
