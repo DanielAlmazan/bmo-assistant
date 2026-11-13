@@ -60,7 +60,9 @@ mensaje.
   Queda en el log como `web client could not play the reply audio`.
 - Cada mensaje del chat web registra en el log su salida (`Client` o
   `Speaker`).
-- Pendiente: escucharlo en un móvil de verdad (iOS y Android). El Chromium
+- Verificado en el móvil el 2026-11-13: la respuesta suena en el teléfono y
+  el log registra `output=Client` y `played=1`. Solo se ha probado un móvil;
+  falta comprobar la otra plataforma (iOS o Android). El Chromium
   headless de la Pi no carga hoy ninguna página http, así que no se pudo
   probar en un navegador.
 
