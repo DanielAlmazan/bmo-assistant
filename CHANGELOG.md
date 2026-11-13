@@ -1,5 +1,50 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Las órdenes Zigbee esperan a que el dispositivo conteste
+
+Antes el `✓` salía en cuanto la orden se enviaba por MQTT, aunque no hubiera
+nadie escuchando. Ahora «hecho» quiere decir que el dispositivo ha
+contestado.
+
+### Cambios
+
+- Todas las órdenes de una frase o rutina salen de golpe. Después BMO espera
+  a que cada dispositivo publique su nuevo estado en `zigbee2mqtt/<nombre>`,
+  todos a la vez y como mucho 3 s (`domotics::CONFIRM_TIMEOUT`).
+  - Responde en cuanto contesta el último. Diez luces tardan lo mismo que
+    una.
+  - Los wifi también van en paralelo.
+- Mandar las órdenes en paralelo no ahorra nada. Publicar en MQTT tarda
+  menos de un milisegundo por dispositivo, y antes ya se respondía después
+  de enviarlas todas. Lo que se gana es saber si el dispositivo ha cambiado
+  de verdad.
+- Si zigbee2mqtt está parado (`zigbee2mqtt/bridge/state` retenido) o el
+  broker no responde, BMO avisa al momento sin esperar: «No he podido
+  llegar a «luz pasillo»: el Zigbee no está en marcha ahora mismo.».
+- Si algún dispositivo falla, cada problema se dice con una frase propia:
+  - «X no me ha contestado.»
+  - «X está desconectado.» (si zigbee2mqtt tiene la disponibilidad
+    activada)
+  - «No he podido cambiar X.»
+  - Si al menos uno funcionó, la respuesta de la rutina se dice igual,
+    antes de los problemas.
+- El bucle MQTT ya no muere si se cae el broker: se reconecta cada 2 s y se
+  vuelve a suscribir. Antes, una caída de mosquitto dejaba a BMO sin
+  estados hasta reiniciarlo.
+- `Domotics::set` pasa a ser `Domotics::set_many`. Con los dos backends,
+  lo que Zigbee no consigue se reintenta por eWeLink, como antes.
+
+### Prueba en la Pi
+
+Por el chat web, con una bombilla simulada por MQTT que contesta a los
+300 ms:
+
+- Con zigbee2mqtt parado (lo normal ahora): aviso en 1,2 s, voz incluida.
+- Con la bombilla contestando: `✓` y sonido en 0,31 s.
+- Sin respuesta: ««luz pasillo» no me ha contestado.» a los 3,6 s.
+- Después se dejó el `bridge/state` retenido como estaba (`offline`).
+- Queda probarlo con dispositivos reales cuando vuelvan de Alexa.
+
 ## 2026-11-14 — Sonido de confirmación para la domótica
 
 Con la domótica en silencio, una orden por voz no daba ninguna señal. Ahora

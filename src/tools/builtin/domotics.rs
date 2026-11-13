@@ -13,6 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::domotics::{CONFIRM_TIMEOUT, SetError};
 use crate::tools::commands::{Backend, Clause, ClauseMatch, DomoticsSlot, ResolveContext, Target, Verb};
 use crate::tools::intents::normalize;
 use crate::tools::{Tool, ToolError};
@@ -198,22 +199,31 @@ impl Tool for ControlDevice {
             return Ok(wifi_pending_reply(done, &skipped));
         }
         let domotics = domotics.ok_or_else(|| fail(anyhow::anyhow!("domotics is not connected")))?;
-        let mut failed = Vec::new();
-        for action in runnable {
-            let result = match action.backend {
-                Backend::Zigbee => domotics.set(&action.device, action.on).await,
-                Backend::Wifi => domotics.set_wifi(&action.device, action.on).await,
-            };
+        // Every order goes out at once: Zigbee ones in one batch that waits
+        // for the devices to confirm, Wi-Fi ones side by side.
+        let orders = |backend: Backend| -> Vec<(String, bool)> {
+            runnable
+                .iter()
+                .filter(|a| a.backend == backend)
+                .map(|a| (a.device.clone(), a.on))
+                .collect()
+        };
+        let (zigbee, wifi) = (orders(Backend::Zigbee), orders(Backend::Wifi));
+        let (zigbee_results, wifi_results) = tokio::join!(
+            domotics.set_many(&zigbee, CONFIRM_TIMEOUT),
+            futures::future::join_all(wifi.iter().map(|(name, on)| {
+                let domotics = domotics.clone();
+                async move { (name.clone(), domotics.set_wifi(name, *on).await.map_err(SetError::Failed)) }
+            })),
+        );
+        let results: Vec<(String, Result<(), SetError>)> =
+            zigbee_results.into_iter().chain(wifi_results).collect();
+        for (device, result) in &results {
             if let Err(error) = result {
-                tracing::warn!(device = %action.device, "device command failed: {error:#}");
-                failed.push(action.device.clone());
+                tracing::warn!(%device, "device command failed: {error:#}");
             }
         }
-        if failed.is_empty() {
-            Ok(wifi_pending_reply(done, &skipped))
-        } else {
-            Err(fail(anyhow::anyhow!("failed devices: {}", failed.join(", "))))
-        }
+        Ok(outcome_reply(done, &skipped, &results))
     }
 
     fn user_facing_summary(&self, _user_message: &str, result: &str) -> Option<String> {
@@ -234,6 +244,50 @@ fn quoted_list(names: &[String]) -> String {
 /// What `control_device` says after running: `done` (a routine's own
 /// reply, if any), plus a note on Wi-Fi devices skipped for lack of a
 /// backend. Empty when there is nothing to say.
+/// Reply once every order has run: the routine's reply (only if at least
+/// one device did switch), the Wi-Fi note, and one sentence per kind of
+/// problem. Empty when everything went well and there is nothing to say.
+pub fn outcome_reply(
+    done: Option<&str>,
+    skipped: &[String],
+    results: &[(String, Result<(), SetError>)],
+) -> String {
+    let names = |pick: fn(&SetError) -> bool| -> Vec<String> {
+        results
+            .iter()
+            .filter(|(_, r)| r.as_ref().err().is_some_and(pick))
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    let unreachable = names(|e| matches!(e, SetError::Unreachable));
+    let offline = names(|e| matches!(e, SetError::Offline));
+    let silent = names(|e| matches!(e, SetError::NoReply(_)));
+    let failed = names(|e| matches!(e, SetError::Failed(_)));
+    let plural = |list: &[String], one: &str, many: &str| {
+        format!("{} {}", quoted_list(list), if list.len() == 1 { one } else { many })
+    };
+
+    let any_ok = results.iter().any(|(_, r)| r.is_ok());
+    let mut parts = vec![wifi_pending_reply(done.filter(|_| any_ok || results.is_empty()), skipped)];
+    if !unreachable.is_empty() {
+        parts.push(format!(
+            "No he podido llegar a {}: el Zigbee no está en marcha ahora mismo.",
+            quoted_list(&unreachable)
+        ));
+    }
+    if !offline.is_empty() {
+        parts.push(plural(&offline, "está desconectado.", "están desconectados."));
+    }
+    if !silent.is_empty() {
+        parts.push(plural(&silent, "no me ha contestado.", "no me han contestado."));
+    }
+    if !failed.is_empty() {
+        parts.push(format!("No he podido cambiar {}.", quoted_list(&failed)));
+    }
+    parts.retain(|p| !p.is_empty());
+    parts.join(" ")
+}
+
 pub fn wifi_pending_reply(done: Option<&str>, skipped: &[String]) -> String {
     match (done, skipped.is_empty()) {
         (None, true) => String::new(),
@@ -475,6 +529,46 @@ mod tests {
         assert!(matches!(control("desactiva el modo noche"), ClauseMatch::Invalid(_)));
         assert_eq!(control("enciende la cocina"), ClauseMatch::NoMatch);
         assert_eq!(control("la luz del pasillo"), ClauseMatch::NoMatch);
+    }
+
+    #[test]
+    fn outcome_names_each_kind_of_problem() {
+        let ok = |n: &str| (n.to_string(), Ok(()));
+        let err = |n: &str, e: SetError| (n.to_string(), Err(e));
+        let wait = std::time::Duration::from_secs(3);
+        // All good: the routine's reply, or silence.
+        assert_eq!(outcome_reply(Some("¡Buenas noches!"), &[], &[ok("salon"), ok("cocina")]), "¡Buenas noches!");
+        assert_eq!(outcome_reply(None, &[], &[ok("salon")]), "");
+        // Some devices fail: the reply still runs, then what went wrong.
+        assert_eq!(
+            outcome_reply(
+                Some("¡Buenas noches!"),
+                &[],
+                &[ok("salon"), err("cocina", SetError::NoReply(wait)), err("patio", SetError::Offline)]
+            ),
+            "¡Buenas noches! «patio» está desconectado. «cocina» no me ha contestado."
+        );
+        // Nothing switched: no reply pretending it worked.
+        assert_eq!(
+            outcome_reply(
+                Some("¡Buenas noches!"),
+                &[],
+                &[err("salon", SetError::Unreachable), err("cocina", SetError::Unreachable)]
+            ),
+            "No he podido llegar a «salon» y «cocina»: el Zigbee no está en marcha ahora mismo."
+        );
+        assert_eq!(
+            outcome_reply(
+                None,
+                &[],
+                &[
+                    err("a", SetError::NoReply(wait)),
+                    err("b", SetError::NoReply(wait)),
+                    err("c", SetError::Failed(anyhow::anyhow!("boom"))),
+                ]
+            ),
+            "«a» y «b» no me han contestado. No he podido cambiar «c»."
+        );
     }
 
     #[test]

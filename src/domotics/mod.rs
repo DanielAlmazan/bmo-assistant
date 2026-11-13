@@ -13,6 +13,30 @@ pub use ewelink::EwelinkClient;
 pub use zigbee2mqtt::{Device as ZigbeeDevice, ZigbeeClient};
 
 use std::sync::Arc;
+use std::time::Duration;
+
+use futures::future::join_all;
+use thiserror::Error;
+
+/// How long an order waits for its Zigbee devices to confirm.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Why one device did not end up in the requested state.
+#[derive(Debug, Error)]
+pub enum SetError {
+    /// Zigbee2MQTT or the MQTT broker is not running: nothing was sent.
+    #[error("zigbee2mqtt is not running")]
+    Unreachable,
+    /// Zigbee2MQTT reports the device as offline.
+    #[error("the device is offline")]
+    Offline,
+    /// The order was sent but the device never reported the new state.
+    #[error("no confirmation within {0:?}")]
+    NoReply(Duration),
+    /// Anything else (sending failed, unknown device, cloud error…).
+    #[error(transparent)]
+    Failed(#[from] anyhow::Error),
+}
 
 /// Unified device control interface used by the rest of bmo-ai.
 #[derive(Clone)]
@@ -42,36 +66,37 @@ impl Domotics {
         }
     }
 
-    /// Turn a device on/off by its friendly name. Tries the Zigbee
-    /// path first; on failure, falls back to eWeLink.
-    pub async fn set(&self, name: &str, on: bool) -> anyhow::Result<()> {
+    /// Turn devices on/off by friendly name, all at once, and wait (up to
+    /// `timeout`) for each Zigbee device to confirm. With both backends, a
+    /// device Zigbee could not switch is retried through eWeLink. Results
+    /// come back in the order of `orders`.
+    pub async fn set_many(
+        &self,
+        orders: &[(String, bool)],
+        timeout: Duration,
+    ) -> Vec<(String, Result<(), SetError>)> {
         match self {
-            Self::Zigbee(z) => z.set_state(name, on).await,
+            Self::Zigbee(z) => z.set_states(orders, timeout).await,
             Self::Ewelink(e) => {
-                let devices = e.list_devices().await?;
-                let dev = devices
-                    .into_iter()
-                    .find(|d| d.name == name)
-                    .ok_or_else(|| anyhow::anyhow!("device {} not found", name))?;
-                e.set_switch(&dev.id, if on { "on" } else { "off" }).await
+                join_all(orders.iter().map(|(name, on)| async move {
+                    (name.clone(), ewelink_set(e, name, *on).await.map_err(SetError::Failed))
+                }))
+                .await
             }
             Self::Both { zigbee, ewelink } => {
-                if let Err(err) = zigbee.set_state(name, on).await {
-                    tracing::warn!(
-                        "zigbee2mqtt failed for {}: {err}, falling back to ewelink",
-                        name
-                    );
-                    let devices = ewelink.list_devices().await?;
-                    let dev = devices
-                        .into_iter()
-                        .find(|d| d.name == name)
-                        .ok_or_else(|| anyhow::anyhow!("device {} not found", name))?;
-                    ewelink
-                        .set_switch(&dev.id, if on { "on" } else { "off" })
-                        .await
-                } else {
-                    Ok(())
-                }
+                let results = zigbee.set_states(orders, timeout).await;
+                join_all(results.into_iter().map(|(name, result)| async move {
+                    let Err(error) = result else { return (name, Ok(())) };
+                    let on = orders.iter().find(|(n, _)| *n == name).is_some_and(|(_, on)| *on);
+                    match ewelink_set(ewelink, &name, on).await {
+                        Ok(()) => (name, Ok(())),
+                        Err(fallback) => {
+                            tracing::warn!(device = %name, "eWeLink fallback failed too: {fallback:#}");
+                            (name, Err(error))
+                        }
+                    }
+                }))
+                .await
             }
         }
     }
@@ -91,12 +116,7 @@ impl Domotics {
             Self::Both { ewelink, .. } => ewelink,
             Self::Zigbee(_) => anyhow::bail!("no Wi-Fi backend is configured for {name}"),
         };
-        let devices = ewelink.list_devices().await?;
-        let dev = devices
-            .into_iter()
-            .find(|d| d.name == name)
-            .ok_or_else(|| anyhow::anyhow!("Wi-Fi device {name} not found"))?;
-        ewelink.set_switch(&dev.id, if on { "on" } else { "off" }).await
+        ewelink_set(ewelink, name, on).await
     }
 
     /// Devices known locally through Zigbee2MQTT, with their last state.
@@ -136,4 +156,14 @@ impl DeviceInfo {
             state: d.state,
         }
     }
+}
+
+/// Switch one device through the eWeLink cloud, by the name it has there.
+async fn ewelink_set(ewelink: &EwelinkClient, name: &str, on: bool) -> anyhow::Result<()> {
+    let devices = ewelink.list_devices().await?;
+    let dev = devices
+        .into_iter()
+        .find(|d| d.name == name)
+        .ok_or_else(|| anyhow::anyhow!("eWeLink device {name} not found"))?;
+    ewelink.set_switch(&dev.id, if on { "on" } else { "off" }).await
 }
