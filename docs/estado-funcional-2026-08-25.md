@@ -3,20 +3,23 @@
 Este documento es la referencia de estado para el repositorio. `TODO.md`
 contiene el trabajo pendiente y `CHANGELOG.md` conserva el histórico.
 
+Última revisión: **2026-11-13**. El nombre del fichero conserva la fecha del
+backlog original.
+
 ## Resumen
 
 | Área | Estado | Alcance comprobado en el código |
 | --- | --- | --- |
-| Build | Verde | `cargo check --all-targets --release` y `cargo test` pasan con 168 tests usando `llama,hailo-vision,hailo-llm`. |
-| LLM | Experimental en Hailo; CPU disponible | Hailo FC-v1 es rápido para herramientas pero no para chitchat. Cada mensaje externo es ahora una conversación independiente. |
-| Herramientas | Parcial | Solo `get_time` está registrado. FunctionGemma Q8_0 es un router opcional y probado para consultas de fecha/hora en español. |
+| Build | Verde | `cargo check --all-targets --release` y `cargo test` pasan con 257 tests usando `llama,hailo-vision,hailo-llm`. La release se compila en cruzado en `arch` (Podman), nunca en la Pi. |
+| LLM | Operativo en Hailo; CPU disponible | Producción usa `LLM_ENGINE=hailo` (FC-v1), que comparte la NPU con la visión (grupo VDevice `SHARED`). Se precalienta al arrancar y en el chat web habla por frases: el primer audio llega en 1,8–3,7 s. Cada mensaje externo es una conversación independiente. |
+| Herramientas | Parcial | Solo `get_time` está registrado. La hora, la fecha y los saludos se responden sin modelo (`tools/intents.rs`) en menos de 1,5 s. FunctionGemma Q8_0 es un router opcional. |
 | Audio local | Parcial | Captura mono/remuestreada a 16 kHz, VAD local, confirmación XVF3800 USB opcional, pausa previa a wake word, post-wake a Whisper y worker OpenWakeWord local. Falta entrenar/provisionar el ONNX y la prueba física. |
 | TTS | Operativo | Cliente Rust y sidecar Piper con `es_MX-ald-medium` (desde 2026-11-12; antes `es_AR-daniela-high`); no es una clonación de la voz de BMO. |
 | Telegram | Operativo con dependencias externas | Mensajes de texto, voz con Whisper, respuesta de texto/voz y órdenes directas Zigbee. Depende de token, red y sidecar TTS. |
 | Domótica | Parcial | Zigbee2MQTT/MQTT local integrado. eWeLink es un fallback histórico y no debe considerarse fiable. |
 | Visión | Parcial | Detecta únicamente la clase COCO `cat`, genera eventos, foto Telegram, MJPEG y catálogo. No identifica mascotas, personas ni caras. |
 | Directo y archivo | Operativo por script | `bmo_camera_recorder.sh` genera HLS y MP4 horarios con retención. |
-| Web | Parcial | Chat WebSocket, cara, directo y revisión. El botón de micrófono de `/live` reproduce un walkie-talkie; no inicia una conversación STT/LLM. |
+| Web | Parcial | Chat WebSocket, cara con sincronización labial, directo y revisión. La voz del chat suena en el dispositivo que escribe (`?audio=bmo` para el HDMI). El botón de micrófono de `/live` reproduce un walkie-talkie; no inicia una conversación STT/LLM. |
 | ESP32 / aro LED | Planificado | Dispositivo detectado, sin firmware versionado, transporte serie ni integración Rust. |
 
 ## Límites operativos conocidos

@@ -53,8 +53,9 @@ web/            — Static frontend (HTML/CSS/JS/WASM), BMO animated face, WebRT
 - Models must be compiled to `.hef` format with Hailo Dataflow Compiler (DFC).
 - **Primary use: vision** (object detection, face recognition, image classification).
 - **Experimental LLM path** (Hailo-10H NPU): `Qwen2-1.5B-Instruct-Function-Calling-v1` HEF via subprocess shim `tools/hailo-bmo-bridge/`. **~4.2 s/turn** with LLMGenerator reuse (commit a895f98). Off by default; enable with `--features hailo-llm` build flag + `LLM_ENGINE=hailo` + `HAILO_LLM_HEF=.../Qwen2-1.5B-Instruct-Function-Calling-v1.hef`. See `docs/hailo-llm-session-2026-07-09.md` for production tuning details.
-- **Production default for LLM**: CPU `Qwen 2.5-3B Q4_K M` via llama-cli subprocess. Hailo LLM kept as `--features hailo-llm` opt-in. See `docs/hailo-llm-plan.md` for the production decision path (FC-v1 was triaged and its chitchat-quality ceiling was documented; CPU 3B is recommended unless latency < 4 s matters more than conversation coherence).
+- **What production runs (2026-11)**: `LLM_ENGINE=hailo` with FC-v1. With streaming, intents and pre-warm, the first audio for free chat arrives in 1.8–3.7 s (see CHANGELOG 2026-11-12). The CPU `Qwen 2.5-3B Q4_K M` engine (llama-cli subprocess) is still available as the higher-quality, slower option. Historical note: Hailo LLM kept as `--features hailo-llm` opt-in. See `docs/hailo-llm-plan.md` for the production decision path (FC-v1 was triaged and its chitchat-quality ceiling was documented; CPU 3B is recommended unless latency < 4 s matters more than conversation coherence).
 - TTS runs on CPU (Python sidecar).
+- **Sharing the NPU between processes**: vision (`hailonet` in GStreamer) and the LLM bridge run in different processes. Without the HailoRT service this only works if every process opens the VDevice with the same `group_id` (`"SHARED"`, constants `config::HAILO_VDEVICE_GROUP` and `vision::hailo::VDEVICE_GROUP`, passed to the bridge as `HAILO_BMO_VDEVICE_GROUP`) and ROUND_ROBIN scheduling. The default "UNIQUE" group is exclusive: the second process fails with `HAILO_OUT_OF_PHYSICAL_DEVICES`. Any new NPU consumer must join the same group.
 - **Current status**: HailoRT 5.3.0 installed. Module `hailo1x_pci`, device `/dev/h1x-0`, firmware 5.3.0. Python bindings in `scripts/tts_venv` (Python 3.13 venv). Model Zoo GenAI 5.3.0 installed. Firmware path: `/lib/firmware/hailo/hailo10h/`.
 
 ### Python sidecar mandatory for TTS
@@ -104,7 +105,8 @@ web/            — Static frontend (HTML/CSS/JS/WASM), BMO animated face, WebRT
 
 ### Web UI
 - Frontend served as static files from `web/` via Axum.
-- BMO face: CSS/SVG animated character that reacts to states (idle, listening, speaking, thinking).
+- BMO face: `web/face.js`, a single inline parametric SVG driven by `requestAnimationFrame` (the loop stops when nothing moves). It covers states (idle, listening, thinking, speaking, offline) and lip-sync: the server sends a `speak` event with 12 Spanish visemes and the loudness envelope of the real Piper WAV (`src/lipsync.rs`). `web/app.js` and `web/faces/Rosto-*.svg` are the old image-swap face and are no longer loaded.
+- Web chat replies play on the device that sent the message (`"audio":"client"` → `speak_audio` + binary WAV frames + `speak_end`, acknowledged with `spoken`); `?audio=bmo` keeps them on the Pi's HDMI speaker. Static files are served with `Cache-Control: no-cache` so phones don't keep an old client.
 - Web mic: WebRTC or MediaRecorder API → stream audio to backend via WebSocket.
 - Telegram bot: teloxide, separate Tokio task.
 
