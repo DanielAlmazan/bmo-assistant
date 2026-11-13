@@ -543,7 +543,11 @@ pub async fn chat_with_tools_streaming(
     };
 
     if let Some(reply) = deterministic_reply(&registry, user_message).await {
-        send(&reply);
+        // Sentence by sentence, so a cached opener ("¡Mecachis!") plays
+        // while the rest is synthesized.
+        for sentence in crate::tts::sentences::split_all(&reply) {
+            send(&sentence);
+        }
         return Ok(reply);
     }
     if !registry.model_tool_names().is_empty() {

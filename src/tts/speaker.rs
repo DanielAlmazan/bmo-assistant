@@ -19,11 +19,15 @@ const PLAYBACK_GRACE: Duration = Duration::from_secs(5);
 /// Synthesize `text`, play it on `output_device` (a PipeWire target such as
 /// `hdmi_stereo`) and drive the web face while it plays.
 ///
-/// `cache_name` names the WAV under `data/cache/tts/` so concurrent callers
-/// do not overwrite each other's file. Without a TTS client the face still
-/// "speaks" the text with estimated timing; if synthesis fails it does not.
-/// The silent acknowledgement plays the [`chime`] instead, when enabled.
-/// Always leaves the state at [`BmoState::Idle`].
+/// The text is split into sentences and spoken like a streamed reply (see
+/// [`speak_stream`]): each sentence is synthesized and cached on its own,
+/// so a fixed opener ("¡Mecachis!") plays from the phrase cache while the
+/// rest is synthesized. `cache_name` names the WAV under `data/cache/tts/`
+/// so concurrent callers do not overwrite each other's file. Without a TTS
+/// client the face still "speaks" the text with estimated timing; a
+/// sentence that fails to synthesize is skipped. The silent
+/// acknowledgement plays the [`chime`] instead, when enabled. Always
+/// leaves the state at [`BmoState::Idle`].
 pub async fn speak(
     state: &AppState,
     tts: Option<&TtsClient>,
@@ -31,44 +35,15 @@ pub async fn speak(
     output_device: &str,
     cache_name: &str,
 ) -> anyhow::Result<()> {
-    let result = speak_inner(state, tts, text, output_device, cache_name).await;
-    state.set_state(BmoState::Idle).await;
-    result
-}
-
-async fn speak_inner(
-    state: &AppState,
-    tts: Option<&TtsClient>,
-    text: &str,
-    output_device: &str,
-    cache_name: &str,
-) -> anyhow::Result<()> {
-    if !super::is_speakable(text) {
-        if chime::is_ack(text) && chime_enabled(state) {
-            let audio_path = write_cache_wav(cache_name, chime::wav()).await?;
-            let _speaker = state.speaker_lock.lock().await;
-            return play(state, &audio_path, &chime::timeline(), output_device).await;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    for sentence in super::sentences::split_all(text) {
+        // The receiver lives until `speak_stream` returns.
+        if tx.send(sentence).is_err() {
+            break;
         }
-        return Ok(());
     }
-    let Some(tts) = tts else {
-        animate_without_audio(state, text).await;
-        return Ok(());
-    };
-
-    let wav = match tts.synthesize(text).await {
-        Ok(wav) => wav,
-        // No audio means no lip-sync: a mouth moving in silence looks
-        // broken, so the face just goes back to Idle (the text is already
-        // in the chat).
-        Err(error) => return Err(error.context("TTS synthesis failed")),
-    };
-    let timeline = SpeechTimeline::from_wav(text, &wav);
-    let audio_path = write_cache_wav(cache_name, &wav).await?;
-
-    // One sound at a time on the speaker (walkie-talkie included).
-    let _speaker = state.speaker_lock.lock().await;
-    play(state, &audio_path, &timeline, output_device).await
+    drop(tx);
+    speak_stream(state, tts.cloned(), rx, output_device, cache_name).await
 }
 
 /// Whether the silent acknowledgement should sound (runtime setting).

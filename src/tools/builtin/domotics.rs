@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domotics::{CONFIRM_TIMEOUT, SetError};
+use crate::tools::commands::oops;
 use crate::tools::commands::{Backend, Clause, ClauseMatch, DomoticsSlot, ResolveContext, Target, Verb};
 use crate::tools::intents::normalize;
 use crate::tools::{Tool, ToolError};
@@ -270,19 +271,19 @@ pub fn outcome_reply(
     let any_ok = results.iter().any(|(_, r)| r.is_ok());
     let mut parts = vec![wifi_pending_reply(done.filter(|_| any_ok || results.is_empty()), skipped)];
     if !unreachable.is_empty() {
-        parts.push(format!(
+        parts.push(oops::mark(&format!(
             "No he podido llegar a {}: el Zigbee no está en marcha ahora mismo.",
             quoted_list(&unreachable)
-        ));
+        )));
     }
     if !offline.is_empty() {
-        parts.push(plural(&offline, "está desconectado.", "están desconectados."));
+        parts.push(oops::mark(&plural(&offline, "está desconectado.", "están desconectados.")));
     }
     if !silent.is_empty() {
-        parts.push(plural(&silent, "no me ha contestado.", "no me han contestado."));
+        parts.push(oops::mark(&plural(&silent, "no me ha contestado.", "no me han contestado.")));
     }
     if !failed.is_empty() {
-        parts.push(format!("No he podido cambiar {}.", quoted_list(&failed)));
+        parts.push(oops::mark(&format!("No he podido cambiar {}.", quoted_list(&failed))));
     }
     parts.retain(|p| !p.is_empty());
     parts.join(" ")
@@ -293,13 +294,16 @@ pub fn wifi_pending_reply(done: Option<&str>, skipped: &[String]) -> String {
         (None, true) => String::new(),
         (Some(done), true) => done.to_string(),
         (Some(done), false) => format!(
-            "{done} {} no: los dispositivos wifi todavía no los sé controlar.",
-            quoted_list(skipped)
+            "{done} {}",
+            oops::mark(&format!(
+                "{} no: los dispositivos wifi todavía no los sé controlar.",
+                quoted_list(skipped)
+            ))
         ),
-        (None, _) => format!(
+        (None, _) => oops::mark(&format!(
             "Todavía no sé controlar {}: los dispositivos wifi aún no están conectados a BMO.",
             quoted_list(skipped)
-        ),
+        )),
     }
 }
 
@@ -448,7 +452,7 @@ pub fn status_reply(args: &StatusArgs, live: &[crate::domotics::DeviceInfo]) -> 
             Some(s) if s.eq_ignore_ascii_case("on") => "encendid",
             Some(s) if s.eq_ignore_ascii_case("off") => "apagad",
             _ => {
-                return format!("No sé cómo está {}: no me ha llegado su estado.", args.spoken);
+                return oops::mark(&format!("No sé cómo está {}: no me ha llegado su estado.", args.spoken));
             }
         };
         let ending = match (args.feminine, args.plural) {
@@ -474,6 +478,11 @@ pub fn status_reply(args: &StatusArgs, live: &[crate::domotics::DeviceInfo]) -> 
 
 #[cfg(test)]
 mod tests {
+    /// The reply without the invisible problem marks (see `oops`).
+    fn plain(text: String) -> String {
+        text.replace('\u{1}', "")
+    }
+
     use super::*;
     use crate::domotics::DeviceInfo;
     use crate::tools::commands::catalog::{Catalog, DeviceEntry, Room, Scene, SceneAction};
@@ -537,28 +546,28 @@ mod tests {
         let err = |n: &str, e: SetError| (n.to_string(), Err(e));
         let wait = std::time::Duration::from_secs(3);
         // All good: the routine's reply, or silence.
-        assert_eq!(outcome_reply(Some("¡Buenas noches!"), &[], &[ok("salon"), ok("cocina")]), "¡Buenas noches!");
-        assert_eq!(outcome_reply(None, &[], &[ok("salon")]), "");
+        assert_eq!(plain(outcome_reply(Some("¡Buenas noches!"), &[], &[ok("salon"), ok("cocina")])), "¡Buenas noches!");
+        assert_eq!(plain(outcome_reply(None, &[], &[ok("salon")])), "");
         // Some devices fail: the reply still runs, then what went wrong.
         assert_eq!(
-            outcome_reply(
+            plain(outcome_reply(
                 Some("¡Buenas noches!"),
                 &[],
                 &[ok("salon"), err("cocina", SetError::NoReply(wait)), err("patio", SetError::Offline)]
-            ),
+            )),
             "¡Buenas noches! «patio» está desconectado. «cocina» no me ha contestado."
         );
         // Nothing switched: no reply pretending it worked.
         assert_eq!(
-            outcome_reply(
+            plain(outcome_reply(
                 Some("¡Buenas noches!"),
                 &[],
                 &[err("salon", SetError::Unreachable), err("cocina", SetError::Unreachable)]
-            ),
+            )),
             "No he podido llegar a «salon» y «cocina»: el Zigbee no está en marcha ahora mismo."
         );
         assert_eq!(
-            outcome_reply(
+            plain(outcome_reply(
                 None,
                 &[],
                 &[
@@ -566,7 +575,7 @@ mod tests {
                     err("b", SetError::NoReply(wait)),
                     err("c", SetError::Failed(anyhow::anyhow!("boom"))),
                 ]
-            ),
+            )),
             "«a» y «b» no me han contestado. No he podido cambiar «c»."
         );
     }
@@ -575,11 +584,11 @@ mod tests {
     fn wifi_devices_without_a_backend_are_explained() {
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            wifi_pending_reply(None, &names(&["enchufe monitor"])),
+            plain(wifi_pending_reply(None, &names(&["enchufe monitor"]))),
             "Todavía no sé controlar «enchufe monitor»: los dispositivos wifi aún no están conectados a BMO."
         );
         assert_eq!(
-            wifi_pending_reply(Some("He encendido el despacho."), &names(&["a", "b", "c"])),
+            plain(wifi_pending_reply(Some("He encendido el despacho."), &names(&["a", "b", "c"]))),
             "He encendido el despacho. «a», «b» y «c» no: los dispositivos wifi todavía no los sé controlar."
         );
         assert_eq!(wifi_pending_reply(Some("Hecho."), &[]), "Hecho.");
@@ -595,7 +604,7 @@ mod tests {
             speak: false,
         };
         let reply = tool.execute(&serde_json::to_string(&args).expect("json")).await.expect("not an error");
-        assert!(reply.starts_with("Todavía no sé controlar «ventilador»"), "{reply}");
+        assert!(plain(reply.clone()).starts_with("Todavía no sé controlar «ventilador»"), "{reply}");
     }
 
     #[tokio::test]
@@ -632,6 +641,6 @@ mod tests {
         let list = StatusArgs { devices: vec![], spoken: String::new(), feminine: false, plural: true };
         assert_eq!(status_reply(&list, &live), "Conozco 2 dispositivos: luz pasillo, lampara.");
         let unknown = StatusArgs { devices: vec!["otra".into()], spoken: "la otra".into(), feminine: true, plural: false };
-        assert!(status_reply(&unknown, &live).starts_with("No sé cómo está"));
+        assert!(plain(status_reply(&unknown, &live)).starts_with("No sé cómo está"));
     }
 }

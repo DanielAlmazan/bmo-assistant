@@ -38,6 +38,20 @@ pub struct SentenceSplitter {
     emitted: bool,
 }
 
+/// Split a complete text into sentences, so each one is synthesized (and
+/// cached) on its own: a fixed opener such as "¡Mecachis!" then plays from
+/// the phrase cache while the rest is synthesized. A text that is not prose
+/// (the splitter suppresses it) comes back whole.
+pub fn split_all(text: &str) -> Vec<String> {
+    let mut splitter = SentenceSplitter::new();
+    let mut sentences = splitter.push(text);
+    sentences.extend(splitter.finish());
+    if sentences.is_empty() && !text.trim().is_empty() {
+        sentences.push(text.trim().to_string());
+    }
+    sentences
+}
+
 impl SentenceSplitter {
     /// New, empty splitter.
     pub fn new() -> Self {
@@ -141,6 +155,17 @@ impl SentenceSplitter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn split_all_separates_the_opener() {
+        assert_eq!(
+            super::split_all("¡Mecachis! «luz pasillo» no me ha contestado."),
+            ["¡Mecachis!", "«luz pasillo» no me ha contestado."]
+        );
+        assert_eq!(super::split_all("✓"), ["✓"]);
+        assert_eq!(super::split_all("{\"a\":1}"), ["{\"a\":1}"]);
+        assert!(super::split_all("  ").is_empty());
+    }
+
     use super::*;
 
     fn split_all(chunks: &[&str]) -> Vec<String> {

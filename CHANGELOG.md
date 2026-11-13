@@ -1,5 +1,43 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — «¡Mecachis!» cuando algo falla
+
+Las respuestas de error de las órdenes empiezan ahora con una exclamación al
+azar, nunca la misma dos veces seguidas.
+
+### Cambios
+
+- Nuevo `tools/commands/oops.rs` con 14 exclamaciones:
+  - ¡Mecachis!, ¡Jopetas!, ¡Puñeta!, ¡Jolines!, ¡Recórcholis!, ¡Córcholis!,
+    ¡Caramba!
+  - ¡Ostras!, ¡Porras!, ¡Rayos!, ¡Atiza!, ¡Cáspita!, ¡Rediez!, ¡Vaya por
+    Dios!
+- La llevan todos los fallos de las órdenes:
+  - las órdenes rechazadas («No sé qué es…», ambigüedades);
+  - los dispositivos que no contestan, están desconectados o no se pueden
+    alcanzar;
+  - los wifi sin conectar, «No he podido hacer…» y «está tardando
+    demasiado»;
+  - «No sé cómo está…».
+- Cada herramienta marca dónde empieza un problema y `commands::execute`
+  pone una sola exclamación por respuesta, aunque haya varios problemas.
+- **Rapidez:** la exclamación se dice como frase aparte.
+  - Las exclamaciones y «No he hecho nada.» se precalientan en la caché de
+    voz, así que suenan al instante.
+  - El resto se sintetiza mientras suena la exclamación.
+  - Para ello, las respuestas deterministas se envían a la voz frase a frase
+    (`tts::sentences::split_all`).
+  - `speaker::speak`, que usa el bucle de voz, ahora pasa también por
+    `speak_stream`, así que cualquier respuesta de varias frases empieza a
+    sonar antes.
+
+### Prueba en la Pi
+
+- Por el chat web, «apaga el garaje» → «¡Rayos! No sé qué es «garaje». No he
+  hecho nada.», con el primer audio en 0,00–0,01 s.
+- «enciende la entrada» (Zigbee parado) → «¡Atiza! / ¡Caramba! No he podido
+  llegar…», con el primer audio en 0,02 s y 0,06 s en total.
+
 ## 2026-11-14 — Las órdenes Zigbee esperan a que el dispositivo conteste
 
 Antes el `✓` salía en cuanto la orden se enviaba por MQTT, aunque no hubiera

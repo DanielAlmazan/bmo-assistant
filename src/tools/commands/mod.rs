@@ -23,6 +23,7 @@
 //! [`Tool::match_clause`]: super::Tool::match_clause
 
 pub mod catalog;
+pub mod oops;
 pub mod patterns;
 
 use std::sync::Arc;
@@ -611,7 +612,7 @@ fn target_words(clause: &Clause) -> String {
 }
 
 fn cancelled(reason: &str) -> String {
-    format!("{reason} No he hecho nada.")
+    format!("{} {reason} No he hecho nada.", oops::interjection())
 }
 
 /// Run `plan` in order and build the spoken reply.
@@ -633,11 +634,11 @@ pub async fn execute(plan: &[PlannedCall]) -> String {
                 .unwrap_or(result),
             Ok(Err(error)) => {
                 tracing::warn!(target: "bmo_ai::tools", tool = call.tool.name(), "command failed: {error:#}");
-                format!("No he podido hacer «{}».", call.clause)
+                oops::mark(&format!("No he podido hacer «{}».", call.clause))
             }
             Err(_) => {
                 tracing::warn!(target: "bmo_ai::tools", tool = call.tool.name(), "command timed out");
-                format!("«{}» está tardando demasiado; no sé si se ha hecho.", call.clause)
+                oops::mark(&format!("«{}» está tardando demasiado; no sé si se ha hecho.", call.clause))
             }
         };
         tracing::info!(
@@ -655,7 +656,7 @@ pub async fn execute(plan: &[PlannedCall]) -> String {
     if replies.is_empty() {
         return SILENT_ACK.to_string();
     }
-    replies.join(" ")
+    oops::finish(&replies.join(" "))
 }
 
 /// Capitalize and end with punctuation, so joined replies read (and are
@@ -912,6 +913,16 @@ mod tests {
         }
         assert!(corpus.case.len() >= 40, "the corpus should stay representative");
         assert!(failures.is_empty(), "{} de {} frases fallan:\n{}", failures.len(), corpus.case.len(), failures.join("\n"));
+    }
+
+    #[test]
+    fn rejections_start_with_an_interjection() {
+        let Resolution::Rejected(reply) = resolve(&corpus_registry(), &corpus_ctx(), "apaga el garaje") else {
+            panic!("an unknown target is rejected")
+        };
+        let word = oops::INTERJECTIONS.iter().find(|w| reply.starts_with(*w));
+        assert!(word.is_some(), "{reply}");
+        assert!(reply.ends_with("No sé qué es «el garaje». No he hecho nada.") || reply.ends_with("No he hecho nada."), "{reply}");
     }
 
     #[tokio::test]

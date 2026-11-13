@@ -1,8 +1,9 @@
 //! Fill the phrase cache ([`super::cache`]) with replies BMO can predict.
 //!
-//! The deterministic paths say a small set of fixed texts: the greetings
-//! and the replies the user wrote for routines (device orders themselves
-//! are silent). [`phrases`] lists them from the catalogue; [`spawn`]
+//! The deterministic paths say a small set of fixed texts: the greetings,
+//! the replies the user wrote for routines (device orders themselves are
+//! silent) and the openers of failure replies ("¡Mecachis!", "No he hecho
+//! nada.", each spoken as its own sentence). [`phrases`] lists them from the catalogue; [`spawn`]
 //! synthesizes the ones not yet cached, one at a time and only while BMO
 //! is idle, at startup and again whenever the catalogue changes.
 //!
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::state::{AppState, BmoState};
-use crate::tools::commands::{Catalog, as_sentence};
+use crate::tools::commands::{Catalog, as_sentence, oops};
 use crate::tools::intents::GREETING_REPLIES;
 
 /// Wait after startup, so the LLM warm-up and the first real requests go
@@ -45,6 +46,10 @@ pub fn phrases(catalog: &Catalog) -> Vec<String> {
     for reply in GREETING_REPLIES {
         push((*reply).to_string());
     }
+    for word in oops::INTERJECTIONS {
+        push((*word).to_string());
+    }
+    push("No he hecho nada.".to_string());
     for scene in &catalog.scenes {
         if let Some(reply) = &scene.reply {
             push(reply.clone());
@@ -123,7 +128,7 @@ mod tests {
             ..Catalog::default()
         };
         let list = phrases(&catalog);
-        assert_eq!(list.len(), GREETING_REPLIES.len() + 1, "{list:?}");
+        assert_eq!(list.len(), GREETING_REPLIES.len() + oops::INTERJECTIONS.len() + 2, "{list:?}");
         assert_eq!(list.last().map(String::as_str), Some("¡buenas noches!"));
     }
 }
