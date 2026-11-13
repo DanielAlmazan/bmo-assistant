@@ -60,3 +60,10 @@ node_modules/
 # Throwaway archives (per-session scratch kept for reference)
 /build-deps/_archive_*/
 /.dev-scratch/
+
+# Local Claude Code settings and worktrees
+/.claude/settings.local.json
+/.claude/worktrees/
+
+# Previous binaries kept on the Pi for rollback
+*.prev-*
