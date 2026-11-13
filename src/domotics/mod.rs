@@ -9,7 +9,7 @@
 mod ewelink;
 mod zigbee2mqtt;
 
-pub use ewelink::{Device as EwelinkDevice, EwelinkClient};
+pub use ewelink::EwelinkClient;
 pub use zigbee2mqtt::{Device as ZigbeeDevice, ZigbeeClient};
 
 use std::sync::Arc;
@@ -76,49 +76,41 @@ impl Domotics {
         }
     }
 
-    /// List all known devices.
-    pub async fn devices(&self) -> Vec<DeviceInfo> {
-        match self {
-            Self::Zigbee(z) => z
-                .list_devices()
-                .await
-                .into_iter()
-                .map(DeviceInfo::from_zigbee)
-                .collect(),
-            Self::Ewelink(e) => match e.list_devices().await {
-                Ok(devs) => devs.into_iter().map(DeviceInfo::from_ewelink).collect(),
-                Err(_) => vec![],
-            },
-            Self::Both { zigbee, ewelink } => {
-                let mut out: Vec<DeviceInfo> = zigbee
-                    .list_devices()
-                    .await
-                    .into_iter()
-                    .map(DeviceInfo::from_zigbee)
-                    .collect();
-                if let Ok(devs) = ewelink.list_devices().await {
-                    out.extend(devs.into_iter().map(DeviceInfo::from_ewelink));
-                }
-                out
-            }
-        }
+    /// Devices known locally through Zigbee2MQTT, with their last state.
+    /// Never touches the eWeLink cloud, so it is cheap enough to call on
+    /// every message. Zigbee2MQTT's own `bridge` topic is not a device.
+    pub async fn local_devices(&self) -> Vec<DeviceInfo> {
+        let zigbee = match self {
+            Self::Zigbee(z) => z,
+            Self::Both { zigbee, .. } => zigbee,
+            Self::Ewelink(_) => return Vec::new(),
+        };
+        let mut devices: Vec<DeviceInfo> = zigbee
+            .list_devices()
+            .await
+            .into_iter()
+            .filter(|d| d.friendly_name != "bridge")
+            .map(DeviceInfo::from_zigbee)
+            .collect();
+        devices.sort_by(|a, b| a.name.cmp(&b.name));
+        devices
     }
 }
 
 /// Unified device record used by the rest of bmo-ai.
 #[derive(Debug, Clone)]
 pub struct DeviceInfo {
+    /// Friendly name used to address the device.
     pub name: String,
+    /// Last reported on/off state (`"ON"` / `"OFF"`), when known.
+    pub state: Option<String>,
 }
 
 impl DeviceInfo {
     fn from_zigbee(d: ZigbeeDevice) -> Self {
         Self {
             name: d.friendly_name,
+            state: d.state,
         }
-    }
-
-    fn from_ewelink(d: EwelinkDevice) -> Self {
-        Self { name: d.name }
     }
 }

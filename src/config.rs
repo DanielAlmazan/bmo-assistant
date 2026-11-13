@@ -25,6 +25,51 @@ pub struct AppConfig {
     pub telegram: TelegramConfig,
     pub llm: LlmConfig,
     pub wake_words: Vec<String>,
+    /// Place for the `get_weather` tool.
+    #[serde(default)]
+    pub weather: WeatherConfig,
+}
+
+/// Where `get_weather` reports the weather for (Open-Meteo coordinates).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct WeatherConfig {
+    /// Name used in replies ("Ahora en Alicante…").
+    #[serde(default = "default_weather_place")]
+    pub place: String,
+    /// Latitude in degrees.
+    #[serde(default = "default_weather_latitude")]
+    pub latitude: f64,
+    /// Longitude in degrees.
+    #[serde(default = "default_weather_longitude")]
+    pub longitude: f64,
+    /// IANA time zone, so "hoy" and "mañana" follow local days.
+    #[serde(default = "default_weather_timezone")]
+    pub timezone: String,
+}
+
+impl Default for WeatherConfig {
+    fn default() -> Self {
+        Self {
+            place: default_weather_place(),
+            latitude: default_weather_latitude(),
+            longitude: default_weather_longitude(),
+            timezone: default_weather_timezone(),
+        }
+    }
+}
+
+// Default location (central Madrid).
+fn default_weather_place() -> String {
+    "Alicante".to_string()
+}
+fn default_weather_latitude() -> f64 {
+    40.417
+}
+fn default_weather_longitude() -> f64 {
+    -3.704
+}
+fn default_weather_timezone() -> String {
+    "Europe/Madrid".to_string()
 }
 
 /// Runtime configuration for the wake-word engine.

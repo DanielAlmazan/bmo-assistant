@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BMO · Órdenes</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui}
+    body{margin:0;background:#101817;color:#e8f4ef;min-height:100vh}
+    main{width:min(94vw,720px);margin:2rem auto}
+    a{color:#8de4c8}
+    section{padding:1rem 1.1rem;margin:1rem 0;border:1px solid #31564c;border-radius:14px}
+    h2{font-size:1.05rem;margin:0 0 .6rem}
+    p{margin:.3rem 0 .8rem}
+    .muted,.hint{color:#a7c7bd}
+    .hint{font-size:.85rem}
+    .card{padding:.8rem 0}
+    .card+.card{border-top:1px solid #1f3a33}
+    .card h3{font-size:1rem;margin:0 0 .5rem;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+    .grid{display:grid;grid-template-columns:7rem 1fr;gap:.45rem .7rem;align-items:center}
+    @media (max-width:480px){.grid{grid-template-columns:1fr}}
+    input[type=text],select{background:#17352e;color:#e8f4ef;border:1px solid #4c947e;border-radius:8px;padding:.45rem .55rem;font:inherit;min-width:0;width:100%;box-sizing:border-box}
+    button{background:#168b68;color:#fff;border:0;border-radius:8px;padding:.45rem .9rem;font:inherit;cursor:pointer}
+    button.secondary{background:#2a3a36;color:#e8f4ef}
+    button.danger{background:#5a2330;color:#ffd6dd}
+    button:disabled{opacity:.5;cursor:default}
+    .actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
+    .badge{font-size:.75rem;padding:.1rem .5rem;border-radius:999px;background:#2a3a36;color:#cfe7df}
+    .badge.on{background:#168b68;color:#fff}
+    .badge.warn{background:#3a2d12;color:#f1d79a}
+    .step{display:grid;grid-template-columns:1fr 7.5rem 2.4rem;gap:.4rem;margin:.3rem 0}
+    .try{display:flex;gap:.5rem}
+    .try input{flex:1}
+    #try-result{margin-top:.7rem;min-height:1.4em}
+    #try-result ol{margin:.3rem 0;padding-left:1.3rem}
+    #status{min-height:1.4em}
+    .error{color:#ff9aa8}
+    code{background:#17352e;padding:0 .3rem;border-radius:5px}
+  </style>
+</head>
+<body>
+<main>
+  <h1>Órdenes</h1>
+  <p class="muted">Cómo entiende BMO frases como «enciende el salón» o «apaga la cocina y activa el modo noche». Los cambios se aplican al momento en el chat, Telegram y la voz.</p>
+
+  <section>
+    <h2>🧪 Probar una frase</h2>
+    <p class="hint">Muestra qué haría BMO, sin ejecutar nada.</p>
+    <form class="try" id="try-form">
+      <input type="text" id="try-text" placeholder="apaga la cocina y enciende el pasillo" autocomplete="off">
+      <button type="submit">Probar</button>
+    </form>
+    <div id="try-result" aria-live="polite"></div>
+  </section>
+
+  <section>
+    <h2>💡 Dispositivos</h2>
+    <p class="hint">Alias separados por comas. Los dispositivos de una misma habitación se encienden juntos con «enciende el <em>habitación</em>».</p>
+    <div id="devices"></div>
+  </section>
+
+  <section>
+    <h2>🎬 Escenas</h2>
+    <p class="hint">Un grupo de acciones con nombre: «activa el modo noche». Las escenas solo se activan.</p>
+    <div id="scenes"></div>
+    <div class="actions"><button type="button" class="secondary" id="new-scene">Nueva escena</button></div>
+  </section>
+
+  <p id="status" class="muted" role="status"></p>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let data = {catalog: {devices: [], scenes: []}, devices: []};
+
+function setStatus(text, error = false) {
+  $('status').textContent = text;
+  $('status').className = error ? 'error' : 'muted';
+}
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else node[key] = value;
+  }
+  for (const child of children) node.append(child);
+  return node;
+}
+
+const splitList = text => text.split(',').map(s => s.trim()).filter(Boolean);
+
+async function api(method, url, body) {
+  const response = await fetch(url, {
+    method,
+    headers: body ? {'Content-Type': 'application/json'} : {},
+    body: body ? JSON.stringify(body) : undefined,
+    cache: 'no-store',
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(text || response.statusText);
+  return JSON.parse(text);
+}
+
+async function change(method, url, body, done) {
+  setStatus('Guardando…');
+  try {
+    data = await api(method, url, body);
+    render();
+    setStatus(done);
+  } catch (error) {
+    setStatus(`No se pudo guardar: ${error.message}`, true);
+  }
+}
+
+function deviceNames() {
+  const names = new Set(data.devices.map(d => d.name));
+  data.catalog.devices.forEach(d => names.add(d.name));
+  return [...names].sort();
+}
+
+function renderDevices() {
+  const box = $('devices');
+  box.replaceChildren();
+  const names = deviceNames();
+  if (!names.length) {
+    box.append(el('p', {class: 'muted', text: 'Zigbee2MQTT no ha informado de ningún dispositivo todavía.'}));
+    return;
+  }
+  for (const name of names) {
+    const entry = data.catalog.devices.find(d => d.name === name) || {name, aliases: [], room: null};
+    const live = data.devices.find(d => d.name === name);
+    const badge = !live
+      ? el('span', {class: 'badge warn', text: 'sin conexión'})
+      : el('span', {class: `badge ${live.state === 'ON' ? 'on' : ''}`, text: live.state === 'ON' ? 'encendido' : live.state === 'OFF' ? 'apagado' : 'sin estado'});
+    const aliases = el('input', {type: 'text', value: entry.aliases.join(', '), placeholder: 'luz de la entrada, recibidor'});
+    const room = el('input', {type: 'text', value: entry.room || '', placeholder: 'pasillo'});
+    const inCatalog = data.catalog.devices.some(d => d.name === name);
+    box.append(el('div', {class: 'card'}, [
+      el('h3', {}, [el('span', {text: name}), badge]),
+      el('div', {class: 'grid'}, [
+        el('label', {text: 'Alias'}), aliases,
+        el('label', {text: 'Habitación'}), room,
+      ]),
+      el('div', {class: 'actions'}, [
+        el('button', {type: 'button', text: 'Guardar', onclick: () => change('PUT', '/api/catalog/devices',
+          {name, aliases: splitList(aliases.value), room: room.value.trim() || null}, `Guardado «${name}» ✓`)}),
+        inCatalog ? el('button', {type: 'button', class: 'danger', text: 'Quitar alias y habitación',
+          onclick: () => change('DELETE', `/api/catalog/devices?name=${encodeURIComponent(name)}`, null, `«${name}» sin alias ✓`)}) : '',
+      ]),
+    ]));
+  }
+}
+
+function stepRow(step, names) {
+  const device = el('select', {}, names.map(n => el('option', {value: n, text: n})));
+  device.value = step.device || names[0] || '';
+  const state = el('select', {}, [el('option', {value: 'on', text: 'encender'}), el('option', {value: 'off', text: 'apagar'})]);
+  state.value = step.on ? 'on' : 'off';
+  const row = el('div', {class: 'step'}, [device, state]);
+  row.append(el('button', {type: 'button', class: 'secondary', text: '✕', title: 'Quitar acción', onclick: () => row.remove()}));
+  row.read = () => ({device: device.value, on: state.value === 'on'});
+  return row;
+}
+
+function sceneCard(scene, isNew) {
+  const names = deviceNames();
+  const name = el('input', {type: 'text', value: scene.name, placeholder: 'modo noche'});
+  const aliases = el('input', {type: 'text', value: scene.aliases.join(', '), placeholder: 'noche, a dormir'});
+  const steps = el('div');
+  scene.actions.forEach(step => steps.append(stepRow(step, names)));
+  if (!scene.actions.length && names.length) steps.append(stepRow({device: names[0], on: false}, names));
+  const card = el('div', {class: 'card'}, [
+    el('h3', {text: isNew ? 'Nueva escena' : scene.name}),
+    el('div', {class: 'grid'}, [
+      el('label', {text: 'Nombre'}), name,
+      el('label', {text: 'Alias'}), aliases,
+      el('label', {text: 'Acciones'}), steps,
+    ]),
+    el('div', {class: 'actions'}, [
+      el('button', {type: 'button', class: 'secondary', text: 'Añadir acción', disabled: !names.length,
+        onclick: () => steps.append(stepRow({device: names[0], on: true}, names))}),
+      el('button', {type: 'button', text: 'Guardar', onclick: () => change('PUT', '/api/catalog/scenes', {
+        previous: isNew ? null : scene.name,
+        scene: {name: name.value.trim(), aliases: splitList(aliases.value), actions: [...steps.children].map(r => r.read())},
+      }, 'Escena guardada ✓')}),
+      isNew
+        ? el('button', {type: 'button', class: 'secondary', text: 'Cancelar', onclick: () => card.remove()})
+        : el('button', {type: 'button', class: 'danger', text: 'Borrar', onclick: () => {
+            if (confirm(`¿Borrar la escena «${scene.name}»?`)) {
+              change('DELETE', `/api/catalog/scenes?name=${encodeURIComponent(scene.name)}`, null, 'Escena borrada ✓');
+            }
+          }}),
+    ]),
+  ]);
+  return card;
+}
+
+function renderScenes() {
+  const box = $('scenes');
+  box.replaceChildren();
+  if (!data.catalog.scenes.length) box.append(el('p', {class: 'muted', text: 'Todavía no hay escenas.'}));
+  data.catalog.scenes.forEach(scene => box.append(sceneCard(scene, false)));
+}
+
+function render() {
+  renderDevices();
+  renderScenes();
+}
+
+const TOOL_LABELS = {
+  control_device: 'Dispositivos', device_status: 'Estado', bmo_settings: 'Ajustes de BMO',
+  get_weather: 'Tiempo', get_time: 'Hora',
+};
+
+function describeCall(call) {
+  const args = call.args || {};
+  if (call.tool === 'control_device') {
+    return (args.actions || []).map(a => `${a.on ? 'encender' : 'apagar'} ${a.device}`).join(', ');
+  }
+  if (call.tool === 'device_status') return (args.devices || []).length ? `estado de ${args.devices.join(', ')}` : 'listar dispositivos';
+  if (call.tool === 'get_weather') {
+    const day = {today: 'hoy', tomorrow: 'mañana', day_after: 'pasado mañana'}[args.day] || args.day;
+    return `${args.rain ? 'lluvia' : 'tiempo'} de ${day}`;
+  }
+  if (call.tool === 'bmo_settings') {
+    if (args.query) return 'consultar ajustes';
+    return Object.entries(args).filter(([k]) => k !== 'query').map(([k, v]) => `${k} = ${v}`).join(', ');
+  }
+  return call.tool;
+}
+
+$('try-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const out = $('try-result');
+  const text = $('try-text').value.trim();
+  if (!text) return;
+  out.textContent = 'Pensando…';
+  try {
+    const result = await api('POST', '/api/catalog/try', {text});
+    out.replaceChildren();
+    if (result.outcome === 'llm') {
+      out.append(el('p', {class: 'muted', text: 'No es una orden: lo contestaría el modelo de conversación.'}));
+    } else if (result.outcome === 'rejected') {
+      out.append(el('p', {class: 'error', text: `No haría nada. BMO respondería: «${result.reply}»`}));
+    } else {
+      out.append(el('p', {text: 'BMO haría, en este orden:'}),
+        el('ol', {}, result.calls.map(call => el('li', {}, [
+          el('strong', {text: `${TOOL_LABELS[call.tool] || call.tool}: `}),
+          describeCall(call),
+          el('span', {class: 'hint', text: `  (de «${call.clause}»)`}),
+        ]))));
+    }
+  } catch (error) {
+    out.replaceChildren(el('p', {class: 'error', text: `Error: ${error.message}`}));
+  }
+});
+
+$('new-scene').addEventListener('click', () => {
+  $('scenes').prepend(sceneCard({name: '', aliases: [], actions: []}, true));
+});
+
+(async () => {
+  try {
+    data = await api('GET', '/api/catalog');
+    render();
+  } catch (error) {
+    setStatus(`No se pudo cargar el catálogo: ${error.message}`, true);
+  }
+})();
+</script>
+<script src="/nav.js" defer></script>
+</body>
+</html>

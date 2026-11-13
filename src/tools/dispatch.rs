@@ -636,10 +636,9 @@ fn strip_end_markers(text: &str) -> &str {
     text[..end].trim()
 }
 
-/// Answer `user_message` without any model when a deterministic intent
-/// matches: a bare greeting, or a tool whose [`Tool::match_intent`]
-/// recognises the request and whose [`Tool::user_facing_summary`] is the
-/// final reply.
+/// Answer `user_message` without any model when it is a bare greeting or
+/// a command that [`commands::resolve`](super::commands::resolve) turns
+/// into tool calls (possibly several, chained with "y"), or rejects.
 ///
 /// This skips the router and the LLM entirely (they cost ~6 s and
 /// ~8–15 s on the Pi). Returns `None`, so the caller falls back to the
@@ -657,44 +656,24 @@ async fn deterministic_reply(registry: &ToolRegistry, user_message: &str) -> Opt
         return Some(reply.to_string());
     }
 
-    let (tool, args) = registry.match_intent(user_message)?;
+    let ctx = registry.command_context().await;
     let started = std::time::Instant::now();
-    match tokio::time::timeout(TOOL_TIMEOUT, tool.execute(&args)).await {
-        Ok(Ok(result)) => {
-            let reply = tool.user_facing_summary(user_message, &result);
-            match &reply {
-                Some(text) => tracing::info!(
-                    target: "bmo_ai::tools",
-                    "intent '{}' answered deterministically in {:?}: {:?}",
-                    tool.name(),
-                    started.elapsed(),
-                    preview_chars(text, 120),
-                ),
-                None => tracing::warn!(
-                    target: "bmo_ai::tools",
-                    "intent '{}' matched but gave no reply; falling back to LLM",
-                    tool.name()
-                ),
-            }
-            reply
+    match super::commands::resolve(registry, &ctx, user_message) {
+        super::commands::Resolution::NotACommand => None,
+        super::commands::Resolution::Rejected(reply) => {
+            tracing::info!(target: "bmo_ai::tools", "command rejected: {:?}", preview_chars(&reply, 120));
+            Some(reply)
         }
-        Ok(Err(error)) => {
-            tracing::warn!(
+        super::commands::Resolution::Plan(plan) => {
+            tracing::info!(target: "bmo_ai::tools", ?plan, "command plan");
+            let reply = super::commands::execute(&plan).await;
+            tracing::info!(
                 target: "bmo_ai::tools",
-                %error,
-                "intent '{}' tool failed; falling back to LLM",
-                tool.name()
+                "command answered deterministically in {:?}: {:?}",
+                started.elapsed(),
+                preview_chars(&reply, 120),
             );
-            None
-        }
-        Err(_) => {
-            tracing::warn!(
-                target: "bmo_ai::tools",
-                "intent '{}' tool timed out after {:?}; falling back to LLM",
-                tool.name(),
-                TOOL_TIMEOUT
-            );
-            None
+            Some(reply)
         }
     }
 }

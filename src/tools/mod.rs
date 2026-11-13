@@ -26,7 +26,10 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use commands::{Clause, ClauseMatch, ContextSource, ResolveContext};
+
 pub mod builtin;
+pub mod commands;
 pub mod dispatch;
 pub mod functiongemma;
 pub mod intents;
@@ -153,6 +156,21 @@ pub trait Tool: Send + Sync {
     fn intent_only(&self) -> bool {
         false
     }
+
+    /// Resolve one clause of a (possibly chained) command, see
+    /// [`commands`]. `ctx` holds the device list and the catalogue.
+    ///
+    /// Return [`ClauseMatch::Call`] with JSON arguments for
+    /// [`Tool::execute`], [`ClauseMatch::Invalid`] to cancel the whole
+    /// sentence with a reason, or [`ClauseMatch::NoMatch`]. Must be pure
+    /// and fast. The default uses [`Tool::match_intent`] on the clause
+    /// text, so single-intent tools need nothing else.
+    fn match_clause(&self, clause: &Clause, _ctx: &ResolveContext) -> ClauseMatch {
+        match self.match_intent(&clause.text) {
+            Some(args) => ClauseMatch::Call(args),
+            None => ClauseMatch::NoMatch,
+        }
+    }
 }
 
 /// Registry of tools available to the LLM.
@@ -163,6 +181,9 @@ pub trait Tool: Send + Sync {
 #[derive(Default)]
 pub struct ToolRegistry {
     tools: HashMap<&'static str, Arc<dyn Tool>>,
+    /// Live devices and catalogue for [`commands::resolve`]; without it
+    /// commands only see an empty context.
+    context: Option<ContextSource>,
 }
 
 impl ToolRegistry {
@@ -175,6 +196,19 @@ impl ToolRegistry {
         self.tools.insert(tool.name(), tool);
     }
 
+    /// Set where command resolution reads devices and the catalogue.
+    pub fn set_context_source(&mut self, source: ContextSource) {
+        self.context = Some(source);
+    }
+
+    /// Snapshot of the command context for one message.
+    pub async fn command_context(&self) -> ResolveContext {
+        match &self.context {
+            Some(source) => source.snapshot().await,
+            None => ResolveContext::default(),
+        }
+    }
+
     /// Look up a tool by name.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()
@@ -185,6 +219,7 @@ impl ToolRegistry {
         self.tools.len()
     }
 
+    #[cfg(test)]
     /// Run every tool's deterministic [`Tool::match_intent`] on
     /// `user_message` and return the first match (in name order) with
     /// its arguments.

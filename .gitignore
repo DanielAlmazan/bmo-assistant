@@ -22,6 +22,9 @@ node_modules/
 # User-edited runtime settings (written by /ajustes and Telegram)
 /data/settings.json
 /data/settings.json.tmp
+# User-edited command catalogue (written by /comandos)
+/data/comandos.json
+/data/comandos.json.tmp
 # Local backups of .env (contain secrets)
 /data/.env.bak*
 /data/run/

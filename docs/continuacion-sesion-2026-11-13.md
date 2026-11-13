@@ -22,6 +22,15 @@ Sesión del 2026-11-11 al 2026-11-13, en la rama `feature/filtro-falsos-positivo
   `<audio>` que se desbloquea al pulsar Enviar. `?audio=bmo` mantiene el HDMI
   de la Pi. Probado en un móvil: el log muestra `output=Client` y `played=1`.
 
+- **Órdenes sin LLM** (`src/tools/commands/`): el resolutor divide la frase
+  en cláusulas y ejecuta herramientas en orden, todo o nada.
+  - Herramientas: dispositivos, estado, ajustes de BMO, tiempo de Alicante y
+    hora.
+  - Alias, habitaciones y escenas se editan en `/comandos`, que también deja
+    probar una frase.
+  - Probado en la Pi: las órdenes llegan a MQTT, el tiempo responde en 0,06 s
+    desde la caché y la hora y el tiempo se encadenan.
+
 ## Despliegue
 
 - El binario se compila en `arch` dentro de Podman (receta en `CLAUDE.md`,
@@ -36,6 +45,16 @@ Sesión del 2026-11-11 al 2026-11-13, en la rama `feature/filtro-falsos-positivo
   `web client played the reply` / `could not play the reply audio`.
 
 ## Pendiente
+
+**Prioridad del dueño** (ideas A1–A6 en `docs/estado-funcional-2026-08-25.md`):
+frases pregeneradas, órdenes tipo Alexa, rediseño web con menú lateral y
+estilo BMO, tipos de dispositivo y modelo de estancias.
+
+**Zigbee**: el dongle no aparece en `lsusb` y `bmo-zigbee2mqtt` reinicia en
+bucle. Hay que reconectarlo para que las órdenes enciendan algo de verdad.
+
+**Otros:**
+
 
 - Probar el audio del chat en la otra plataforma móvil (iOS o Android).
 - Medir la latencia en Telegram y en la voz local; solo el chat web habla

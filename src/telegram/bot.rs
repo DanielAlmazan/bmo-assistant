@@ -39,7 +39,6 @@ fn clean_user_visible(text: &str) -> String {
 }
 
 use super::access::is_allowed;
-use super::commands::parse_switch_command;
 use super::media::TelegramMediaFiles;
 use super::settings_menu::{self, SettingsCommand};
 use super::transcribe::resolve_message_text;
@@ -320,29 +319,8 @@ impl TelegramBot {
             tracing::warn!(%error, "failed to send Telegram typing action");
         }
 
-        // 1. Try direct domotic control (intercept before LLM).
-        if let Some(domotics) = self.state.domotics.read().await.clone() {
-            if let Some((on, name)) = parse_switch_command(&text, domotics.clone()).await {
-                tracing::info!(
-                    "Telegram device control: {} {}",
-                    name,
-                    if on { "on" } else { "off" }
-                );
-                match domotics.set(&name, on).await {
-                    Ok(_) => {
-                        let verb = if on { "Encendido" } else { "Apagado" };
-                        if let Err(error) = reply_text(bot, &msg, format!("✓ {verb}: {name}")).await
-                        {
-                            tracing::warn!(%error, "failed to send Telegram device-control reply");
-                        }
-                        return Ok(());
-                    }
-                    Err(e) => tracing::warn!("device control failed: {e}"),
-                }
-            }
-        }
-
-        // 2. Fall back to the LLM (with optional tool dispatch).
+        // Commands ("enciende la luz", "¿qué tiempo hace?") are resolved
+        // deterministically inside `chat_with_tools`; the rest goes to the LLM.
         //
         // We use `tools::dispatch::chat_with_tools` instead of the
         // direct `engine.chat(...)` so any tools the LLM asks for

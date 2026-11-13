@@ -1,0 +1,209 @@
+# Corpus de frases en español para el resolutor de órdenes.
+#
+# Cada caso indica qué debe salir de `commands::resolve`:
+# - una lista de llamadas, en orden:
+#     "control_device <dispositivo>=on|off ..."
+#     "device_status <dispositivo> ..." o "device_status lista"
+#     "bmo_settings <campo>=<valor>" o "bmo_settings consulta"
+#     "get_weather <today|tomorrow|day_after> [lluvia]"
+#     "get_time"
+# - "rechazada": parece una orden pero algo no se conoce; no se ejecuta nada.
+# - "llm": no es una orden y va al modelo.
+#
+# Catálogo de prueba (ver `corpus_catalog` en el test):
+#   luz pasillo (alias «entrada», habitación «pasillo»)
+#   lampara y tira led (habitación «salón»)
+#   luz cocina (habitación «cocina»)
+#   escena «modo noche» (alias «noche»): apaga lampara, tira led y luz cocina
+
+# --- Domótica: una orden ---
+[[case]]
+text = "Enciende la luz del pasillo"
+expect = ["control_device luz pasillo=on"]
+
+[[case]]
+text = "apaga la luz del pasillo, por favor"
+expect = ["control_device luz pasillo=off"]
+
+[[case]]
+text = "prende la entrada"
+expect = ["control_device luz pasillo=on"]
+
+[[case]]
+text = "BMO, enciende el salón"
+expect = ["control_device lampara=on tira led=on"]
+
+[[case]]
+text = "enciende luz salon"
+expect = ["control_device lampara=on tira led=on"]
+
+[[case]]
+text = "Apaga todas las luces"
+expect = ["control_device lampara=off luz cocina=off luz pasillo=off tira led=off"]
+
+[[case]]
+text = "activa el modo noche"
+expect = ["control_device lampara=off tira led=off luz cocina=off"]
+
+[[case]]
+text = "activa noche"
+expect = ["control_device lampara=off tira led=off luz cocina=off"]
+
+[[case]]
+text = "Hola BMO, ¿me enciendes la cocina?"
+expect = ["control_device luz cocina=on"]
+
+# --- Domótica: órdenes encadenadas ---
+[[case]]
+text = "Apaga la cocina y enciende la luz del salón"
+expect = ["control_device luz cocina=off", "control_device lampara=on tira led=on"]
+
+[[case]]
+text = "enciende el pasillo y la cocina"
+expect = ["control_device luz pasillo=on", "control_device luz cocina=on"]
+
+[[case]]
+text = "apaga la lámpara, la tira led y la cocina"
+expect = ["control_device lampara=off", "control_device tira led=off", "control_device luz cocina=off"]
+
+[[case]]
+text = "enciende la cocina y luego apaga el pasillo"
+expect = ["control_device luz cocina=on", "control_device luz pasillo=off"]
+
+# --- Domótica: rechazos (todo o nada) ---
+[[case]]
+text = "enciende el garaje"
+expect = "rechazada"
+
+[[case]]
+text = "enciende la cocina y el garaje"
+expect = "rechazada"
+
+[[case]]
+text = "apaga el baño y enciende el pasillo"
+expect = "rechazada"
+
+[[case]]
+text = "desactiva el modo noche"
+expect = "rechazada"
+
+# --- Domótica: estado ---
+[[case]]
+text = "¿Está encendida la luz del pasillo?"
+expect = ["device_status luz pasillo"]
+
+[[case]]
+text = "¿cómo está la cocina?"
+expect = ["device_status luz cocina"]
+
+[[case]]
+text = "¿están apagadas las luces del salón?"
+expect = ["device_status lampara tira led"]
+
+[[case]]
+text = "¿Qué dispositivos tienes?"
+expect = ["device_status lista"]
+
+# --- Ajustes de BMO ---
+[[case]]
+text = "Desactiva las alertas de gatos"
+expect = ["bmo_settings cat_alerts=false"]
+
+[[case]]
+text = "activa los avisos"
+expect = ["bmo_settings cat_alerts=true"]
+
+[[case]]
+text = "pausa la detección de gatos"
+expect = ["bmo_settings cat_detection=false"]
+
+[[case]]
+text = "reanuda la vigilancia"
+expect = ["bmo_settings cat_detection=true"]
+
+[[case]]
+text = "no me avises de los gatos"
+expect = ["bmo_settings cat_alerts=false"]
+
+[[case]]
+text = "avísame como mucho cada 15 minutos"
+expect = ["bmo_settings alert_cooldown_minutes=15"]
+
+[[case]]
+text = "pon los avisos cada media hora"
+expect = ["bmo_settings alert_cooldown_minutes=30"]
+
+[[case]]
+text = "¿están activadas las alertas?"
+expect = ["bmo_settings consulta"]
+
+[[case]]
+text = "apaga la cocina y desactiva las alertas"
+expect = ["control_device luz cocina=off", "bmo_settings cat_alerts=false"]
+
+# --- Tiempo ---
+[[case]]
+text = "¿Qué tiempo hace?"
+expect = ["get_weather today"]
+
+[[case]]
+text = "¿va a llover mañana?"
+expect = ["get_weather tomorrow lluvia"]
+
+[[case]]
+text = "¿necesito paraguas hoy?"
+expect = ["get_weather today lluvia"]
+
+[[case]]
+text = "qué tiempo hará pasado mañana"
+expect = ["get_weather day_after"]
+
+[[case]]
+text = "¿qué temperatura hace en la calle?"
+expect = ["get_weather today"]
+
+[[case]]
+text = "¿Qué hora es y qué tiempo hace?"
+expect = ["get_time", "get_weather today"]
+
+# --- Hora ---
+[[case]]
+text = "¿qué hora es?"
+expect = ["get_time"]
+
+[[case]]
+text = "que dia es hoy"
+expect = ["get_time"]
+
+# --- Conversación: al LLM ---
+[[case]]
+text = "Cuéntame un chiste"
+expect = "llm"
+
+[[case]]
+text = "¿Cuánto tiempo falta para Navidad?"
+expect = "llm"
+
+[[case]]
+text = "cuéntame un cuento para dormir"
+expect = "llm"
+
+[[case]]
+text = "¿Quién es Finn el humano?"
+expect = "llm"
+
+[[case]]
+text = "hace tiempo que no hablamos"
+expect = "llm"
+
+[[case]]
+text = "¿a qué hora abre el súper?"
+expect = "llm"
+
+[[case]]
+text = "me gusta la luz de la mañana"
+expect = "llm"
+
+[[case]]
+text = "¿cuál es la temperatura de la CPU?"
+expect = "llm"

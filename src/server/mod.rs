@@ -1,5 +1,7 @@
 //! Axum HTTP + WebSocket server.
 
+mod catalog;
+
 use crate::settings::{RuntimeSettings, SettingsError, SettingsPatch};
 use crate::state::{AppState, BmoState};
 use crate::{config::ServerConfig, recording};
@@ -121,6 +123,7 @@ impl AppServer {
                 post(play_walkie_talkie).layer(DefaultBodyLimit::max(1024 * 1024)),
             )
             .route("/ws", get(ws_handler))
+            .merge(catalog::routes())
             .nest_service("/api/live", ServeDir::new("data/live"))
             .with_state(state)
             // Phones keep pages without this and would run an old chat

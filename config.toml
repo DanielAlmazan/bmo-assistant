@@ -59,3 +59,10 @@ cat_exit_frames = 10
 [llm]
 model_path = "/home/bmo/bmo-ai/models/qwen2.5-3b-q4km.gguf"
 context_size = 4096
+
+[weather]
+# Lugar para «¿qué tiempo hace?» (Open-Meteo, sin clave). Alicante centro.
+place = "Alicante"
+latitude = 40.417
+longitude = -3.704
+timezone = "Europe/Madrid"

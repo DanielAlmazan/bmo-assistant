@@ -48,8 +48,21 @@ async fn main() -> anyhow::Result<()> {
     // here. With no tools registered the dispatch path is identical to
     // the pre-tools behaviour — so it's safe to register more tools
     // without touching call sites.
+    // Command tools resolve text deterministically (see `tools::commands`)
+    // and share the domotics slot that is filled once MQTT is up.
+    let settings_store = Arc::new(settings::SettingsStore::load_default());
+    let catalog_store = Arc::new(crate::tools::commands::CatalogStore::load_default());
+    let domotics_slot: crate::tools::commands::DomoticsSlot = Arc::new(tokio::sync::RwLock::new(None));
     let mut tools_builder = crate::tools::ToolRegistry::new();
     tools_builder.register(Arc::new(crate::tools::builtin::get_time::GetTime));
+    tools_builder.register(Arc::new(crate::tools::builtin::domotics::ControlDevice::new(domotics_slot.clone())));
+    tools_builder.register(Arc::new(crate::tools::builtin::domotics::DeviceStatus::new(domotics_slot.clone())));
+    tools_builder.register(Arc::new(crate::tools::builtin::bmo_settings::BmoSettings::new(settings_store.clone())));
+    tools_builder.register(Arc::new(crate::tools::builtin::weather::GetWeather::new(config.weather.clone())));
+    tools_builder.set_context_source(crate::tools::commands::ContextSource {
+        catalog: catalog_store.clone(),
+        domotics: domotics_slot.clone(),
+    });
     let tools_registry: Arc<crate::tools::ToolRegistry> = Arc::new(tools_builder);
     // Surface the active tool set at boot so it's obvious from logs which
     // capabilities are wired. Updated every time a tool is registered.
@@ -60,8 +73,12 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // User-editable feature toggles, persisted under `data/`.
-    let settings_store = Arc::new(settings::SettingsStore::load_default());
-    let app_state = Arc::new(AppState::with_tools(tools_registry, settings_store.clone()));
+    let app_state = Arc::new(AppState::with_parts(
+        tools_registry,
+        settings_store.clone(),
+        catalog_store,
+        domotics_slot,
+    ));
 
     // ── STT engine ──────────────────────────────────────────────────────
     let stt: Arc<dyn stt::SpeechToTextEngine> = {
@@ -262,9 +279,8 @@ async fn build_domotics(mqtt_config: &crate::config::MqttConfig) -> Option<domot
     // ── Zigbee2MQTT (local) ────────────────────────────────────────
     let mut zigbee =
         domotics::ZigbeeClient::new(&mqtt_config.host, mqtt_config.port, &mqtt_config.client_id);
-    if let Err(e) = zigbee.connect().await {
-        tracing::warn!("zigbee2mqtt: {e}");
-    } else {
+    let zigbee_connected = zigbee.connect().await.map_err(|e| tracing::warn!("zigbee2mqtt: {e}")).is_ok();
+    if zigbee_connected {
         tracing::info!(
             "zigbee2mqtt: connected to {}:{}",
             mqtt_config.host,
@@ -301,12 +317,10 @@ async fn build_domotics(mqtt_config: &crate::config::MqttConfig) -> Option<domot
         None
     };
 
+    // Devices are discovered from MQTT messages after connecting, so the
+    // list is still empty here: keep Zigbee whenever the broker answered.
     domotics::Domotics::new(
-        if zigbee.devices.read().await.is_empty() {
-            None
-        } else {
-            Some((*zigbee).clone())
-        },
+        zigbee_connected.then(|| (*zigbee).clone()),
         ewelink.map(|a| (*a).clone()),
     )
 }

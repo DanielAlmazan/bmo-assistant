@@ -1,7 +1,7 @@
-use crate::domotics::Domotics;
 use crate::llm::{ConversationManager, LlmEngine};
 use crate::settings::SettingsStore;
 use crate::tools::ToolRegistry;
+use crate::tools::commands::{CatalogStore, DomoticsSlot};
 use crate::tts::TtsClient;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -22,8 +22,12 @@ pub struct AppState {
     /// Optional TTS client for audio output.
     pub tts: RwLock<Option<TtsClient>>,
 
-    /// Optional domotics layer (zigbee2mqtt + ewelink).
-    pub domotics: RwLock<Option<Arc<Domotics>>>,
+    /// Optional domotics layer (zigbee2mqtt + ewelink). Shared with the
+    /// command tools, which are built before MQTT connects.
+    pub domotics: DomoticsSlot,
+
+    /// Device aliases, rooms and scenes for commands (web `/comandos`).
+    pub catalog: Arc<CatalogStore>,
 
     /// Tool registry shared across integrations (Telegram bot,
     /// orchestrator, web UI). Read-only access at runtime; tools get
@@ -63,6 +67,23 @@ impl AppState {
     /// default `new()` uses an empty registry (chat path is unchanged until
     /// tools are added) and the default settings file.
     pub fn with_tools(tools: Arc<ToolRegistry>, settings: Arc<SettingsStore>) -> Self {
+        Self::with_parts(
+            tools,
+            settings,
+            Arc::new(CatalogStore::load_default()),
+            Arc::new(RwLock::new(None)),
+        )
+    }
+
+    /// Construct with every shared piece built by `main.rs`: the tool
+    /// registry, settings, command catalogue and the domotics slot the
+    /// command tools also hold.
+    pub fn with_parts(
+        tools: Arc<ToolRegistry>,
+        settings: Arc<SettingsStore>,
+        catalog: Arc<CatalogStore>,
+        domotics: DomoticsSlot,
+    ) -> Self {
         let (state_tx, _) = broadcast::channel(32);
         let (face_tx, _) = broadcast::channel(16);
         let (camera_frame_tx, _) = watch::channel(None);
@@ -73,7 +94,8 @@ impl AppState {
             camera_frame_tx,
             llm: RwLock::new(None),
             tts: RwLock::new(None),
-            domotics: RwLock::new(None),
+            domotics,
+            catalog,
             tools,
             speaker_lock: tokio::sync::Mutex::new(()),
             settings,

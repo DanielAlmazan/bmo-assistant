@@ -56,8 +56,10 @@ impl ZigbeeClient {
         opts.set_keep_alive(std::time::Duration::from_secs(15));
 
         let (client, mut eventloop) = AsyncClient::new(opts, 16);
+        // Device state is published on the base topic `zigbee2mqtt/<name>`;
+        // `<name>/availability` only says whether it is online.
         client
-            .subscribe("zigbee2mqtt/+/state", QoS::AtMostOnce)
+            .subscribe("zigbee2mqtt/+", QoS::AtMostOnce)
             .await?;
         client
             .subscribe("zigbee2mqtt/+/availability", QoS::AtMostOnce)
@@ -69,7 +71,10 @@ impl ZigbeeClient {
                 if let Event::Incoming(Incoming::Publish(p)) = event {
                     let topic = p.topic.clone();
                     let payload = String::from_utf8_lossy(&p.payload).to_string();
-                    if let Some(name) = topic.split('/').nth(1) {
+                    let parts: Vec<&str> = topic.split('/').collect();
+                    let is_state = parts.len() == 2;
+                    // Zigbee2MQTT's own topics are not devices.
+                    if let Some(name) = parts.get(1).copied().filter(|n| *n != "bridge") {
                         let mut devs = devices.write().await;
                         let entry = devs.entry(name.to_string()).or_insert_with(|| Device {
                             friendly_name: name.to_string(),
@@ -77,9 +82,11 @@ impl ZigbeeClient {
                             state: None,
                             last_seen: None,
                         });
-                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&payload) {
-                            if let Some(state) = json.get("state").and_then(|v| v.as_str()) {
-                                entry.state = Some(state.to_string());
+                        if is_state {
+                            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&payload) {
+                                if let Some(state) = json.get("state").and_then(|v| v.as_str()) {
+                                    entry.state = Some(state.to_string());
+                                }
                             }
                         }
                         entry.last_seen = Some(

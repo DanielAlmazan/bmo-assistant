@@ -1,0 +1,717 @@
+//! Deterministic command resolution: text → validated sequence of tool calls.
+//!
+//! This is the first level of BMO's tooling. Before any model runs, the
+//! user's message is split into clauses ("apaga la cocina y enciende el
+//! salón" → two clauses), every clause is offered to every tool
+//! ([`Tool::match_clause`]), and the result is a [`Resolution`]:
+//!
+//! - [`Resolution::NotACommand`]: nothing matched; the message goes to the
+//!   LLM as chit-chat.
+//! - [`Resolution::Rejected`]: it looked like a command but something is
+//!   unknown or ambiguous. Nothing is executed and BMO says why. Commands
+//!   are all-or-nothing: one bad clause cancels the whole sentence.
+//! - [`Resolution::Plan`]: one or more calls, run in order by [`execute`].
+//!
+//! A clause without its own verb inherits the previous one, so "enciende
+//! el pasillo y la cocina" switches on both. Matching works on
+//! [`normalize`]d text (no case, accents or punctuation).
+//!
+//! [`Tool::match_clause`]: super::Tool::match_clause
+
+pub mod catalog;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::RwLock;
+
+use super::intents::{contains_phrase, normalize};
+use super::{Tool, ToolRegistry};
+use crate::domotics::Domotics;
+pub use catalog::{Catalog, CatalogStore};
+
+/// Shared, late-filled handle to the domotics layer: tools are built
+/// before the MQTT connection is up, `main.rs` fills it afterwards.
+pub type DomoticsSlot = Arc<RwLock<Option<Arc<Domotics>>>>;
+
+/// How long one tool call in a plan may take.
+const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Most clauses resolved from one message; longer messages are chit-chat.
+const MAX_CLAUSES: usize = 8;
+
+/// A clause without its own verb only inherits the previous one when it
+/// is this short ("y la cocina"); longer ones are their own request.
+const MAX_INHERIT_WORDS: usize = 4;
+
+/// What a clause asks to do with a device or setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verb {
+    /// Turn on / enable.
+    On,
+    /// Turn off / disable.
+    Off,
+}
+
+/// Normalized words that turn something on. Kept to unambiguous verbs:
+/// a clause with a verb that no tool understands cancels the sentence,
+/// so words common in chit-chat ("para", "pon") must not be here.
+const ON_WORDS: &[&str] = &[
+    "enciende", "enciendeme", "enciendes", "encienda", "encender", "prende", "prendeme",
+    "prender", "prenda", "activa", "activame", "activar", "active", "reactiva",
+];
+
+/// Normalized words that turn something off.
+const OFF_WORDS: &[&str] = &[
+    "apaga", "apagame", "apagas", "apague", "apagar", "desactiva", "desactivame",
+    "desactivar", "desactive",
+];
+
+/// Whether a normalized word is one of the generic on/off verbs.
+pub fn is_verb_word(word: &str) -> bool {
+    ON_WORDS.contains(&word) || OFF_WORDS.contains(&word)
+}
+
+/// Words that may surround a command without meaning anything ("hola
+/// BMO, por favor, …"). A clause made only of these is ignored.
+const FILLER_WORDS: &[&str] = &[
+    "hola", "hey", "ey", "oye", "bmo", "bimo", "beemo", "por", "favor", "porfa", "porfi",
+    "gracias", "vale", "venga", "ok", "eh", "buenas", "buenos", "dias", "tardes", "noches",
+    "ahora", "ya",
+];
+
+/// One piece of a message, ready for matching.
+#[derive(Clone, Debug)]
+pub struct Clause {
+    /// The clause as the user wrote it (trimmed).
+    pub text: String,
+    /// [`normalize`]d text.
+    pub normalized: String,
+    /// The clause's own verb, or the inherited one (see [`Clause::inherited`]).
+    pub verb: Option<Verb>,
+    /// Whether [`Clause::verb`] came from an earlier clause.
+    pub inherited: bool,
+}
+
+impl Clause {
+    /// Normalized words.
+    pub fn words(&self) -> impl Iterator<Item = &str> {
+        self.normalized.split(' ').filter(|w| !w.is_empty())
+    }
+
+    /// Whether the normalized clause contains `phrase` as whole words.
+    pub fn has(&self, phrase: &str) -> bool {
+        contains_phrase(&self.normalized, phrase)
+    }
+
+    /// Whether any of `phrases` appears.
+    pub fn has_any(&self, phrases: &[&str]) -> bool {
+        phrases.iter().any(|p| self.has(p))
+    }
+
+    fn is_filler(&self) -> bool {
+        self.words().all(|w| FILLER_WORDS.contains(&w))
+    }
+}
+
+/// Verb of a normalized clause, from its first verb word.
+fn verb_of(normalized: &str) -> Option<Verb> {
+    normalized.split(' ').find_map(|w| {
+        if ON_WORDS.contains(&w) {
+            Some(Verb::On)
+        } else if OFF_WORDS.contains(&w) {
+            Some(Verb::Off)
+        } else {
+            None
+        }
+    })
+}
+
+/// Split `message` into clauses at punctuation and at the connectors
+/// "y", "e", "luego", "después", "además", "también", handing the verb
+/// down to short verb-less clauses.
+pub fn split_clauses(message: &str) -> Vec<Clause> {
+    let mut clauses = Vec::new();
+    let mut previous_verb = None;
+    for chunk in message.split([',', ';', '.', '\n']) {
+        let mut current: Vec<&str> = Vec::new();
+        let mut pieces: Vec<String> = Vec::new();
+        for word in chunk.split_whitespace() {
+            let key = normalize(word);
+            if matches!(key.as_str(), "y" | "e" | "luego" | "despues" | "ademas" | "tambien") {
+                if !current.is_empty() {
+                    pieces.push(current.join(" "));
+                    current.clear();
+                }
+            } else {
+                current.push(word);
+            }
+        }
+        if !current.is_empty() {
+            pieces.push(current.join(" "));
+        }
+        for text in pieces {
+            let normalized = normalize(&text);
+            if normalized.is_empty() {
+                continue;
+            }
+            let own = verb_of(&normalized);
+            let short = normalized.split(' ').count() <= MAX_INHERIT_WORDS;
+            let (verb, inherited) = match own {
+                Some(verb) => (Some(verb), false),
+                None if short => (previous_verb, previous_verb.is_some()),
+                None => (None, false),
+            };
+            if own.is_some() {
+                previous_verb = own;
+            }
+            clauses.push(Clause {
+                text: text.trim().to_string(),
+                normalized,
+                verb,
+                inherited,
+            });
+        }
+    }
+    clauses
+}
+
+/// A device as Zigbee2MQTT reports it right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveDevice {
+    /// Friendly name.
+    pub name: String,
+    /// Last reported state (`"ON"`, `"OFF"`), if any.
+    pub state: Option<String>,
+}
+
+/// Something a clause can point at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// One device, by friendly name. `spoken` is the phrase that matched.
+    Device {
+        /// Friendly name.
+        name: String,
+        /// Phrase the user used.
+        spoken: String,
+    },
+    /// Every device of a room.
+    Room {
+        /// Room name as written in the catalogue.
+        name: String,
+        /// Friendly names of its devices.
+        devices: Vec<String>,
+    },
+    /// A scene from the catalogue.
+    Scene {
+        /// Scene name.
+        name: String,
+    },
+    /// Every known device ("todas las luces").
+    All,
+}
+
+/// Snapshot of what commands can refer to, built once per message.
+#[derive(Clone, Debug, Default)]
+pub struct ResolveContext {
+    /// Aliases, rooms and scenes.
+    pub catalog: Catalog,
+    /// Devices Zigbee2MQTT knows about.
+    pub devices: Vec<LiveDevice>,
+}
+
+/// Phrases that always mean every device.
+const ALL_PHRASES: &[&str] = &["todo", "todos", "todas", "todas las luces", "todos los dispositivos"];
+
+/// Words ignored when comparing a device name with a clause word by word
+/// ("luz del salón" still matches the device "luz salon").
+const NAME_STOPWORDS: &[&str] = &["el", "la", "los", "las", "de", "del", "al", "mi", "tu"];
+
+impl ResolveContext {
+    /// Names of every device commands may switch: live ones plus the
+    /// catalogue's.
+    pub fn device_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.devices.iter().map(|d| d.name.clone()).collect();
+        for entry in &self.catalog.devices {
+            if !names.contains(&entry.name) {
+                names.push(entry.name.clone());
+            }
+        }
+        names.sort();
+        names
+    }
+
+    /// Every target named in `clause`, longest phrases first, without
+    /// overlaps ("luz del pasillo" wins over the room "pasillo").
+    pub fn targets(&self, clause: &Clause) -> Vec<Target> {
+        if clause.has_any(ALL_PHRASES) {
+            return vec![Target::All];
+        }
+        // (normalized phrase, target) candidates.
+        let mut candidates: Vec<(String, Target)> = Vec::new();
+        for name in self.device_names() {
+            let device = |spoken: &str| Target::Device { name: name.clone(), spoken: spoken.to_string() };
+            candidates.push((normalize(&name), device(&name)));
+            if let Some(entry) = self.catalog.device(&name) {
+                for alias in &entry.aliases {
+                    candidates.push((normalize(alias), device(alias)));
+                }
+            }
+        }
+        let mut rooms: Vec<(String, Vec<String>)> = Vec::new();
+        for entry in &self.catalog.devices {
+            if let Some(room) = &entry.room {
+                match rooms.iter_mut().find(|(r, _)| normalize(r) == normalize(room)) {
+                    Some((_, devices)) => devices.push(entry.name.clone()),
+                    None => rooms.push((room.clone(), vec![entry.name.clone()])),
+                }
+            }
+        }
+        for (room, devices) in rooms {
+            candidates.push((normalize(&room), Target::Room { name: room, devices }));
+        }
+        for scene in &self.catalog.scenes {
+            let target = Target::Scene { name: scene.name.clone() };
+            candidates.push((normalize(&scene.name), target.clone()));
+            for alias in &scene.aliases {
+                candidates.push((normalize(alias), target.clone()));
+            }
+        }
+        candidates.sort_by_key(|(phrase, _)| std::cmp::Reverse(phrase.split(' ').count()));
+
+        let words: Vec<&str> = clause.words().collect();
+        let mut used = vec![false; words.len()];
+        let mut found: Vec<Target> = Vec::new();
+        for (phrase, target) in candidates {
+            let Some(span) = find_words(&words, &used, &phrase) else { continue };
+            for index in span {
+                used[index] = true;
+            }
+            if !found.contains(&target) {
+                found.push(target);
+            }
+        }
+        // "apaga las luces" means all of them, but "las luces del salón"
+        // means the room.
+        if found.is_empty() && clause.has_any(&["las luces", "luces"]) {
+            found.push(Target::All);
+        }
+        found
+    }
+}
+
+/// Indices of `words` covering `phrase`: as a contiguous run, or else
+/// every non-stopword of the phrase somewhere in the clause. Words
+/// already claimed by a longer phrase are skipped.
+fn find_words(words: &[&str], used: &[bool], phrase: &str) -> Option<Vec<usize>> {
+    let parts: Vec<&str> = phrase.split(' ').filter(|w| !w.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    // Contiguous match.
+    'start: for start in 0..words.len() {
+        if start + parts.len() > words.len() {
+            break;
+        }
+        for (offset, part) in parts.iter().enumerate() {
+            if used[start + offset] || words[start + offset] != *part {
+                continue 'start;
+            }
+        }
+        return Some((start..start + parts.len()).collect());
+    }
+    // Scattered match of the meaningful words ("luz del salon" ~ "luz salon").
+    let meaningful: Vec<&str> = parts.iter().copied().filter(|w| !NAME_STOPWORDS.contains(w)).collect();
+    if meaningful.len() < 2 {
+        return None;
+    }
+    let mut span = Vec::new();
+    for part in meaningful {
+        let index = (0..words.len()).find(|&i| !used[i] && words[i] == part && !span.contains(&i))?;
+        span.push(index);
+    }
+    Some(span)
+}
+
+/// A tool's answer for one clause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClauseMatch {
+    /// Not for this tool.
+    NoMatch,
+    /// Run the tool with these arguments (a JSON object as a string).
+    Call(String),
+    /// For this tool, but impossible as asked; the message (Spanish, for
+    /// the user) says why, and the whole sentence is cancelled.
+    Invalid(String),
+}
+
+/// One step of a plan.
+#[derive(Clone)]
+pub struct PlannedCall {
+    /// The tool to run.
+    pub tool: Arc<dyn Tool>,
+    /// Its arguments.
+    pub args: String,
+    /// The clause it came from.
+    pub clause: String,
+}
+
+impl std::fmt::Debug for PlannedCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlannedCall")
+            .field("tool", &self.tool.name())
+            .field("args", &self.args)
+            .field("clause", &self.clause)
+            .finish()
+    }
+}
+
+/// Outcome of resolving a message.
+#[derive(Debug)]
+pub enum Resolution {
+    /// Not a command: hand the message to the LLM.
+    NotACommand,
+    /// A command that cannot run; reply with this and do nothing.
+    Rejected(String),
+    /// Calls to run in order.
+    Plan(Vec<PlannedCall>),
+}
+
+/// Resolve `message` against every tool in `registry`.
+pub fn resolve(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> Resolution {
+    let clauses = split_clauses(message);
+    if clauses.is_empty() || clauses.len() > MAX_CLAUSES {
+        return Resolution::NotACommand;
+    }
+    let tools: Vec<Arc<dyn Tool>> = registry.names().into_iter().filter_map(|n| registry.get(n)).collect();
+
+    let mut plan: Vec<PlannedCall> = Vec::new();
+    let mut unmatched: Vec<&Clause> = Vec::new();
+    for clause in &clauses {
+        let mut matched = false;
+        for tool in &tools {
+            match tool.match_clause(clause, ctx) {
+                ClauseMatch::NoMatch => continue,
+                ClauseMatch::Invalid(reason) => return Resolution::Rejected(cancelled(&reason)),
+                ClauseMatch::Call(args) => {
+                    let duplicate = plan.iter().any(|p| p.tool.name() == tool.name() && p.args == args);
+                    if !duplicate {
+                        plan.push(PlannedCall { tool: tool.clone(), args, clause: clause.text.clone() });
+                    }
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched && !clause.is_filler() {
+            unmatched.push(clause);
+        }
+    }
+
+    if plan.is_empty() {
+        // A lone "apaga la cocina" with no cocina is still a command.
+        if let Some(clause) = unmatched.iter().find(|c| c.verb.is_some() && !c.inherited) {
+            return Resolution::Rejected(cancelled(&format!("No sé qué es «{}».", target_words(clause))));
+        }
+        return Resolution::NotACommand;
+    }
+    if let Some(clause) = unmatched.iter().find(|c| c.verb.is_some()) {
+        // Part of a chained order is unknown: run none of it.
+        return Resolution::Rejected(cancelled(&format!("No sé qué es «{}».", target_words(clause))));
+    }
+    if let Some(clause) = unmatched.first() {
+        // Chit-chat next to a command ("enciende la luz y cuéntame un
+        // chiste"): run the command, say the rest was not understood.
+        tracing::info!(target: "bmo_ai::tools", clause = %clause.text, "ignoring non-command clause");
+    }
+    Resolution::Plan(plan)
+}
+
+/// The clause without its verb, for "no sé qué es «…»".
+fn target_words(clause: &Clause) -> String {
+    let words: Vec<&str> = clause
+        .text
+        .split_whitespace()
+        .filter(|w| verb_of(&normalize(w)).is_none() && !NAME_STOPWORDS.contains(&normalize(w).as_str()))
+        .collect();
+    if words.is_empty() { clause.text.clone() } else { words.join(" ") }
+}
+
+fn cancelled(reason: &str) -> String {
+    format!("{reason} No he hecho nada.")
+}
+
+/// Run `plan` in order and build the spoken reply.
+///
+/// Each step's reply comes from [`Tool::user_facing_summary`] (falling
+/// back to the raw result). A failing step is reported and the rest still
+/// run: the plan was validated up front, so a failure here is an outage
+/// (MQTT down, no network), not a misunderstanding.
+pub async fn execute(plan: &[PlannedCall]) -> String {
+    let mut replies: Vec<String> = Vec::new();
+    for call in plan {
+        let started = std::time::Instant::now();
+        let reply = match tokio::time::timeout(CALL_TIMEOUT, call.tool.execute(&call.args)).await {
+            Ok(Ok(result)) => call
+                .tool
+                .user_facing_summary(&call.clause, &result)
+                .unwrap_or(result),
+            Ok(Err(error)) => {
+                tracing::warn!(target: "bmo_ai::tools", tool = call.tool.name(), "command failed: {error:#}");
+                format!("No he podido hacer «{}».", call.clause)
+            }
+            Err(_) => {
+                tracing::warn!(target: "bmo_ai::tools", tool = call.tool.name(), "command timed out");
+                format!("«{}» está tardando demasiado; no sé si se ha hecho.", call.clause)
+            }
+        };
+        tracing::info!(
+            target: "bmo_ai::tools",
+            tool = call.tool.name(),
+            args = %call.args,
+            elapsed = ?started.elapsed(),
+            "command executed"
+        );
+        let reply = sentence(&reply);
+        if !replies.contains(&reply) {
+            replies.push(reply);
+        }
+    }
+    replies.join(" ")
+}
+
+/// Capitalize and end with punctuation, so joined replies read (and are
+/// spoken) as separate sentences.
+fn sentence(reply: &str) -> String {
+    let reply = reply.trim();
+    let mut chars = reply.chars();
+    let Some(first) = chars.next() else { return String::new() };
+    let mut out: String = first.to_uppercase().chain(chars).collect();
+    if !out.ends_with(['.', '!', '?', '…']) {
+        out.push('.');
+    }
+    out
+}
+
+/// Where tools get the live data they match against.
+#[derive(Clone)]
+pub struct ContextSource {
+    /// Aliases, rooms and scenes.
+    pub catalog: Arc<CatalogStore>,
+    /// Zigbee devices.
+    pub domotics: DomoticsSlot,
+}
+
+impl ContextSource {
+    /// Snapshot for one message. Only local (Zigbee) devices are listed:
+    /// the eWeLink cloud list would add a network round-trip per message.
+    pub async fn snapshot(&self) -> ResolveContext {
+        let devices = match self.domotics.read().await.clone() {
+            Some(domotics) => domotics
+                .local_devices()
+                .await
+                .into_iter()
+                .map(|d| LiveDevice { name: d.name, state: d.state })
+                .collect(),
+            None => Vec::new(),
+        };
+        ResolveContext { catalog: self.catalog.current(), devices }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catalog::{DeviceEntry, Scene, SceneAction};
+
+    fn ctx() -> ResolveContext {
+        ResolveContext {
+            catalog: Catalog {
+                devices: vec![
+                    DeviceEntry { name: "luz pasillo".into(), aliases: vec!["entrada".into()], room: Some("pasillo".into()) },
+                    DeviceEntry { name: "lampara".into(), aliases: vec![], room: Some("salón".into()) },
+                    DeviceEntry { name: "tira led".into(), aliases: vec![], room: Some("salón".into()) },
+                ],
+                scenes: vec![Scene {
+                    name: "modo noche".into(),
+                    aliases: vec!["buenas noches".into()],
+                    actions: vec![SceneAction { device: "lampara".into(), on: false }],
+                }],
+            },
+            devices: vec![LiveDevice { name: "luz pasillo".into(), state: Some("OFF".into()) }],
+        }
+    }
+
+    fn texts(clauses: &[Clause]) -> Vec<(&str, Option<Verb>)> {
+        clauses.iter().map(|c| (c.normalized.as_str(), c.verb)).collect()
+    }
+
+    #[test]
+    fn splits_chained_orders_and_hands_the_verb_down() {
+        let clauses = split_clauses("Apaga la cocina y enciende la luz del salón");
+        assert_eq!(texts(&clauses), [("apaga la cocina", Some(Verb::Off)), ("enciende la luz del salon", Some(Verb::On))]);
+
+        let clauses = split_clauses("enciende el pasillo y el salón, por favor");
+        assert_eq!(
+            texts(&clauses),
+            [("enciende el pasillo", Some(Verb::On)), ("el salon", Some(Verb::On)), ("por favor", Some(Verb::On))]
+        );
+        assert!(clauses[1].inherited);
+
+        // A long clause without a verb is its own request.
+        let clauses = split_clauses("apaga la luz y dime qué tiempo va a hacer mañana");
+        assert_eq!(clauses[1].verb, None);
+    }
+
+    #[test]
+    fn targets_prefer_the_longest_phrase() {
+        let ctx = ctx();
+        let clause = |t: &str| split_clauses(t).remove(0);
+        assert_eq!(
+            ctx.targets(&clause("enciende la luz del pasillo")),
+            [Target::Device { name: "luz pasillo".into(), spoken: "luz pasillo".into() }]
+        );
+        assert_eq!(
+            ctx.targets(&clause("enciende el pasillo")),
+            [Target::Room { name: "pasillo".into(), devices: vec!["luz pasillo".into()] }]
+        );
+        assert_eq!(
+            ctx.targets(&clause("apaga el salon")),
+            [Target::Room { name: "salón".into(), devices: vec!["lampara".into(), "tira led".into()] }]
+        );
+        assert_eq!(ctx.targets(&clause("enciende la entrada")).len(), 1);
+        assert_eq!(ctx.targets(&clause("apaga todas las luces")), [Target::All]);
+        assert_eq!(ctx.targets(&clause("activa el modo noche")), [Target::Scene { name: "modo noche".into() }]);
+        assert!(ctx.targets(&clause("enciende la cocina")).is_empty());
+        // Two targets in one clause.
+        assert_eq!(ctx.targets(&clause("apaga la lampara la tira led")).len(), 2);
+    }
+
+    /// Catalogue described at the top of `corpus.toml`.
+    fn corpus_ctx() -> ResolveContext {
+        let device = |name: &str, aliases: &[&str], room: &str| DeviceEntry {
+            name: name.into(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            room: Some(room.into()),
+        };
+        let off = |device: &str| SceneAction { device: device.into(), on: false };
+        let catalog = Catalog {
+            devices: vec![
+                device("luz pasillo", &["entrada"], "pasillo"),
+                device("lampara", &[], "salón"),
+                device("tira led", &[], "salón"),
+                device("luz cocina", &[], "cocina"),
+            ],
+            scenes: vec![Scene {
+                name: "modo noche".into(),
+                aliases: vec!["noche".into()],
+                actions: vec![off("lampara"), off("tira led"), off("luz cocina")],
+            }],
+        };
+        catalog.validate(None).expect("corpus catalog is valid");
+        ResolveContext {
+            catalog,
+            devices: vec![LiveDevice { name: "luz pasillo".into(), state: Some("OFF".into()) }],
+        }
+    }
+
+    fn corpus_registry() -> ToolRegistry {
+        use crate::tools::builtin::{bmo_settings, domotics, get_time, weather};
+        let slot: DomoticsSlot = Arc::new(RwLock::new(None));
+        let settings_path = std::env::temp_dir().join(format!("bmo-corpus-settings-{}.json", std::process::id()));
+        let settings = Arc::new(crate::settings::SettingsStore::load(settings_path));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(get_time::GetTime));
+        registry.register(Arc::new(domotics::ControlDevice::new(slot.clone())));
+        registry.register(Arc::new(domotics::DeviceStatus::new(slot)));
+        registry.register(Arc::new(bmo_settings::BmoSettings::new(settings)));
+        registry.register(Arc::new(weather::GetWeather::new(crate::config::WeatherConfig::default())));
+        registry
+    }
+
+    /// Compact form of a planned call, as written in `corpus.toml`.
+    fn describe(call: &PlannedCall) -> String {
+        let args: serde_json::Value = if call.args.trim().is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_str(&call.args).expect("args are JSON")
+        };
+        let name = call.tool.name();
+        let detail = match name {
+            "control_device" => args["actions"]
+                .as_array()
+                .expect("actions")
+                .iter()
+                .map(|a| format!("{}={}", a["device"].as_str().unwrap_or("?"), if a["on"] == true { "on" } else { "off" }))
+                .collect::<Vec<_>>()
+                .join(" "),
+            "device_status" => {
+                let devices: Vec<&str> = args["devices"].as_array().expect("devices").iter().filter_map(|d| d.as_str()).collect();
+                if devices.is_empty() { "lista".into() } else { devices.join(" ") }
+            }
+            "bmo_settings" => {
+                if args["query"] == true {
+                    "consulta".into()
+                } else {
+                    args.as_object()
+                        .expect("object")
+                        .iter()
+                        .filter(|(k, _)| *k != "query")
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
+            }
+            "get_weather" => {
+                let rain = if args["rain"] == true { " lluvia" } else { "" };
+                format!("{}{rain}", args["day"].as_str().unwrap_or("?"))
+            }
+            _ => String::new(),
+        };
+        if detail.is_empty() { name.to_string() } else { format!("{name} {detail}") }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Corpus {
+        case: Vec<Case>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        text: String,
+        expect: toml::Value,
+    }
+
+    #[test]
+    fn spanish_command_corpus() {
+        let corpus: Corpus = toml::from_str(include_str!("corpus.toml")).expect("corpus.toml parses");
+        let registry = corpus_registry();
+        let ctx = corpus_ctx();
+        let mut failures = Vec::new();
+        for case in &corpus.case {
+            let got: toml::Value = match resolve(&registry, &ctx, &case.text) {
+                Resolution::NotACommand => "llm".into(),
+                Resolution::Rejected(_) => "rechazada".into(),
+                Resolution::Plan(plan) => toml::Value::Array(plan.iter().map(|c| describe(c).into()).collect()),
+            };
+            if got != case.expect {
+                failures.push(format!("«{}»: esperaba {}, salió {}", case.text, case.expect, got));
+            }
+        }
+        assert!(corpus.case.len() >= 40, "the corpus should stay representative");
+        assert!(failures.is_empty(), "{} de {} frases fallan:\n{}", failures.len(), corpus.case.len(), failures.join("\n"));
+    }
+
+    #[test]
+    fn joined_replies_are_sentences() {
+        assert_eq!(sentence("las tres y tres de la noche"), "Las tres y tres de la noche.");
+        assert_eq!(sentence("¿Vale?"), "¿Vale?");
+        assert_eq!(sentence("  "), "");
+    }
+
+    #[test]
+    fn filler_clauses_are_recognized() {
+        let clauses = split_clauses("Hola BMO, por favor");
+        assert!(clauses.iter().all(Clause::is_filler));
+    }
+}

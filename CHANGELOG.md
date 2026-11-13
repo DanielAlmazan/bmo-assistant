@@ -1,5 +1,67 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-13 — Órdenes sin LLM: dispositivos, ajustes y tiempo, encadenadas
+
+BMO entiende órdenes por texto sin usar ningún modelo, sueltas o
+encadenadas: «apaga la cocina y enciende el salón».
+
+### Cambios
+
+- Nuevo `src/tools/commands/`:
+  - Divide la frase en cláusulas por puntuación y por «y», «luego»,
+    «después»… Una cláusula corta sin verbo hereda el anterior: «enciende el
+    pasillo y la cocina».
+  - Pregunta a cada herramienta con `Tool::match_clause`.
+  - Es todo o nada: si una parte no se conoce, no ejecuta ninguna
+    («No sé qué es «garaje». No he hecho nada.»).
+  - Las respuestas encadenadas salen como frases separadas.
+- Catálogo `data/comandos.json` (`CatalogStore`):
+  - Alias y habitación por dispositivo, y escenas.
+  - Se valida que ningún nombre ni alias choque, incluso sin acentos.
+  - «Todo», «todas las luces» y «las luces» están reservados.
+- Herramientas nuevas, todas `intent_only`, así que el LLM no las ve y
+  conserva el habla por frases:
+  - `control_device`: dispositivos, habitaciones, escenas y «todas las
+    luces». Confirma con las palabras del usuario («He encendido la luz del
+    pasillo.»).
+  - `device_status`: «¿está encendida…?» y «¿qué dispositivos tienes?».
+  - `bmo_settings`: detección y avisos de gatos, «avísame cada 15 minutos»
+    y «¿están activadas las alertas?».
+  - `get_weather`: Open-Meteo para Alicante centro (), configurable
+    en `[weather]`, con caché de 10 minutos. Hoy, mañana, pasado mañana y
+    «¿va a llover?».
+- Página `/comandos` («Órdenes» en el menú):
+  - Edita alias, habitaciones y escenas.
+  - «Probar una frase» enseña qué haría BMO sin ejecutar nada.
+  - API en `/api/catalog`.
+- Telegram pierde su atajo propio «enciende/apaga» (`telegram/commands.rs`):
+  ahora todos los canales usan el mismo resolutor.
+- Corpus de 47 frases en `src/tools/commands/corpus.toml`, comprobado en
+  los tests.
+
+### Fallos antiguos corregidos
+
+- `build_domotics` solo usaba Zigbee si ya conocía algún dispositivo justo al
+  conectar, y en ese momento la lista siempre está vacía. Así que la
+  domótica quedaba desconectada y el atajo de Telegram tampoco podía
+  funcionar. Ahora basta con que MQTT conecte.
+- El cliente Zigbee buscaba el estado en `zigbee2mqtt/<nombre>/state`, pero
+  Zigbee2MQTT lo publica en `zigbee2mqtt/<nombre>`. Además, el mensaje de
+  `availability` («online») pisaba el encendido/apagado.
+
+### Verificación en la Pi
+
+- 254 tests pasan.
+- Por el chat web: «Enciende el pasillo» y «apaga la entrada, por favor»
+  publican `{"state":"ON"}` y `{"state":"OFF"}` en `zigbee2mqtt/luz
+  pasillo/set`.
+- «¿Qué tiempo hace?»: 0,27 s con red y 0,06 s desde la caché.
+- «¿Qué hora es y qué tiempo hace?» encadena las dos respuestas.
+- «Apaga la cocina y enciende el pasillo» se rechaza entera.
+- La API rechaza un alias repetido.
+- **La luz no se ha encendido de verdad**: el dongle Zigbee no aparece en
+  `lsusb` y `bmo-zigbee2mqtt` reinicia en bucle. Falta reconectarlo.
+
 ## 2026-11-13 — La voz del chat web suena en el dispositivo que pregunta
 
 Antes, las respuestas del chat web sonaban siempre por el HDMI de la Pi,
