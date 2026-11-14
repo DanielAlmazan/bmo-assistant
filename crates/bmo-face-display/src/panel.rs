@@ -63,7 +63,11 @@ impl PanelData {
             .as_array()
             .map(|all| {
                 all.iter()
-                    .filter(|d| d.get("kind").and_then(Value::as_str).is_none_or(|k| k == "light"))
+                    .filter(|d| {
+                        d.get("kind")
+                            .and_then(Value::as_str)
+                            .is_none_or(|k| k == "light")
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -72,7 +76,11 @@ impl PanelData {
             .map(|all| {
                 all.iter()
                     .filter_map(|r| r.get("name")?.as_str())
-                    .filter(|room| lights.iter().any(|d| d.get("room").and_then(Value::as_str) == Some(room)))
+                    .filter(|room| {
+                        lights
+                            .iter()
+                            .any(|d| d.get("room").and_then(Value::as_str) == Some(room))
+                    })
                     .map(str::to_owned)
                     .take(MAX_ROOMS)
                     .collect()
@@ -134,7 +142,11 @@ pub struct Panel {
 impl Panel {
     /// Open at `now`; data arrives later.
     pub fn open(now: f64) -> Self {
-        Self { last_touch: now, data: None, message: None }
+        Self {
+            last_touch: now,
+            data: None,
+            message: None,
+        }
     }
 
     /// Data arrived (or changed).
@@ -145,6 +157,11 @@ impl Panel {
     /// Show a short line at the bottom (BMO's reply, an error).
     pub fn set_message(&mut self, message: impl Into<String>, now: f64) {
         self.message = Some(message.into());
+        self.last_touch = now;
+    }
+
+    /// Restart the idle timer (it has just finished opening).
+    pub fn touch(&mut self, now: f64) {
         self.last_touch = now;
     }
 
@@ -166,7 +183,9 @@ impl Panel {
     }
 
     fn buttons(&self) -> Vec<Button> {
-        let Some(data) = &self.data else { return Vec::new() };
+        let Some(data) = &self.data else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         let (top, h, gap) = (130.0, 72.0, 12.0);
         for (i, scene) in data.scenes.iter().enumerate() {
@@ -225,7 +244,9 @@ impl Panel {
         let transform = view.transform();
         {
             let pixmap = painter.pixmap_mut();
-            if let Some(all) = Rect::from_xywh(0.0, 0.0, pixmap.width() as f32, pixmap.height() as f32) {
+            if let Some(all) =
+                Rect::from_xywh(0.0, 0.0, pixmap.width() as f32, pixmap.height() as f32)
+            {
                 pixmap.fill_rect(all, &solid(BG, 1.0), Transform::identity(), None);
             }
         }
@@ -235,7 +256,13 @@ impl Panel {
                 continue;
             }
             if let Some(path) = rounded(b.x, b.y, b.w, b.h, 18.0) {
-                painter.pixmap_mut().fill_path(&path, &solid(b.color, 1.0), FillRule::Winding, transform, None);
+                painter.pixmap_mut().fill_path(
+                    &path,
+                    &solid(b.color, 1.0),
+                    FillRule::Winding,
+                    transform,
+                    None,
+                );
             }
         }
         let Some(text) = text else { return };
@@ -246,7 +273,13 @@ impl Panel {
             text.draw_centered(pixmap, title, px(34.0), cx, y, TITLE);
         }
         for b in &buttons {
-            let size = if b.w <= 150.0 { 23.0 } else if b.w <= 180.0 { 26.0 } else { 28.0 };
+            let size = if b.w <= 150.0 {
+                23.0
+            } else if b.w <= 180.0 {
+                26.0
+            } else {
+                28.0
+            };
             let max = (b.w - 20.0) * view.scale;
             let label = fit(text, &b.label, px(size), max as f32);
             let (cx, y) = view.to_px(b.x + b.w / 2.0, b.y + b.h / 2.0 + size * 0.36);
@@ -319,7 +352,8 @@ mod tests {
             "devices": [{"name": "luz pasillo", "room": "pasillo"}, {"name": "enchufe", "room": "Despacho", "kind": "plug"}],
             "scenes": [{"name": "Buenas noches"}, {"name": "Cine", "enabled": false}]
         }});
-        let settings = serde_json::json!({"settings": {"cat_detection": true, "cat_alerts": false}});
+        let settings =
+            serde_json::json!({"settings": {"cat_detection": true, "cat_alerts": false}});
         PanelData::from_api(&catalog, &settings)
     }
 
@@ -336,17 +370,26 @@ mod tests {
         let mut p = Panel::open(0.0);
         assert_eq!(p.tap(200.0, 160.0, 1.0), Action::Nothing, "no data yet");
         p.set_data(data());
-        assert_eq!(p.tap(200.0, 160.0, 2.0), Action::Scene("Buenas noches".into()));
+        assert_eq!(
+            p.tap(200.0, 160.0, 2.0),
+            Action::Scene("Buenas noches".into())
+        );
         assert_eq!(p.tap(700.0, 150.0, 3.0), Action::Lights(None, true));
         assert_eq!(p.tap(850.0, 150.0, 4.0), Action::Lights(None, false));
-        assert_eq!(p.tap(1000.0, 230.0, 5.0), Action::Toggle("cat_alerts", true));
+        assert_eq!(
+            p.tap(1000.0, 230.0, 5.0),
+            Action::Toggle("cat_alerts", true)
+        );
         assert_eq!(p.tap(5.0, 5.0, 6.0), Action::Close);
         assert_eq!(p.deadline(), 6.0 + PANEL_IDLE_MS);
     }
 
     #[test]
     fn light_orders_read_naturally() {
-        assert_eq!(lights_order(Some("pasillo"), true), "Enciende las luces del pasillo");
+        assert_eq!(
+            lights_order(Some("pasillo"), true),
+            "Enciende las luces del pasillo"
+        );
         assert_eq!(lights_order(None, false), "Apaga todas las luces");
     }
 }

@@ -1,5 +1,44 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Pantallas que siguen al dedo y cámara arreglada (rama `feature/cara-rust`)
+
+### Cámara
+Al deslizar a la izquierda se quedaba en «Conectando con la cámara…». Los
+fotogramas de la cámara son JPEG codificados en RGB (marcador Adobe), no
+en el YCbCr habitual, y zune-jpeg no sabe pasarlos directamente a RGBA.
+Fallaba cada fotograma y el error solo salía en modo debug.
+
+Ahora se decodifica a RGB y se añade el alfa a mano, y el fallo sale en el
+log como aviso. Comprobado con un fotograma real de la Pi (640×640). La
+foto de las alertas de gato usa la misma cámara, así que tenía el mismo
+problema.
+
+### Transiciones progresivas (`slide.rs`)
+El reloj, el panel y la cámara entran desde su borde siguiendo el dedo:
+
+| Pantalla | Entra por | Se abre | Se cierra |
+|---|---|---|---|
+| Cámara | la derecha | arrastrando a la izquierda | arrastrando a la derecha |
+| Reloj | abajo | arrastrando hacia arriba | arrastrando hacia abajo |
+| Panel | arriba | arrastrando hacia abajo | arrastrando hacia arriba |
+
+- El eje del arrastre se fija al salir del círculo de tolerancia (30
+  unidades), así que un arrastre diagonal no cambia de pantalla a mitad.
+- Al soltar:
+  - Si se ve el **35 %** o más, termina de abrirse.
+  - Un gesto rápido (menos de 350 ms) basta con un **8 %**.
+  - Si no, vuelve atrás con una animación corta. Al cerrar, lo mismo a
+    la inversa.
+- Un toque o el tiempo de espera también la cierran deslizándola.
+- La caricia pasa a ser arrastrar **hacia la derecha** sobre la cara,
+  porque hacia la izquierda ahora sale la cámara.
+- El contenido de la pantalla se prepara en cuanto empieza el arrastre
+  (tiempo, panel, conexión a la cámara). Si se suelta antes de tiempo, se
+  descarta.
+
+Probado: tests del eje, el seguimiento, los umbrales y el gesto rápido, más
+imágenes a medio camino. Falta probarlo con el dedo.
+
 ## 2026-11-14 — La pantalla de BMO: subtítulos, reacciones, reloj, panel, cámara, gatos y modo noche (rama `feature/cara-rust`)
 
 Todo funciona en la cara nativa de la Pi (`bmo-face-display`).

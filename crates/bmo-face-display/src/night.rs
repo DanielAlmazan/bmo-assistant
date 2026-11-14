@@ -20,7 +20,11 @@ pub struct FaceSettings {
 
 impl Default for FaceSettings {
     fn default() -> Self {
-        Self { subtitles: true, sleep: None, screen_off_minutes: 0 }
+        Self {
+            subtitles: true,
+            sleep: None,
+            screen_off_minutes: 0,
+        }
     }
 }
 
@@ -31,9 +35,17 @@ impl FaceSettings {
         let sleep = settings.get("face_sleep");
         let window = sleep
             .filter(|s| s.get("enabled").and_then(Value::as_bool) == Some(true))
-            .and_then(|s| Some((minutes(s.get("start")?.as_str()?)?, minutes(s.get("end")?.as_str()?)?)));
+            .and_then(|s| {
+                Some((
+                    minutes(s.get("start")?.as_str()?)?,
+                    minutes(s.get("end")?.as_str()?)?,
+                ))
+            });
         Some(Self {
-            subtitles: settings.get("face_subtitles").and_then(Value::as_bool).unwrap_or(true),
+            subtitles: settings
+                .get("face_subtitles")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             sleep: window,
             screen_off_minutes: settings
                 .get("face_screen_off_minutes")
@@ -84,7 +96,13 @@ impl Night {
     }
 
     /// Decide the screen at `now` (ms) for local `minute` of the day.
-    pub fn update(&mut self, settings: &FaceSettings, minute: u32, bmo_busy: bool, now: f64) -> Screen {
+    pub fn update(
+        &mut self,
+        settings: &FaceSettings,
+        minute: u32,
+        bmo_busy: bool,
+        now: f64,
+    ) -> Screen {
         if bmo_busy {
             self.poke(now);
         }
@@ -104,7 +122,8 @@ impl Night {
     /// When the screen will next change by itself (going dark), if ever.
     pub fn next_change(&self, settings: &FaceSettings) -> Option<f64> {
         let since = self.asleep_since?;
-        (settings.screen_off_minutes > 0).then(|| since + f64::from(settings.screen_off_minutes) * 60_000.0)
+        (settings.screen_off_minutes > 0)
+            .then(|| since + f64::from(settings.screen_off_minutes) * 60_000.0)
     }
 }
 
@@ -113,7 +132,11 @@ mod tests {
     use super::*;
 
     fn night(start: u32, end: u32, off: u32) -> FaceSettings {
-        FaceSettings { subtitles: true, sleep: Some((start, end)), screen_off_minutes: off }
+        FaceSettings {
+            subtitles: true,
+            sleep: Some((start, end)),
+            screen_off_minutes: off,
+        }
     }
 
     #[test]
@@ -127,8 +150,10 @@ mod tests {
         assert!(!settings.subtitles);
         assert_eq!(settings.sleep, Some((23 * 60 + 30, 7 * 60 + 30)));
         assert_eq!(settings.screen_off_minutes, 10);
-        let off: Value = serde_json::from_str(r#"{"settings":{"face_sleep":{"enabled":false,"start":"23:30","end":"07:30"}}}"#)
-            .unwrap_or_default();
+        let off: Value = serde_json::from_str(
+            r#"{"settings":{"face_sleep":{"enabled":false,"start":"23:30","end":"07:30"}}}"#,
+        )
+        .unwrap_or_default();
         assert_eq!(FaceSettings::from_api(&off).and_then(|s| s.sleep), None);
     }
 

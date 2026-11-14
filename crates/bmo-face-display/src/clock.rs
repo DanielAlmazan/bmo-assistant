@@ -14,10 +14,28 @@ pub const CLOCK_MS: f64 = 6_000.0;
 /// Weather older than this is fetched again.
 pub const WEATHER_MAX_AGE_MS: f64 = 10.0 * 60_000.0;
 
-const DAYS: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+const DAYS: [&str; 7] = [
+    "lunes",
+    "martes",
+    "miércoles",
+    "jueves",
+    "viernes",
+    "sábado",
+    "domingo",
+];
 const MONTHS: [&str; 12] = [
-    "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
-    "noviembre", "diciembre",
+    "enero",
+    "febrero",
+    "marzo",
+    "abril",
+    "mayo",
+    "junio",
+    "julio",
+    "agosto",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
 ];
 const WHITE: Color = Color::hex(0xFFFFFF);
 const SOFT: Color = Color::hex(0xC9E4C3);
@@ -65,15 +83,32 @@ pub fn date_line(date: impl Datelike) -> String {
 }
 
 /// Draw the card over whatever is on screen.
-pub fn draw(painter: &mut Painter, text: &mut Text, now: chrono::DateTime<chrono::Local>, weather: Option<&Weather>) {
+pub fn draw(
+    painter: &mut Painter,
+    text: &mut Text,
+    now: chrono::DateTime<chrono::Local>,
+    weather: Option<&Weather>,
+) {
     let view = painter.view();
     let pixmap = painter.pixmap_mut();
     if let Some(all) = Rect::from_xywh(0.0, 0.0, pixmap.width() as f32, pixmap.height() as f32) {
-        pixmap.fill_rect(all, &solid(Color::hex(0x121815), 1.0), Transform::identity(), None);
+        pixmap.fill_rect(
+            all,
+            &solid(Color::hex(0x121815), 1.0),
+            Transform::identity(),
+            None,
+        );
     }
     let px = |size: f64| (size * view.scale) as f32;
     let (cx, y) = view.to_px(640.0, 330.0);
-    text.draw_centered(pixmap, &format!("{:02}:{:02}", now.hour(), now.minute()), px(200.0), cx, y, WHITE);
+    text.draw_centered(
+        pixmap,
+        &format!("{:02}:{:02}", now.hour(), now.minute()),
+        px(200.0),
+        cx,
+        y,
+        WHITE,
+    );
     let (cx, y) = view.to_px(640.0, 420.0);
     text.draw_centered(pixmap, &date_line(now.date_naive()), px(46.0), cx, y, SOFT);
     match weather {
@@ -105,7 +140,9 @@ mod tests {
 
     #[test]
     fn weather_lines_skip_unlikely_rain() {
-        let w = Weather::from_api(&serde_json::json!({"now": 19, "sky": "Hay algunas nubes", "max": 22, "min": 12, "rain": 10}));
+        let w = Weather::from_api(
+            &serde_json::json!({"now": 19, "sky": "Hay algunas nubes", "max": 22, "min": 12, "rain": 10}),
+        );
         let (first, second) = w.map(|w| w.lines()).unwrap_or_default();
         assert_eq!(first, "19° · Hay algunas nubes");
         assert_eq!(second, "máx 22° · mín 12°");

@@ -25,9 +25,17 @@ impl Api {
         let rest = ws_url
             .strip_prefix("ws://")
             .map(|r| format!("http://{r}"))
-            .or_else(|| ws_url.strip_prefix("wss://").map(|r| format!("https://{r}")))
+            .or_else(|| {
+                ws_url
+                    .strip_prefix("wss://")
+                    .map(|r| format!("https://{r}"))
+            })
             .unwrap_or_else(|| ws_url.to_string());
-        let base = rest.strip_suffix("/ws").unwrap_or(&rest).trim_end_matches('/').to_string();
+        let base = rest
+            .strip_suffix("/ws")
+            .unwrap_or(&rest)
+            .trim_end_matches('/')
+            .to_string();
         let agent = ureq::AgentBuilder::new().timeout(TIMEOUT).build();
         Self { base, agent }
     }
@@ -54,8 +62,14 @@ impl Api {
 
     /// GET a long-lived response (the MJPEG stream) as a reader. No
     /// overall timeout: the stream ends when the reader is dropped.
-    pub fn get_stream(&self, path: &str) -> anyhow::Result<Box<dyn std::io::Read + Send + Sync + 'static>> {
-        let agent = ureq::AgentBuilder::new().timeout_connect(TIMEOUT).timeout_read(TIMEOUT).build();
+    pub fn get_stream(
+        &self,
+        path: &str,
+    ) -> anyhow::Result<Box<dyn std::io::Read + Send + Sync + 'static>> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(TIMEOUT)
+            .timeout_read(TIMEOUT)
+            .build();
         Ok(agent.get(&self.url(path)).call()?.into_reader())
     }
 
@@ -84,13 +98,15 @@ impl Api {
     ) {
         let api = self.clone();
         let proxy = proxy.clone();
-        let spawned = std::thread::Builder::new().name("bmo-api".into()).spawn(move || {
-            if let Some(event) = job(&api)
-                && proxy.send_event(event).is_err()
-            {
-                tracing::debug!("API result dropped: the window is closing");
-            }
-        });
+        let spawned = std::thread::Builder::new()
+            .name("bmo-api".into())
+            .spawn(move || {
+                if let Some(event) = job(&api)
+                    && proxy.send_event(event).is_err()
+                {
+                    tracing::debug!("API result dropped: the window is closing");
+                }
+            });
         if let Err(error) = spawned {
             tracing::warn!(%error, "could not start an API worker thread");
         }
@@ -103,7 +119,13 @@ mod tests {
 
     #[test]
     fn the_api_sits_next_to_the_websocket() {
-        assert_eq!(Api::from_ws_url("ws://127.0.0.1:8080/ws").url("/api/weather"), "http://127.0.0.1:8080/api/weather");
-        assert_eq!(Api::from_ws_url("wss://bmo.example/ws").url("/api/x"), "https://bmo.example/api/x");
+        assert_eq!(
+            Api::from_ws_url("ws://127.0.0.1:8080/ws").url("/api/weather"),
+            "http://127.0.0.1:8080/api/weather"
+        );
+        assert_eq!(
+            Api::from_ws_url("wss://bmo.example/ws").url("/api/x"),
+            "https://bmo.example/api/x"
+        );
     }
 }

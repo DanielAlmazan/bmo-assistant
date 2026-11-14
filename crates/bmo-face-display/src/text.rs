@@ -41,8 +41,12 @@ impl Text {
     /// Load a TrueType/OpenType font file.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let bytes = std::fs::read(path).with_context(|| format!("read font {}", path.display()))?;
-        let font = FontVec::try_from_vec(bytes).map_err(|e| anyhow::anyhow!("parse font {}: {e}", path.display()))?;
-        Ok(Self { font, glyphs: HashMap::new() })
+        let font = FontVec::try_from_vec(bytes)
+            .map_err(|e| anyhow::anyhow!("parse font {}: {e}", path.display()))?;
+        Ok(Self {
+            font,
+            glyphs: HashMap::new(),
+        })
     }
 
     fn glyph(&mut self, ch: char, px: f32) -> &Glyph {
@@ -52,14 +56,23 @@ impl Text {
         let font = &self.font;
         // `px` is the em size (as in CSS); ab_glyph scales by the font's
         // full height (ascent − descent), which is larger than an em.
-        let em_to_height = font.units_per_em().map_or(1.0, |em| font.height_unscaled() / em);
+        let em_to_height = font
+            .units_per_em()
+            .map_or(1.0, |em| font.height_unscaled() / em);
         let scale = PxScale::from(px * em_to_height);
         self.glyphs.entry((ch, px.to_bits())).or_insert_with(|| {
             let id = font.glyph_id(ch);
             let advance = font.as_scaled(scale).h_advance(id);
             let positioned = id.with_scale_and_position(scale, point(0.0, 0.0));
             let Some(outline) = font.outline_glyph(positioned) else {
-                return Glyph { left: 0, top: 0, width: 0, height: 0, coverage: Vec::new(), advance };
+                return Glyph {
+                    left: 0,
+                    top: 0,
+                    width: 0,
+                    height: 0,
+                    coverage: Vec::new(),
+                    advance,
+                };
             };
             let bounds = outline.px_bounds();
             let (width, height) = (bounds.width() as usize, bounds.height() as usize);
@@ -69,7 +82,14 @@ impl Text {
                     *cell = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
                 }
             });
-            Glyph { left: bounds.min.x as i32, top: bounds.min.y as i32, width, height, coverage, advance }
+            Glyph {
+                left: bounds.min.x as i32,
+                top: bounds.min.y as i32,
+                width,
+                height,
+                coverage,
+                advance,
+            }
         })
     }
 
@@ -80,7 +100,15 @@ impl Text {
 
     /// Draw `s` centred on `cx`, with its baseline at `baseline` (pixels).
     /// The pixmap must be opaque, which it always is here.
-    pub fn draw_centered(&mut self, pixmap: &mut Pixmap, s: &str, px: f32, cx: f32, baseline: f32, color: Color) {
+    pub fn draw_centered(
+        &mut self,
+        pixmap: &mut Pixmap,
+        s: &str,
+        px: f32,
+        cx: f32,
+        baseline: f32,
+        color: Color,
+    ) {
         let mut pen = cx - self.width(s, px) / 2.0;
         let (width, height) = (pixmap.width() as i32, pixmap.height() as i32);
         let baseline = baseline.round() as i32;
@@ -127,6 +155,9 @@ mod tests {
         let mut pixmap = Pixmap::new(200, 60).unwrap_or_else(|| panic!("pixmap"));
         pixmap.fill(tiny_skia::Color::WHITE);
         text.draw_centered(&mut pixmap, "Ñandú", 30.0, 100.0, 40.0, Color::INK);
-        assert!(pixmap.data().chunks_exact(4).any(|p| p[0] < 50), "some ink was drawn");
+        assert!(
+            pixmap.data().chunks_exact(4).any(|p| p[0] < 50),
+            "some ink was drawn"
+        );
     }
 }

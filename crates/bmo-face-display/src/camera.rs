@@ -22,13 +22,30 @@ pub const MAX_JPEG: u64 = 4 * 1024 * 1024;
 const LIVE_FPS: f64 = 8.0;
 
 /// Decode a JPEG into an opaque pixmap.
+///
+/// Decodes to RGB and adds the alpha channel here: the camera's frames are
+/// RGB-coded JPEGs (Adobe marker, not the usual YCbCr), which zune-jpeg
+/// cannot map to RGBA directly.
 pub fn decode(jpeg: &[u8]) -> anyhow::Result<Pixmap> {
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut decoder = JpegDecoder::new_with_options(jpeg, options);
-    let pixels = decoder.decode().map_err(|e| anyhow::anyhow!("jpeg: {e:?}"))?;
-    let (width, height) = decoder.dimensions().ok_or_else(|| anyhow::anyhow!("jpeg: no size"))?;
-    let size = IntSize::from_wh(width as u32, height as u32).ok_or_else(|| anyhow::anyhow!("jpeg: empty"))?;
-    Pixmap::from_vec(pixels, size).ok_or_else(|| anyhow::anyhow!("jpeg: bad buffer"))
+    let rgb = decoder
+        .decode()
+        .map_err(|e| anyhow::anyhow!("jpeg: {e:?}"))?;
+    let (width, height) = decoder
+        .dimensions()
+        .ok_or_else(|| anyhow::anyhow!("jpeg: no size"))?;
+    anyhow::ensure!(
+        rgb.len() == width * height * 3,
+        "jpeg: unexpected pixel format"
+    );
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for pixel in rgb.chunks_exact(3) {
+        rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+    }
+    let size = IntSize::from_wh(width as u32, height as u32)
+        .ok_or_else(|| anyhow::anyhow!("jpeg: empty"))?;
+    Pixmap::from_vec(rgba, size).ok_or_else(|| anyhow::anyhow!("jpeg: bad buffer"))
 }
 
 /// Paint `image` scaled to fit inside the view box rectangle
@@ -38,11 +55,21 @@ pub fn draw_fit(painter: &mut Painter, image: &Pixmap, x: f64, y: f64, w: f64, h
     let (iw, ih) = (f64::from(image.width()), f64::from(image.height()));
     let scale = (w / iw).min(h / ih);
     let (dx, dy) = (x + (w - iw * scale) / 2.0, y + (h - ih * scale) / 2.0);
-    let transform = view
-        .transform()
-        .pre_concat(Transform::from_row(scale as f32, 0.0, 0.0, scale as f32, dx as f32, dy as f32));
-    let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
-    painter.pixmap_mut().draw_pixmap(0, 0, image.as_ref(), &paint, transform, None);
+    let transform = view.transform().pre_concat(Transform::from_row(
+        scale as f32,
+        0.0,
+        0.0,
+        scale as f32,
+        dx as f32,
+        dy as f32,
+    ));
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    painter
+        .pixmap_mut()
+        .draw_pixmap(0, 0, image.as_ref(), &paint, transform, None);
 }
 
 /// Live camera: a worker reads `/api/camera.mjpeg` until stopped.
@@ -104,11 +131,14 @@ fn stream(api: &Api, proxy: &EventLoopProxy<Event>, stop: &AtomicBool) -> anyhow
         last = Instant::now();
         match decode(&jpeg) {
             Ok(frame) => {
-                if proxy.send_event(Event::CameraFrame(Arc::new(frame))).is_err() {
+                if proxy
+                    .send_event(Event::CameraFrame(Arc::new(frame)))
+                    .is_err()
+                {
                     return Ok(());
                 }
             }
-            Err(error) => tracing::debug!(%error, "skipping a camera frame"),
+            Err(error) => tracing::warn!(%error, "skipping a camera frame"),
         }
     }
     Ok(())
@@ -117,6 +147,20 @@ fn stream(api: &Api, proxy: &EventLoopProxy<Event>, stop: &AtomicBool) -> anyhow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `BMO_FACE_JPEG=frame.jpg cargo test -p bmo-face-display -- --ignored decodes_a_real_frame`
+    #[test]
+    #[ignore = "needs a JPEG from the camera"]
+    fn decodes_a_real_frame() {
+        let Ok(path) = std::env::var("BMO_FACE_JPEG") else {
+            return;
+        };
+        let jpeg = std::fs::read(path).unwrap_or_default();
+        match decode(&jpeg) {
+            Ok(image) => println!("decoded {}x{}", image.width(), image.height()),
+            Err(error) => panic!("{error}"),
+        }
+    }
 
     #[test]
     fn garbage_is_not_a_jpeg() {

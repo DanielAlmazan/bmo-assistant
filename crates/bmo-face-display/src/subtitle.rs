@@ -72,11 +72,20 @@ impl Subtitle {
         }
         let height = LINE * lines.len() as f64 + 28.0;
         let top = 712.0 - height;
-        let widest = lines.iter().map(|l| f64::from(text.width(l, px)) / view.scale).fold(0.0, f64::max);
+        let widest = lines
+            .iter()
+            .map(|l| f64::from(text.width(l, px)) / view.scale)
+            .fold(0.0, f64::max);
         let half = widest / 2.0 + 30.0;
         let transform = view.transform();
         if let Some(band) = band(640.0 - half, top, 640.0 + half, top + height, 22.0) {
-            painter.pixmap_mut().fill_path(&band, &solid(Color::INK, 0.55), FillRule::Winding, transform, None);
+            painter.pixmap_mut().fill_path(
+                &band,
+                &solid(Color::INK, 0.55),
+                FillRule::Winding,
+                transform,
+                None,
+            );
         }
         let color = match self.kind {
             Kind::Said => SAID,
@@ -100,7 +109,11 @@ pub fn wrap(text: &str, max_lines: usize, mut fits: impl FnMut(&str) -> bool) ->
     let mut index = 0;
     while index < words.len() {
         let word = words[index];
-        let candidate = if current.is_empty() { word.to_string() } else { format!("{current} {word}") };
+        let candidate = if current.is_empty() {
+            word.to_string()
+        } else {
+            format!("{current} {word}")
+        };
         if current.is_empty() || fits(&candidate) {
             current = candidate;
             index += 1;
@@ -155,18 +168,32 @@ mod tests {
 
     #[test]
     fn short_text_is_one_line() {
-        assert_eq!(wrap("Son las tres y media.", 2, chars(30)), vec!["Son las tres y media."]);
+        assert_eq!(
+            wrap("Son las tres y media.", 2, chars(30)),
+            vec!["Son las tres y media."]
+        );
     }
 
     #[test]
     fn wraps_at_spaces_with_accents_intact() {
-        let lines = wrap("Encendí la luz del salón y apagué la del baño", 2, chars(24));
-        assert_eq!(lines, vec!["Encendí la luz del salón", "y apagué la del baño"]);
+        let lines = wrap(
+            "Encendí la luz del salón y apagué la del baño",
+            2,
+            chars(24),
+        );
+        assert_eq!(
+            lines,
+            vec!["Encendí la luz del salón", "y apagué la del baño"]
+        );
     }
 
     #[test]
     fn overflow_ends_with_an_ellipsis() {
-        let lines = wrap("uno dos tres cuatro cinco seis siete ocho nueve diez", 2, chars(14));
+        let lines = wrap(
+            "uno dos tres cuatro cinco seis siete ocho nueve diez",
+            2,
+            chars(14),
+        );
         assert_eq!(lines.len(), 2);
         assert!(lines[1].ends_with('…'), "{lines:?}");
         assert!(lines.iter().all(|l| l.chars().count() <= 14), "{lines:?}");

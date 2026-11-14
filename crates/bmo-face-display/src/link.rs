@@ -123,7 +123,9 @@ fn session(
         }
         match socket.read() {
             Ok(Message::Text(text)) => {
-                let Some(event) = parse(text.as_str()) else { continue };
+                let Some(event) = parse(text.as_str()) else {
+                    continue;
+                };
                 if proxy.send_event(event).is_err() {
                     return false;
                 }
@@ -146,7 +148,9 @@ fn session(
 pub fn parse(text: &str) -> Option<Event> {
     let value: Value = serde_json::from_str(text).ok()?;
     match value.get("type")?.as_str()? {
-        "state" => Some(Event::State(State::from_name(value.get("state")?.as_str()?))),
+        "state" => Some(Event::State(State::from_name(
+            value.get("state")?.as_str()?,
+        ))),
         "speak" => Some(Event::Speak(
             timeline(&value),
             value.get("text").and_then(Value::as_str).map(str::to_owned),
@@ -204,11 +208,16 @@ mod tests {
     fn reads_a_speak_timeline() {
         let json = r#"{"type":"speak","duration_ms":840,"frame_ms":20,"env":[0,12,300],
             "visemes":[[0,"X"],[120,"O"],[300,"L"]],"mood":"curious"}"#;
-        let Some(Event::Speak(t, text)) = parse(json) else { panic!("not a speak event") };
+        let Some(Event::Speak(t, text)) = parse(json) else {
+            panic!("not a speak event")
+        };
         assert_eq!(text, None);
         assert_eq!(t.duration_ms, 840.0);
         assert_eq!(t.env, vec![0, 12, 255]);
-        assert_eq!(t.visemes, vec![(0.0, Viseme::X), (120.0, Viseme::O), (300.0, Viseme::L)]);
+        assert_eq!(
+            t.visemes,
+            vec![(0.0, Viseme::X), (120.0, Viseme::O), (300.0, Viseme::L)]
+        );
         assert_eq!(t.mood, Mood::Curious);
     }
 
@@ -223,7 +232,9 @@ mod tests {
     #[test]
     fn ignores_other_clients_audio() {
         assert!(parse(r#"{"type":"speak_audio","audio":true,"visemes":[]}"#).is_none());
-        assert!(matches!(parse(r#"{"type":"chat","message":"hola"}"#), Some(Event::Reply(m)) if m == "hola"));
+        assert!(
+            matches!(parse(r#"{"type":"chat","message":"hola"}"#), Some(Event::Reply(m)) if m == "hola")
+        );
         assert!(matches!(parse(r#"{"type":"cat"}"#), Some(Event::Cat)));
         assert!(parse("not json").is_none());
     }

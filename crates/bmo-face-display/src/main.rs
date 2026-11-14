@@ -10,9 +10,12 @@
 //! Touch (labwc turns the touchscreen into pointer events with
 //! `mouseEmulation`, so mouse buttons and real touch both work):
 //! - Tap: BMO blinks and, when idle, listens («tocar para hablar»).
-//! - Tap an eye: BMO complains. Slow stroke across the face: BMO is happy.
-//! - Swipe up: clock and weather. Swipe down: quick panel (routines,
-//!   lights, settings). Swipe left: live camera. Tap or swipe right closes.
+//! - Tap an eye: BMO complains.
+//! - Drag up: clock and weather. Drag down: quick panel (routines,
+//!   lights, settings). Drag left: live camera. The screen follows the
+//!   finger and finishes opening past a threshold (see `slide`); dragging
+//!   back, or a tap, closes it.
+//! - Drag right across the face: a pat (BMO is happy).
 //! - Hold still 2.5 s: menu with «Ir al escritorio» (clean exit; the
 //!   service only restarts after failures) and «Cancelar».
 //! - At night (settings «Pantalla de BMO») BMO sleeps and, later, the
@@ -37,6 +40,7 @@ mod link;
 mod night;
 mod painter;
 mod panel;
+mod slide;
 mod subtitle;
 mod text;
 mod ui;
@@ -58,11 +62,12 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::api::Api;
-use crate::gesture::{Direction, Gesture, Recognizer};
+use crate::gesture::{Direction, Drag, Gesture, Recognizer};
 use crate::link::Event;
 use crate::night::{FaceSettings, Night, Screen};
 use crate::painter::{Painter, View};
 use crate::panel::{Action, Panel, PanelData};
+use crate::slide::{Settled, Sheet, Slide};
 use crate::subtitle::Subtitle;
 use crate::text::Text;
 use crate::ui::{Hit, Menu};
@@ -86,15 +91,22 @@ struct Gfx {
     _context: softbuffer::Context<Rc<Window>>,
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
     painter: Option<Painter>,
+    /// Off-screen layer for sliding sheets (clock, panel, camera).
+    layer: Option<Painter>,
 }
 
 /// What covers the face, if anything. Only one at a time.
 enum Overlay {
     None,
     Menu(Menu),
-    Clock { until: f64 },
+    Clock {
+        until: f64,
+    },
     Panel(Panel),
-    Camera { _live: camera::Live, frame: Option<Arc<Pixmap>> },
+    Camera {
+        _live: camera::Live,
+        frame: Option<Arc<Pixmap>>,
+    },
 }
 
 struct App {
@@ -120,6 +132,9 @@ struct App {
     overlay: Overlay,
     weather: Option<(f64, clock::Weather)>,
     cat: Option<(Arc<Pixmap>, f64)>,
+    /// The sheet in motion (following the finger or settling), if any.
+    slide: Option<Slide>,
+    last_draw: f64,
     /// Set when the window could not be opened, so the process exits with
     /// an error and systemd retries (a clean exit means "go to desktop").
     failed: Option<anyhow::Error>,
@@ -137,14 +152,24 @@ impl App {
         } else {
             attributes.with_fullscreen(Some(Fullscreen::Borderless(None)))
         };
-        let window = Rc::new(event_loop.create_window(attributes).context("create window")?);
+        let window = Rc::new(
+            event_loop
+                .create_window(attributes)
+                .context("create window")?,
+        );
         window.set_cursor_visible(false);
         let context = softbuffer::Context::new(window.clone())
             .map_err(|e| anyhow::anyhow!("softbuffer context: {e}"))?;
         let surface = softbuffer::Surface::new(&context, window.clone())
             .map_err(|e| anyhow::anyhow!("softbuffer surface: {e}"))?;
         window.request_redraw();
-        self.gfx = Some(Gfx { window, _context: context, surface, painter: None });
+        self.gfx = Some(Gfx {
+            window,
+            _context: context,
+            surface,
+            painter: None,
+            layer: None,
+        });
         Ok(())
     }
 
@@ -152,18 +177,22 @@ impl App {
 
     fn load_settings(&mut self) {
         self.settings_due = self.now() + SETTINGS_EVERY_MS;
-        self.api.spawn(&self.proxy, |api| match api.get_json("/api/settings") {
-            Ok(reply) => FaceSettings::from_api(&reply).map(Event::SettingsLoaded),
-            Err(error) => {
-                tracing::debug!(%error, "could not load settings");
-                None
-            }
-        });
+        self.api
+            .spawn(&self.proxy, |api| match api.get_json("/api/settings") {
+                Ok(reply) => FaceSettings::from_api(&reply).map(Event::SettingsLoaded),
+                Err(error) => {
+                    tracing::debug!(%error, "could not load settings");
+                    None
+                }
+            });
     }
 
     fn load_weather(&self) {
         self.api.spawn(&self.proxy, |api| {
-            let weather = api.get_json("/api/weather").ok().and_then(|v| clock::Weather::from_api(&v));
+            let weather = api
+                .get_json("/api/weather")
+                .ok()
+                .and_then(|v| clock::Weather::from_api(&v));
             Some(Event::WeatherLoaded(weather))
         });
     }
@@ -173,7 +202,9 @@ impl App {
             let catalog = api.get_json("/api/catalog");
             let settings = api.get_json("/api/settings");
             match (catalog, settings) {
-                (Ok(catalog), Ok(settings)) => Some(Event::PanelLoaded(PanelData::from_api(&catalog, &settings))),
+                (Ok(catalog), Ok(settings)) => {
+                    Some(Event::PanelLoaded(PanelData::from_api(&catalog, &settings)))
+                }
                 (Err(error), _) | (_, Err(error)) => {
                     tracing::warn!(%error, "could not load the panel");
                     Some(Event::PanelResult("No he podido cargar el panel".into()))
@@ -184,7 +215,10 @@ impl App {
 
     fn load_cat_photo(&self) {
         self.api.spawn(&self.proxy, |api| {
-            match api.get_bytes("/api/cat-photo", camera::MAX_JPEG).and_then(|jpeg| camera::decode(&jpeg)) {
+            match api
+                .get_bytes("/api/cat-photo", camera::MAX_JPEG)
+                .and_then(|jpeg| camera::decode(&jpeg))
+            {
                 Ok(photo) => Some(Event::CatPhoto(Arc::new(photo))),
                 Err(error) => {
                     tracing::warn!(%error, "could not load the cat photo");
@@ -204,7 +238,11 @@ impl App {
 
     /// Window pixels to view units, using the current window size.
     fn to_view(&self, position: PhysicalPosition<f64>) -> (f64, f64) {
-        let size = self.gfx.as_ref().map(|g| g.window.inner_size()).unwrap_or_default();
+        let size = self
+            .gfx
+            .as_ref()
+            .map(|g| g.window.inner_size())
+            .unwrap_or_default();
         View::fit(size.width.max(1), size.height.max(1)).to_view(position.x, position.y)
     }
 
@@ -218,12 +256,97 @@ impl App {
     fn moved(&mut self, id: u64, position: PhysicalPosition<f64>) {
         let (x, y) = self.to_view(position);
         self.gestures.moved(id, x, y);
+        if let Some(drag) = self.gestures.drag() {
+            self.on_drag(&drag);
+        }
+    }
+
+    /// The sheet currently open (fully or partly), if any.
+    fn sheet(&self) -> Option<Sheet> {
+        match self.overlay {
+            Overlay::Clock { .. } => Some(Sheet::Clock),
+            Overlay::Panel(_) => Some(Sheet::Panel),
+            Overlay::Camera { .. } => Some(Sheet::Camera),
+            Overlay::None | Overlay::Menu(_) => None,
+        }
+    }
+
+    /// Put `sheet`'s content in place (it is drawn hidden until it slides).
+    fn prepare(&mut self, sheet: Sheet) {
+        let now = self.now();
+        self.overlay = match sheet {
+            Sheet::Clock => {
+                if self
+                    .weather
+                    .as_ref()
+                    .is_none_or(|(at, _)| now - at > clock::WEATHER_MAX_AGE_MS)
+                {
+                    self.load_weather();
+                }
+                Overlay::Clock {
+                    until: f64::INFINITY,
+                }
+            }
+            Sheet::Panel => {
+                self.load_panel();
+                Overlay::Panel(Panel::open(now))
+            }
+            Sheet::Camera => Overlay::Camera {
+                _live: camera::Live::start(&self.api, &self.proxy),
+                frame: None,
+            },
+        };
+    }
+
+    /// A finger is dragging: start or move a sliding sheet.
+    fn on_drag(&mut self, drag: &Drag) {
+        if self.screen != Screen::Awake {
+            return;
+        }
+        if self.slide.is_none() {
+            let slide = match self.sheet() {
+                None if matches!(self.overlay, Overlay::None) => {
+                    Sheet::opened_by(drag).map(Slide::opening)
+                }
+                Some(sheet) if sheet.closed_by(drag) => Some(Slide::closing(sheet)),
+                _ => None,
+            };
+            let Some(slide) = slide else { return };
+            if self.sheet().is_none() {
+                self.prepare(slide.sheet);
+            }
+            self.slide = Some(slide);
+        }
+        if let Some(slide) = self.slide.as_mut() {
+            slide.follow(drag, bmo_face::VIEW_W, bmo_face::VIEW_H);
+        }
+        self.redraw();
+    }
+
+    /// Slide the open sheet away (tap, timeout).
+    fn close_sheet(&mut self) {
+        if let Some(sheet) = self.sheet()
+            && self.slide.is_none()
+        {
+            self.slide = Some(Slide::close(sheet));
+        }
     }
 
     fn release(&mut self, id: u64, position: PhysicalPosition<f64>, event_loop: &ActiveEventLoop) {
         let (x, y) = self.to_view(position);
         let now = self.now();
-        if let Some(gesture) = self.gestures.release(id, x, y, now) {
+        let drag = self.gestures.drag();
+        let gesture = self.gestures.release(id, x, y, now);
+        if let (Some(slide), Some(drag)) = (self.slide.as_mut(), drag)
+            && slide.is_dragging()
+        {
+            // The sheet decides: finish opening, or fall back.
+            slide.release(drag.t0, now);
+            self.night.poke(now);
+            self.redraw();
+            return;
+        }
+        if let Some(gesture) = gesture {
             self.on_gesture(gesture, event_loop);
         }
         self.redraw();
@@ -253,41 +376,45 @@ impl App {
                     }
                 }
             }
-            Overlay::Panel(panel) => match gesture {
-                Gesture::Tap { x, y } => match panel.tap(x, y, now) {
-                    Action::Close => self.overlay = Overlay::None,
-                    Action::Nothing => {}
-                    Action::Scene(name) => {
-                        panel.set_message(format!("Activando «{name}»…"), now);
-                        self.send(link::chat(&format!("Activa {name}")));
+            Overlay::Panel(panel) => {
+                if let Gesture::Tap { x, y } = gesture {
+                    match panel.tap(x, y, now) {
+                        Action::Close => self.close_sheet(),
+                        Action::Nothing => {}
+                        Action::Scene(name) => {
+                            panel.set_message(format!("Activando «{name}»…"), now);
+                            self.send(link::chat(&format!("Activa {name}")));
+                        }
+                        Action::Lights(room, on) => {
+                            let order = panel::lights_order(room.as_deref(), on);
+                            panel.set_message(format!("{order}…"), now);
+                            self.send(link::chat(&order));
+                        }
+                        Action::Toggle(key, value) => {
+                            panel.set_message("Guardando…", now);
+                            self.api.spawn(&self.proxy, move |api| {
+                                let body = serde_json::json!({ key: value });
+                                Some(match api.send_json("PATCH", "/api/settings", &body) {
+                                    Ok(_) => Event::PanelResult("Guardado ✓".into()),
+                                    Err(error) => {
+                                        Event::PanelResult(format!("No se pudo guardar: {error}"))
+                                    }
+                                })
+                            });
+                        }
                     }
-                    Action::Lights(room, on) => {
-                        let order = panel::lights_order(room.as_deref(), on);
-                        panel.set_message(format!("{order}…"), now);
-                        self.send(link::chat(&order));
-                    }
-                    Action::Toggle(key, value) => {
-                        panel.set_message("Guardando…", now);
-                        self.api.spawn(&self.proxy, move |api| {
-                            let body = serde_json::json!({ key: value });
-                            Some(match api.send_json("PATCH", "/api/settings", &body) {
-                                Ok(_) => Event::PanelResult("Guardado ✓".into()),
-                                Err(error) => Event::PanelResult(format!("No se pudo guardar: {error}")),
-                            })
-                        });
-                    }
-                },
-                Gesture::Swipe(Direction::Up) | Gesture::Swipe(Direction::Right) => self.overlay = Overlay::None,
-                _ => {}
-            },
+                }
+            }
             Overlay::Clock { .. } | Overlay::Camera { .. } => {
-                if matches!(gesture, Gesture::Tap { .. } | Gesture::Swipe(_)) {
-                    self.overlay = Overlay::None;
+                if matches!(gesture, Gesture::Tap { .. }) {
+                    self.close_sheet();
                 }
             }
             Overlay::None => match gesture {
                 Gesture::Tap { x, y } => {
-                    let on_eye = bmo_face::EYES.iter().any(|(ex, ey)| (x - ex).hypot(y - ey) < EYE_RADIUS);
+                    let on_eye = bmo_face::EYES
+                        .iter()
+                        .any(|(ex, ey)| (x - ex).hypot(y - ey) < EYE_RADIUS);
                     if on_eye {
                         self.face.react(Reaction::Annoyed, now);
                     } else {
@@ -297,23 +424,13 @@ impl App {
                         }
                     }
                 }
-                Gesture::Stroke(_) => self.face.react(Reaction::Delighted, now),
+                // A pat: dragging right across the face.
+                Gesture::Stroke(Direction::Right) | Gesture::Swipe(Direction::Right) => {
+                    self.face.react(Reaction::Delighted, now);
+                }
                 Gesture::LongPress { .. } => self.overlay = Overlay::Menu(Menu::open(now)),
-                Gesture::Swipe(Direction::Up) => {
-                    if self.weather.as_ref().is_none_or(|(at, _)| now - at > clock::WEATHER_MAX_AGE_MS) {
-                        self.load_weather();
-                    }
-                    self.overlay = Overlay::Clock { until: now + clock::CLOCK_MS };
-                }
-                Gesture::Swipe(Direction::Down) => {
-                    self.overlay = Overlay::Panel(Panel::open(now));
-                    self.load_panel();
-                }
-                Gesture::Swipe(Direction::Left) => {
-                    let live = camera::Live::start(&self.api, &self.proxy);
-                    self.overlay = Overlay::Camera { _live: live, frame: None };
-                }
-                Gesture::Swipe(Direction::Right) => {}
+                // Other drags open sheets through `on_drag`.
+                Gesture::Stroke(_) | Gesture::Swipe(_) => {}
             },
         }
     }
@@ -321,14 +438,13 @@ impl App {
     // ---- Drawing ------------------------------------------------------
 
     fn expire(&mut self, now: f64) {
-        let expired = match &self.overlay {
-            Overlay::Menu(menu) => now >= menu.deadline(),
-            Overlay::Clock { until } => now >= *until,
-            Overlay::Panel(panel) => now >= panel.deadline(),
-            Overlay::Camera { .. } | Overlay::None => false,
-        };
-        if expired {
-            self.overlay = Overlay::None;
+        match &self.overlay {
+            Overlay::Menu(menu) if now >= menu.deadline() => self.overlay = Overlay::None,
+            Overlay::Clock { until } if now >= *until => self.close_sheet(),
+            Overlay::Panel(panel) if now >= panel.deadline() && self.slide.is_none() => {
+                self.close_sheet()
+            }
+            _ => {}
         }
         if self.subtitle.as_ref().is_some_and(|s| now >= s.deadline()) {
             self.subtitle = None;
@@ -349,17 +465,40 @@ impl App {
         [
             face_wake,
             overlay,
-            self.subtitle.as_ref().map_or(f64::INFINITY, Subtitle::deadline),
+            self.subtitle
+                .as_ref()
+                .map_or(f64::INFINITY, Subtitle::deadline),
             self.cat.as_ref().map_or(f64::INFINITY, |(_, until)| *until),
-            self.night.next_change(&self.settings).unwrap_or(f64::INFINITY),
+            self.night
+                .next_change(&self.settings)
+                .unwrap_or(f64::INFINITY),
             self.settings_due,
         ]
         .into_iter()
         .fold(f64::INFINITY, f64::min)
     }
 
+    /// Advance the sheet animation; when it settles, open or drop the sheet.
+    fn step_slide(&mut self, now: f64) {
+        let dt = (now - self.last_draw).clamp(0.0, 100.0);
+        let Some(settled) = self.slide.as_mut().and_then(|slide| slide.step(dt)) else {
+            return;
+        };
+        self.slide = None;
+        match settled {
+            Settled::Closed => self.overlay = Overlay::None,
+            Settled::Open => match &mut self.overlay {
+                Overlay::Clock { until } => *until = now + clock::CLOCK_MS,
+                Overlay::Panel(panel) => panel.touch(now),
+                _ => {}
+            },
+        }
+    }
+
     fn draw(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
         let now = self.now();
+        self.step_slide(now);
+        self.last_draw = now;
         if let Some(gesture) = self.gestures.poll(now) {
             self.on_gesture(gesture, event_loop);
         }
@@ -374,14 +513,18 @@ impl App {
         self.face.set_sleeping(self.screen != Screen::Awake);
         if self.screen != Screen::Awake {
             self.overlay = Overlay::None;
+            self.slide = None;
             self.cat = None;
         }
 
         let frame = self.face.frame(now);
         let hold = self.gestures.hold(now);
-        let Some(gfx) = self.gfx.as_mut() else { return Ok(()) };
+        let Some(gfx) = self.gfx.as_mut() else {
+            return Ok(());
+        };
         let size = gfx.window.inner_size();
-        let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+        let (Some(width), Some(height)) =
+            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
         else {
             return Ok(());
         };
@@ -390,8 +533,18 @@ impl App {
                 .resize(width, height)
                 .map_err(|e| anyhow::anyhow!("resize surface: {e}"))?;
             gfx.painter = Painter::new(size.width, size.height);
+            gfx.layer = None;
         }
-        let Some(painter) = gfx.painter.as_mut() else { return Ok(()) };
+        let sheet_open = matches!(
+            self.overlay,
+            Overlay::Clock { .. } | Overlay::Panel(_) | Overlay::Camera { .. }
+        );
+        if sheet_open && gfx.layer.is_none() {
+            gfx.layer = Painter::new(size.width, size.height);
+        }
+        let Some(painter) = gfx.painter.as_mut() else {
+            return Ok(());
+        };
         if self.screen == Screen::Dark {
             painter.pixmap_mut().fill(tiny_skia::Color::BLACK);
         } else {
@@ -402,43 +555,47 @@ impl App {
             if let Some((photo, _)) = &self.cat {
                 camera::draw_fit(painter, photo, 380.0, 330.0, 520.0, 360.0);
             }
-            match &self.overlay {
-                Overlay::None => {}
-                Overlay::Menu(menu) => menu.draw(painter, self.text.as_mut()),
-                Overlay::Clock { .. } => {
-                    if let Some(text) = self.text.as_mut() {
-                        clock::draw(painter, text, local, self.weather.as_ref().map(|(_, w)| w));
-                    }
-                }
-                Overlay::Panel(panel) => panel.draw(painter, self.text.as_mut()),
-                Overlay::Camera { frame, .. } => {
-                    painter.pixmap_mut().fill(tiny_skia::Color::BLACK);
-                    match frame {
-                        Some(frame) => {
-                            camera::draw_fit(painter, frame, 0.0, 0.0, bmo_face::VIEW_W, bmo_face::VIEW_H);
-                        }
-                        None => {
-                            if let Some(text) = self.text.as_mut() {
-                                let view = painter.view();
-                                let (cx, y) = view.to_px(640.0, 370.0);
-                                let size = (40.0 * view.scale) as f32;
-                                let soft = bmo_face::Color::hex(0xC9E4C3);
-                                text.draw_centered(painter.pixmap_mut(), "Conectando con la cámara…", size, cx, y, soft);
-                            }
-                        }
-                    }
-                }
+            if let Overlay::Menu(menu) = &self.overlay {
+                menu.draw(painter, self.text.as_mut());
+            }
+            if let (true, Some(layer)) = (sheet_open, gfx.layer.as_mut()) {
+                draw_sheet(
+                    layer,
+                    &self.overlay,
+                    self.text.as_mut(),
+                    local,
+                    self.weather.as_ref().map(|(_, w)| w),
+                );
+                let (dx, dy) = self
+                    .slide
+                    .map_or((0, 0), |slide| slide.offset(size.width, size.height));
+                let paint = tiny_skia::PixmapPaint::default();
+                painter.pixmap_mut().draw_pixmap(
+                    dx,
+                    dy,
+                    layer.pixmap_mut().as_ref(),
+                    &paint,
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
             }
             if let Some((x, y, progress)) = hold {
                 ui::draw_hold_ring(painter, x, y, progress);
             }
         }
-        let mut buffer = gfx.surface.buffer_mut().map_err(|e| anyhow::anyhow!("buffer: {e}"))?;
+        let mut buffer = gfx
+            .surface
+            .buffer_mut()
+            .map_err(|e| anyhow::anyhow!("buffer: {e}"))?;
         painter.copy_into(&mut buffer);
         gfx.window.pre_present_notify();
-        buffer.present().map_err(|e| anyhow::anyhow!("present: {e}"))?;
+        buffer
+            .present()
+            .map_err(|e| anyhow::anyhow!("present: {e}"))?;
 
-        let animating = (frame.animating && self.screen != Screen::Dark) || hold.is_some();
+        let animating = (frame.animating && self.screen != Screen::Dark)
+            || hold.is_some()
+            || self.slide.is_some();
         if animating {
             // Throttled to the compositor's frame callbacks.
             gfx.window.request_redraw();
@@ -459,6 +616,53 @@ impl App {
 
     fn subtitles_on(&self) -> bool {
         self.subtitles_allowed && self.settings.subtitles
+    }
+}
+
+/// Paint the clock, panel or camera on `layer` (opaque, full window).
+fn draw_sheet(
+    layer: &mut Painter,
+    overlay: &Overlay,
+    text: Option<&mut Text>,
+    local: chrono::DateTime<chrono::Local>,
+    weather: Option<&clock::Weather>,
+) {
+    match overlay {
+        Overlay::Clock { .. } => {
+            layer.pixmap_mut().fill(tiny_skia::Color::BLACK);
+            if let Some(text) = text {
+                clock::draw(layer, text, local, weather);
+            }
+        }
+        Overlay::Panel(panel) => {
+            layer.pixmap_mut().fill(tiny_skia::Color::BLACK);
+            panel.draw(layer, text);
+        }
+        Overlay::Camera { frame, .. } => {
+            layer.pixmap_mut().fill(tiny_skia::Color::BLACK);
+            match frame {
+                Some(frame) => {
+                    camera::draw_fit(layer, frame, 0.0, 0.0, bmo_face::VIEW_W, bmo_face::VIEW_H)
+                }
+                None => {
+                    if let Some(text) = text {
+                        let view = layer.view();
+                        let (cx, y) = view.to_px(640.0, 370.0);
+                        let size = (40.0 * view.scale) as f32;
+                        let soft = bmo_face::Color::hex(0xC9E4C3);
+                        text.draw_centered(
+                            layer.pixmap_mut(),
+                            "Conectando con la cámara…",
+                            size,
+                            cx,
+                            y,
+                            soft,
+                        );
+                    }
+                }
+            }
+        }
+        Overlay::None | Overlay::Menu(_) => {}
     }
 }
 
@@ -540,7 +744,7 @@ impl ApplicationHandler<Event> for App {
             }
             Event::CameraFailed => {
                 if matches!(self.overlay, Overlay::Camera { .. }) {
-                    self.overlay = Overlay::None;
+                    self.close_sheet();
                 }
             }
         }
@@ -560,7 +764,11 @@ impl ApplicationHandler<Event> for App {
                 self.cursor = position;
                 self.moved(MOUSE, position);
             }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => match state {
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => match state {
                 ElementState::Pressed => self.press(MOUSE, self.cursor),
                 ElementState::Released => self.release(MOUSE, self.cursor, event_loop),
             },
@@ -597,19 +805,26 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     // Plain text when the service appends to a log file.
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    tracing_subscriber::fmt().with_env_filter(filter).with_ansi(ansi).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(ansi)
+        .init();
 
     let url = std::env::var("BMO_FACE_WS").unwrap_or_else(|_| DEFAULT_WS.to_string());
     let lipsync_ms = match std::env::var("BMO_FACE_LIPSYNC_MS") {
         Ok(value) => value.trim().parse().unwrap_or_else(|_| {
-            tracing::warn!(value, "BMO_FACE_LIPSYNC_MS is not a number; using the default");
+            tracing::warn!(
+                value,
+                "BMO_FACE_LIPSYNC_MS is not a number; using the default"
+            );
             DEFAULT_LIPSYNC_MS
         }),
         Err(_) => DEFAULT_LIPSYNC_MS,
     };
     let windowed = std::env::var("BMO_FACE_WINDOWED").is_ok_and(|v| v == "1");
     let subtitles_allowed = std::env::var("BMO_FACE_SUBTITLES").map_or(true, |v| v != "0");
-    let font = std::env::var("BMO_FACE_FONT").map_or_else(|_| PathBuf::from(text::DEFAULT_FONT), PathBuf::from);
+    let font = std::env::var("BMO_FACE_FONT")
+        .map_or_else(|_| PathBuf::from(text::DEFAULT_FONT), PathBuf::from);
     let text = match Text::load(&font) {
         Ok(text) => Some(text),
         Err(error) => {
@@ -618,7 +833,9 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    let event_loop = EventLoop::<Event>::with_user_event().build().context("event loop")?;
+    let event_loop = EventLoop::<Event>::with_user_event()
+        .build()
+        .context("event loop")?;
     let proxy = event_loop.create_proxy();
     let api = Api::from_ws_url(&url);
     let outbox = link::spawn(url, proxy.clone()).context("start the BMO link thread")?;
@@ -653,6 +870,8 @@ fn main() -> anyhow::Result<()> {
         overlay: Overlay::None,
         weather: None,
         cat: None,
+        slide: None,
+        last_draw: 0.0,
         failed: None,
     };
     event_loop.run_app(&mut app).context("event loop")?;

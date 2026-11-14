@@ -1,9 +1,7 @@
 //! Paints a [`Scene`] into a CPU pixel buffer with tiny-skia.
 
 use bmo_face::{Color, Geom, Layer, Paint, Path, Scene, Segment, VIEW_H, VIEW_W};
-use tiny_skia::{
-    FillRule, LineCap, LineJoin, Mask, PathBuilder, Pixmap, Rect, Stroke, Transform,
-};
+use tiny_skia::{FillRule, LineCap, LineJoin, Mask, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 /// How the 1280×720 view box sits on the window: scaled to fit and
 /// centred (SVG's `xMidYMid meet`).
@@ -35,12 +33,22 @@ impl View {
 
     /// View units to window pixels.
     pub fn to_px(self, x: f64, y: f64) -> (f32, f32) {
-        ((x * self.scale + self.tx) as f32, (y * self.scale + self.ty) as f32)
+        (
+            (x * self.scale + self.tx) as f32,
+            (y * self.scale + self.ty) as f32,
+        )
     }
 
     /// The view-to-pixel transform for tiny-skia.
     pub fn transform(self) -> Transform {
-        Transform::from_row(self.scale as f32, 0.0, 0.0, self.scale as f32, self.tx as f32, self.ty as f32)
+        Transform::from_row(
+            self.scale as f32,
+            0.0,
+            0.0,
+            self.scale as f32,
+            self.tx as f32,
+            self.ty as f32,
+        )
     }
 }
 
@@ -53,7 +61,10 @@ pub struct Painter {
 impl Painter {
     /// A painter for a `width`×`height` window; `None` if either is 0.
     pub fn new(width: u32, height: u32) -> Option<Self> {
-        Some(Self { pixmap: Pixmap::new(width, height)?, mask: Mask::new(width, height)? })
+        Some(Self {
+            pixmap: Pixmap::new(width, height)?,
+            mask: Mask::new(width, height)?,
+        })
     }
 
     /// Current size in pixels.
@@ -80,7 +91,11 @@ impl Painter {
         // SVG: rotate(tilt 640 400) translate(0 bob).
         let (px, py) = bmo_face::HEAD_PIVOT;
         let head = screen
-            .pre_concat(Transform::from_rotate_at(scene.head_tilt as f32, px as f32, py as f32))
+            .pre_concat(Transform::from_rotate_at(
+                scene.head_tilt as f32,
+                px as f32,
+                py as f32,
+            ))
             .pre_concat(Transform::from_translate(0.0, scene.head_bob as f32));
 
         let mut mask_ready = false;
@@ -121,7 +136,8 @@ impl Painter {
                         continue;
                     }
                     let paint = solid(c, shape.opacity);
-                    self.pixmap.fill_path(&path, &paint, FillRule::Winding, transform, clip);
+                    self.pixmap
+                        .fill_path(&path, &paint, FillRule::Winding, transform, clip);
                 }
                 Paint::Stroke(c, width) => {
                     let paint = solid(c, shape.opacity);
@@ -131,7 +147,8 @@ impl Painter {
                         line_join: LineJoin::Round,
                         ..Stroke::default()
                     };
-                    self.pixmap.stroke_path(&path, &paint, &stroke, transform, clip);
+                    self.pixmap
+                        .stroke_path(&path, &paint, &stroke, transform, clip);
                 }
             }
         }
@@ -204,8 +221,14 @@ mod tests {
         assert_eq!(pixel(&painter, 5, 5), 0x00C9_E4C3, "background");
         // Eye centres sit near (333.5, 271) and (945.5, 271) plus a small gaze.
         let dark = |x, y| pixel(&painter, x, y) & 0x00FF_FFFF < 0x0010_1010;
-        assert!(dark(333, 271) || dark(340, 271) || dark(326, 271), "left eye");
-        assert!(dark(945, 271) || dark(952, 271) || dark(938, 271), "right eye");
+        assert!(
+            dark(333, 271) || dark(340, 271) || dark(326, 271),
+            "left eye"
+        );
+        assert!(
+            dark(945, 271) || dark(952, 271) || dark(938, 271),
+            "right eye"
+        );
         assert_eq!(face.state(), State::Idle);
     }
 

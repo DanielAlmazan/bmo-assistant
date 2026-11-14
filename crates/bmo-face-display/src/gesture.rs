@@ -26,6 +26,28 @@ pub enum Direction {
     Right,
 }
 
+/// Which way a drag goes, fixed once it leaves the [`SLOP`] circle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    /// Left or right.
+    Horizontal,
+    /// Up or down.
+    Vertical,
+}
+
+/// A finger being dragged, for screens that follow it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drag {
+    /// Locked direction.
+    pub axis: Axis,
+    /// Movement since the press, view units.
+    pub dx: f64,
+    /// Movement since the press, view units.
+    pub dy: f64,
+    /// When the press started.
+    pub t0: f64,
+}
+
 /// A recognised gesture, with positions in view units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gesture {
@@ -55,6 +77,9 @@ struct Contact {
     x0: f64,
     y0: f64,
     t0: f64,
+    x: f64,
+    y: f64,
+    axis: Option<Axis>,
     moved_far: bool,
     long_fired: bool,
 }
@@ -69,18 +94,48 @@ impl Recognizer {
     /// A finger or button went down.
     pub fn press(&mut self, id: u64, x: f64, y: f64, now: f64) {
         if self.contact.is_none() {
-            self.contact =
-                Some(Contact { id, x0: x, y0: y, t0: now, moved_far: false, long_fired: false });
+            self.contact = Some(Contact {
+                id,
+                x0: x,
+                y0: y,
+                t0: now,
+                x,
+                y,
+                axis: None,
+                moved_far: false,
+                long_fired: false,
+            });
         }
     }
 
     /// The contact moved.
     pub fn moved(&mut self, id: u64, x: f64, y: f64) {
-        if let Some(c) = self.contact.as_mut().filter(|c| c.id == id)
-            && (x - c.x0).hypot(y - c.y0) > SLOP
-        {
+        let Some(c) = self.contact.as_mut().filter(|c| c.id == id) else {
+            return;
+        };
+        c.x = x;
+        c.y = y;
+        let (dx, dy) = (x - c.x0, y - c.y0);
+        if dx.hypot(dy) > SLOP {
             c.moved_far = true;
+            c.axis.get_or_insert(if dx.abs() >= dy.abs() {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            });
         }
+    }
+
+    /// The drag in progress, once the finger has left the [`SLOP`] circle
+    /// (and not after a long press fired).
+    pub fn drag(&self) -> Option<Drag> {
+        let c = self.contact.as_ref().filter(|c| !c.long_fired)?;
+        Some(Drag {
+            axis: c.axis?,
+            dx: c.x - c.x0,
+            dy: c.y - c.y0,
+            t0: c.t0,
+        })
     }
 
     /// The contact lifted; returns the gesture it made, if any.
@@ -100,13 +155,21 @@ impl Recognizer {
             return None;
         }
         let direction = if dx.abs() >= dy.abs() {
-            if dx > 0.0 { Direction::Right } else { Direction::Left }
+            if dx > 0.0 {
+                Direction::Right
+            } else {
+                Direction::Left
+            }
         } else if dy > 0.0 {
             Direction::Down
         } else {
             Direction::Up
         };
-        Some(if elapsed <= SWIPE_MAX_MS { Gesture::Swipe(direction) } else { Gesture::Stroke(direction) })
+        Some(if elapsed <= SWIPE_MAX_MS {
+            Gesture::Swipe(direction)
+        } else {
+            Gesture::Stroke(direction)
+        })
     }
 
     /// The system took the contact away (e.g. the window lost focus).
@@ -150,7 +213,10 @@ mod tests {
         let mut r = Recognizer::default();
         r.press(1, 600.0, 300.0, 0.0);
         r.moved(1, 610.0, 305.0);
-        assert_eq!(r.release(1, 610.0, 305.0, 200.0), Some(Gesture::Tap { x: 600.0, y: 300.0 }));
+        assert_eq!(
+            r.release(1, 610.0, 305.0, 200.0),
+            Some(Gesture::Tap { x: 600.0, y: 300.0 })
+        );
     }
 
     #[test]
@@ -168,7 +234,10 @@ mod tests {
         assert_eq!(r.long_press_due(), Some(LONG_PRESS_MS));
         let (_, _, progress) = r.hold(1250.0).unwrap_or_default();
         assert!((progress - 0.5).abs() < 1e-9);
-        assert_eq!(r.poll(LONG_PRESS_MS), Some(Gesture::LongPress { x: 100.0, y: 100.0 }));
+        assert_eq!(
+            r.poll(LONG_PRESS_MS),
+            Some(Gesture::LongPress { x: 100.0, y: 100.0 })
+        );
         assert_eq!(r.poll(LONG_PRESS_MS + 100.0), None);
         assert!(r.hold(LONG_PRESS_MS + 100.0).is_none());
         assert_eq!(r.release(1, 100.0, 100.0, 4000.0), None);
@@ -188,11 +257,39 @@ mod tests {
         let mut r = Recognizer::default();
         r.press(1, 640.0, 40.0, 0.0);
         r.moved(1, 640.0, 300.0);
-        assert_eq!(r.release(1, 640.0, 300.0, 250.0), Some(Gesture::Swipe(Direction::Down)));
+        assert_eq!(
+            r.release(1, 640.0, 300.0, 250.0),
+            Some(Gesture::Swipe(Direction::Down))
+        );
 
         r.press(2, 300.0, 400.0, 1000.0);
         r.moved(2, 700.0, 420.0);
-        assert_eq!(r.release(2, 700.0, 420.0, 2200.0), Some(Gesture::Stroke(Direction::Right)));
+        assert_eq!(
+            r.release(2, 700.0, 420.0, 2200.0),
+            Some(Gesture::Stroke(Direction::Right))
+        );
+    }
+
+    #[test]
+    fn a_drag_locks_its_axis() {
+        let mut r = Recognizer::default();
+        r.press(1, 600.0, 300.0, 0.0);
+        r.moved(1, 610.0, 305.0);
+        assert!(r.drag().is_none(), "still inside the slop");
+        r.moved(1, 560.0, 310.0);
+        assert_eq!(r.drag().map(|d| d.axis), Some(Axis::Horizontal));
+        // Wandering vertically later does not change the axis.
+        r.moved(1, 540.0, 420.0);
+        let drag = r.drag().unwrap_or(Drag {
+            axis: Axis::Vertical,
+            dx: 0.0,
+            dy: 0.0,
+            t0: 1.0,
+        });
+        assert_eq!(
+            (drag.axis, drag.dx, drag.dy),
+            (Axis::Horizontal, -60.0, 120.0)
+        );
     }
 
     #[test]

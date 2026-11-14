@@ -10,9 +10,24 @@ use crate::text::Text;
 /// The menu closes by itself after this long without a choice.
 pub const MENU_TIMEOUT_MS: f64 = 10_000.0;
 
-const PANEL: Area = Area { x: 290.0, y: 150.0, w: 700.0, h: 420.0 };
-const DESKTOP_BUTTON: Area = Area { x: 350.0, y: 270.0, w: 580.0, h: 120.0 };
-const CANCEL_BUTTON: Area = Area { x: 350.0, y: 415.0, w: 580.0, h: 120.0 };
+const PANEL: Area = Area {
+    x: 290.0,
+    y: 150.0,
+    w: 700.0,
+    h: 420.0,
+};
+const DESKTOP_BUTTON: Area = Area {
+    x: 350.0,
+    y: 270.0,
+    w: 580.0,
+    h: 120.0,
+};
+const CANCEL_BUTTON: Area = Area {
+    x: 350.0,
+    y: 415.0,
+    w: 580.0,
+    h: 120.0,
+};
 
 const PANEL_BG: Color = Color::hex(0xF4FBF2);
 const TITLE: Color = Color::hex(0x1B2B22);
@@ -84,7 +99,12 @@ impl Menu {
         let pixmap = painter.pixmap_mut();
         let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
         if let Some(backdrop) = Rect::from_xywh(0.0, 0.0, w, h) {
-            pixmap.fill_rect(backdrop, &solid(Color::INK, 0.45), tiny_skia::Transform::identity(), None);
+            pixmap.fill_rect(
+                backdrop,
+                &solid(Color::INK, 0.45),
+                tiny_skia::Transform::identity(),
+                None,
+            );
         }
         for (area, radius, fill) in [
             (PANEL, 40.0, PANEL_BG),
@@ -121,17 +141,36 @@ pub fn draw_hold_ring(painter: &mut Painter, x: f64, y: f64, progress: f64) {
     let steps = ((p * 64.0).ceil() as usize).max(1);
     let mut builder = PathBuilder::new();
     for i in 0..=steps {
-        let angle = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * p * i as f64 / steps as f64;
-        let (px, py) = ((x + radius * angle.cos()) as f32, (y + radius * angle.sin()) as f32);
-        if i == 0 { builder.move_to(px, py) } else { builder.line_to(px, py) }
+        let angle =
+            -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * p * i as f64 / steps as f64;
+        let (px, py) = (
+            (x + radius * angle.cos()) as f32,
+            (y + radius * angle.sin()) as f32,
+        );
+        if i == 0 {
+            builder.move_to(px, py)
+        } else {
+            builder.line_to(px, py)
+        }
     }
     let Some(path) = builder.finish() else { return };
-    let stroke = Stroke { width: 14.0, line_cap: LineCap::Round, ..Stroke::default() };
-    painter.pixmap_mut().stroke_path(&path, &solid(Color::INK, 0.55), &stroke, transform, None);
+    let stroke = Stroke {
+        width: 14.0,
+        line_cap: LineCap::Round,
+        ..Stroke::default()
+    };
+    painter
+        .pixmap_mut()
+        .stroke_path(&path, &solid(Color::INK, 0.55), &stroke, transform, None);
 }
 
 fn rounded_rect(a: Area, r: f64) -> Option<tiny_skia::Path> {
-    let (x0, y0, x1, y1) = (a.x as f32, a.y as f32, (a.x + a.w) as f32, (a.y + a.h) as f32);
+    let (x0, y0, x1, y1) = (
+        a.x as f32,
+        a.y as f32,
+        (a.x + a.w) as f32,
+        (a.y + a.h) as f32,
+    );
     let r = r as f32;
     let mut b = PathBuilder::new();
     b.move_to(x0 + r, y0);
@@ -166,7 +205,9 @@ mod tests {
     #[test]
     #[ignore = "writes a preview image"]
     fn preview_menu() {
-        let Ok(path) = std::env::var("BMO_FACE_PREVIEW") else { return };
+        let Ok(path) = std::env::var("BMO_FACE_PREVIEW") else {
+            return;
+        };
         let mut painter = Painter::new(800, 450).unwrap_or_else(|| panic!("pixmap"));
         painter.paint(&bmo_face::Face::new(0.0, 1).frame(0.0).scene);
         draw_hold_ring(&mut painter, 200.0, 560.0, 0.6);
@@ -188,8 +229,11 @@ mod tests {
     #[ignore = "writes preview images"]
     fn preview_screens() {
         use crate::{clock, panel, subtitle::Subtitle};
-        let Ok(dir) = std::env::var("BMO_FACE_PREVIEW_DIR") else { return };
-        let mut text = Text::load(std::path::Path::new(crate::text::DEFAULT_FONT)).unwrap_or_else(|e| panic!("{e}"));
+        let Ok(dir) = std::env::var("BMO_FACE_PREVIEW_DIR") else {
+            return;
+        };
+        let mut text = Text::load(std::path::Path::new(crate::text::DEFAULT_FONT))
+            .unwrap_or_else(|e| panic!("{e}"));
         let save = |name: &str, painter: &mut Painter| {
             let (w, h) = painter.size();
             let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
@@ -212,14 +256,25 @@ mod tests {
         let mut painter = Painter::new(800, 450).unwrap_or_else(|| panic!("pixmap"));
 
         painter.paint(&face_after(&|_| {}));
-        if let Some(s) = Subtitle::said("Son las cinco y veinte de la tarde. ¿Quieres que encienda la luz del salón?", 0.0, 3000.0) {
+        if let Some(s) = Subtitle::said(
+            "Son las cinco y veinte de la tarde. ¿Quieres que encienda la luz del salón?",
+            0.0,
+            3000.0,
+        ) {
             s.draw(&mut painter, &mut text);
         }
         save("subtitle", &mut painter);
 
-        let weather = clock::Weather::from_api(&serde_json::json!({"now": 19, "sky": "Hay algunas nubes", "max": 22, "min": 12, "rain": 40}));
+        let weather = clock::Weather::from_api(
+            &serde_json::json!({"now": 19, "sky": "Hay algunas nubes", "max": 22, "min": 12, "rain": 40}),
+        );
         painter.paint(&face_after(&|_| {}));
-        clock::draw(&mut painter, &mut text, chrono::Local::now(), weather.as_ref());
+        clock::draw(
+            &mut painter,
+            &mut text,
+            chrono::Local::now(),
+            weather.as_ref(),
+        );
         save("clock", &mut painter);
 
         let catalog = serde_json::json!({"catalog": {
@@ -235,13 +290,72 @@ mod tests {
         p.draw(&mut painter, Some(&mut text));
         save("panel", &mut painter);
 
+        // Panel and camera half-way in, as while following a finger.
+        for (name, sheet, drag) in [
+            (
+                "slide-panel",
+                crate::slide::Sheet::Panel,
+                crate::gesture::Drag {
+                    axis: crate::gesture::Axis::Vertical,
+                    dx: 0.0,
+                    dy: 300.0,
+                    t0: 0.0,
+                },
+            ),
+            (
+                "slide-camera",
+                crate::slide::Sheet::Camera,
+                crate::gesture::Drag {
+                    axis: crate::gesture::Axis::Horizontal,
+                    dx: -500.0,
+                    dy: 0.0,
+                    t0: 0.0,
+                },
+            ),
+        ] {
+            let mut slide = crate::slide::Slide::opening(sheet);
+            slide.follow(&drag, bmo_face::VIEW_W, bmo_face::VIEW_H);
+            let mut layer = Painter::new(800, 450).unwrap_or_else(|| panic!("pixmap"));
+            layer.pixmap_mut().fill(tiny_skia::Color::BLACK);
+            if sheet == crate::slide::Sheet::Panel {
+                p.draw(&mut layer, Some(&mut text));
+            } else {
+                let view = layer.view();
+                let (cx, y) = view.to_px(640.0, 370.0);
+                text.draw_centered(
+                    layer.pixmap_mut(),
+                    "Conectando con la cámara…",
+                    (40.0 * view.scale) as f32,
+                    cx,
+                    y,
+                    bmo_face::Color::hex(0xC9E4C3),
+                );
+            }
+            painter.paint(&face_after(&|_| {}));
+            let (dx, dy) = slide.offset(800, 450);
+            let paint = tiny_skia::PixmapPaint::default();
+            painter.pixmap_mut().draw_pixmap(
+                dx,
+                dy,
+                layer.pixmap_mut().as_ref(),
+                &paint,
+                tiny_skia::Transform::identity(),
+                None,
+            );
+            save(name, &mut painter);
+        }
+
         painter.paint(&face_after(&|f| f.set_sleeping(true)));
         save("sleeping", &mut painter);
-        painter.paint(&face_after(&|f| f.react(bmo_face::Reaction::Surprised, 0.0)));
+        painter.paint(&face_after(&|f| {
+            f.react(bmo_face::Reaction::Surprised, 0.0)
+        }));
         save("surprised", &mut painter);
         painter.paint(&face_after(&|f| f.react(bmo_face::Reaction::Annoyed, 0.0)));
         save("annoyed", &mut painter);
-        painter.paint(&face_after(&|f| f.react(bmo_face::Reaction::Delighted, 0.0)));
+        painter.paint(&face_after(&|f| {
+            f.react(bmo_face::Reaction::Delighted, 0.0)
+        }));
         save("delighted", &mut painter);
     }
 }
