@@ -2,11 +2,13 @@
 //! same SVG paths as the JavaScript face for the same inputs.
 //!
 //! The reference values come from `tests/golden/golden.js`, which runs the
-//! real functions of `web/face.js` in Node. Regenerate them after changing
-//! the JS face:
+//! real functions of the original JavaScript face in Node. Since the web
+//! page switched to this crate (WebAssembly), that face is kept frozen as
+//! `tests/golden/face-legacy.js`, so these tests guard against the Rust
+//! face drifting from the look everyone knew:
 //!
 //! ```sh
-//! node crates/bmo-face/tests/golden/golden.js web/face.js \
+//! node crates/bmo-face/tests/golden/golden.js crates/bmo-face/tests/golden/face-legacy.js \
 //!   > crates/bmo-face/tests/fixtures/face_js.json
 //! ```
 

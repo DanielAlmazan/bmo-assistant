@@ -4,8 +4,9 @@
 // Every page is a static file under web/, so navigation changes need no
 // rebuild.
 //
-// Default variant: a slim top bar with the menu button (a tiny BMO face)
-// and the page title. `data-variant="floating"` (the face page) shows only
+// Default variant: a slim top bar with the menu button (a burger icon)
+// and the page title. BMO's face is the icon of the "Chat" entry and the
+// drawer's logo. `data-variant="floating"` (the face page) shows only
 // a round menu button over the content, which auto-hides: mouse movement
 // or a single tap shows it, and it fades out after AUTOHIDE_MS of
 // inactivity or on another tap. A double tap is left to the page (the
@@ -24,8 +25,7 @@
     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
   // Each entry carries one of BMO's button colours.
   const ITEMS = [
-    { href: '/#chat', match: ['/'], label: 'Chat', hint: 'Habla con BMO', chat: true, color: 'var(--bmo-green,#7ccf72)',
-      svg: icon('<path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.9-.9L3 20l1.1-4.4A8.4 8.4 0 0 1 3 11.5 8.5 8.5 0 0 1 12 3a8.5 8.5 0 0 1 9 8.5z"/>') },
+    { href: '/#chat', match: ['/'], label: 'Chat', hint: 'Habla con BMO', chat: true, color: 'var(--bmo-green,#7ccf72)', face: true },
     { href: '/live', match: ['/live', '/camera'], label: 'Directo', hint: 'Cámara en vivo', color: 'var(--bmo-red,#e8645a)',
       svg: icon('<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3"/>') },
     { href: '/review', match: ['/review'], label: 'Grabaciones', hint: 'Vídeos y gatos', color: 'var(--bmo-yellow,#f2c94c)',
@@ -34,10 +34,12 @@
       svg: icon('<path d="M4 6h16M4 12h10M4 18h6"/><path d="m16 15 3 3-3 3"/>') },
     { href: '/dispositivos', match: ['/dispositivos'], label: 'Dispositivos', hint: 'Estancias, tipos y alias', color: 'var(--bmo-green,#7ccf72)',
       svg: icon('<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V18h6v-1.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/>') },
-    { href: '/ajustes', match: ['/ajustes'], label: 'Ajustes', hint: 'Gatos y avisos', color: 'var(--bmo-teal,#5fc4ae)',
+    { href: '/ajustes', match: ['/ajustes'], label: 'Ajustes', hint: 'Gatos, avisos y pantalla', color: 'var(--bmo-teal,#5fc4ae)',
       svg: icon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>') },
   ];
-  // BMO's face as the menu icon: screen, two eyes, a smile.
+  // The menu button: three lines.
+  const BURGER = icon('<path d="M4 7h16M4 12h16M4 17h16"/>');
+  // BMO's face (chat entry and drawer logo): screen, two eyes, a smile.
   const BMO_ICON = `<svg viewBox="0 0 28 24" aria-hidden="true"><rect x="1.5" y="1.5" width="25" height="21" rx="5" fill="var(--bmo-screen,#c9e4c3)" stroke="var(--bmo-teal-strong,#2f9c86)" stroke-width="2.4"/><circle cx="9.5" cy="10" r="1.7" fill="#17302a"/><circle cx="18.5" cy="10" r="1.7" fill="#17302a"/><path d="M10 15c2.3 2 5.7 2 8 0" fill="none" stroke="#17302a" stroke-width="1.7" stroke-linecap="round"/></svg>`;
 
   const style = document.createElement('style');
@@ -70,6 +72,8 @@
     .bmo-drawer a:focus-visible{outline:2px solid var(--bmo-teal,#5fc4ae);outline-offset:-2px}
     .bmo-drawer .bmo-item-icon{display:grid;place-items:center;width:38px;height:38px;flex:none;border-radius:12px;background:color-mix(in srgb,var(--item-color) 22%,transparent);color:var(--item-color)}
     .bmo-drawer .bmo-item-icon svg{width:21px;height:21px}
+    .bmo-drawer .bmo-item-face svg{width:28px;height:24px}
+    .bmo-menu-button svg{stroke-width:2.4}
     .bmo-drawer small{display:block;color:var(--bmo-muted,#9fc0b7);font-size:.8rem}
     @media (prefers-reduced-motion:reduce){.bmo-drawer,.bmo-backdrop,.bmo-drawer a,.bmo-menu-button svg{transition:none}}
   `;
@@ -88,7 +92,7 @@
   button.setAttribute('aria-controls', 'bmo-drawer');
   button.setAttribute('aria-expanded', 'false');
   button.setAttribute('aria-label', 'Abrir el menú');
-  button.innerHTML = BMO_ICON;
+  button.innerHTML = BURGER;
   nav.appendChild(button);
   if (!floating) {
     const title = document.createElement('span');
@@ -112,7 +116,8 @@
     link.style.setProperty('--item-color', item.color);
     // Entries slide in one after another.
     link.style.transitionDelay = `${60 + index * 35}ms`;
-    link.innerHTML = `<span class="bmo-item-icon">${item.svg}</span><span>${item.label}<small>${item.hint}</small></span>`;
+    const itemIcon = item.face ? BMO_ICON : item.svg;
+    link.innerHTML = `<span class="bmo-item-icon${item.face ? ' bmo-item-face' : ''}">${itemIcon}</span><span>${item.label}<small>${item.hint}</small></span>`;
     if (item === current) link.setAttribute('aria-current', 'page');
     if (item.chat && typeof window.bmoToggleChat === 'function') {
       // On the face page the chat is an overlay: toggle it instead of navigating.

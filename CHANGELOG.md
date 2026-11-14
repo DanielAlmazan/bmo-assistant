@@ -1,5 +1,50 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — La web usa la misma cara en Rust (WebAssembly) y el menú cambia de icono (rama `feature/cara-rust`)
+
+### Cara en la web
+La página principal ya no calcula la cara en JavaScript. Usa la misma
+biblioteca `bmo-face` que la pantalla de la Pi, compilada a WebAssembly.
+Cambias la cara en un sitio y cambia en los dos.
+
+- **`crates/bmo-face-wasm`:** interfaz mínima hecha a mano, sin
+  wasm-bindgen ni herramientas extra. Entran números y sale la escena en
+  JSON por la memoria lineal. Ocupa ~80 KB y se sirve como
+  `web/bmo-face.wasm`.
+- **`web/face.js`:** solo carga el WASM, le pasa los eventos y pinta cada
+  escena en el SVG reutilizando los elementos. La API es la misma
+  (`setState`, `speak`, `demo`) y añade `react`, `setSleeping` y
+  `subtitle`.
+- **La web gana:**
+  - Subtítulos: los eventos `speak_audio` del móvil llevan ahora el texto
+    de cada frase, y también se muestran los `heard`.
+  - Reacciones: tocar un ojo para que se queje y arrastrar a la derecha
+    para que se ponga contento.
+- **El primer fotograma** se pinta en cuanto carga el WASM, sin esperar al
+  siguiente refresco de pantalla.
+- **Paridad:** la cara JS original queda congelada en
+  `crates/bmo-face/tests/golden/face-legacy.js` y los tests siguen
+  comparando contra ella.
+
+### Menú
+- El botón del menú pasa a ser una hamburguesa (☰).
+- La cara de BMO es ahora el icono de «Chat» en el menú y sigue siendo el
+  logo de la cabecera.
+- «Ajustes» se describe como «Gatos, avisos y pantalla».
+
+### Probado
+- Node: exportaciones del WASM, escena válida y memoria alineada.
+- Firefox en la Pi:
+  - La página real pinta la cara sin errores.
+  - Una página de prueba muestra reposo, hablando con subtítulo, contento
+    y pensando, en tamaño escritorio y móvil.
+  - El menú abierto con la cara en «Chat».
+- Un cliente web recibe el texto de cada frase en `speak_audio`.
+
+Falta probarlo en tu móvil. El modo captura de Firefox no ejecuta
+`requestAnimationFrame`, así que la animación continua solo se ha visto en
+la página de prueba, que la simula con temporizadores.
+
 ## 2026-11-14 — Pantallas que siguen al dedo y cámara arreglada (rama `feature/cara-rust`)
 
 ### Cámara

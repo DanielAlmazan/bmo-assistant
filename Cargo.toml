@@ -1,7 +1,7 @@
 [workspace]
 # The face crates are separate so the Pi display and (later) the web can
 # share the face model without pulling in the whole assistant.
-members = [".", "crates/bmo-face", "crates/bmo-face-display"]
+members = [".", "crates/bmo-face", "crates/bmo-face-display", "crates/bmo-face-wasm"]
 
 [package]
 name = "bmo-ai"

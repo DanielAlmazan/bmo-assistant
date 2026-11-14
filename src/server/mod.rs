@@ -573,8 +573,8 @@ impl ReplyOutput {
 fn client_speech_frames(speech: crate::tts::speaker::ClientSpeech) -> Vec<Message> {
     use crate::tts::speaker::ClientSpeech;
     match speech {
-        ClientSpeech::Sentence { timeline, wav } => {
-            let event = timeline.to_client_event_json(wav.is_some());
+        ClientSpeech::Sentence { timeline, wav, text } => {
+            let event = timeline.to_client_event_json(wav.is_some(), text.as_deref());
             let mut frames = vec![Message::Text(event.into())];
             if let Some(wav) = wav {
                 frames.push(Message::Binary(Bytes::from(wav)));
@@ -839,12 +839,14 @@ mod tests {
         let frames = client_speech_frames(ClientSpeech::Sentence {
             timeline,
             wav: Some(vec![1, 2, 3]),
+            text: Some("Hola".into()),
         });
         assert_eq!(frames.len(), 2);
         let Message::Text(event) = &frames[0] else { panic!("text first") };
         let event: serde_json::Value = serde_json::from_str(event.as_str()).expect("json");
         assert_eq!(event["type"], "speak_audio");
         assert_eq!(event["audio"], true);
+        assert_eq!(event["text"], "Hola");
         assert!(matches!(&frames[1], Message::Binary(wav) if wav.as_ref() == [1, 2, 3]));
 
         let frames = client_speech_frames(ClientSpeech::End { id: 4 });

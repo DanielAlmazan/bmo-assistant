@@ -309,6 +309,9 @@
                 } else if (d.type === 'speak' && !player.busy) {
                     // Sent the moment the speaker starts: drives the lip-sync.
                     bmoFace.speak(d);
+                } else if (d.type === 'heard') {
+                    // What BMO understood through the Pi's microphone.
+                    if (bmoFace.subtitle) bmoFace.subtitle(d.text, { heard: true });
                 } else if (d.type === 'chat') {
                     addLog('bmo', d.message);
                 }

@@ -105,7 +105,7 @@ web/            — Static frontend (HTML/CSS/JS/WASM), BMO animated face, WebRT
 
 ### Web UI
 - Frontend served as static files from `web/` via Axum.
-- BMO face: `web/face.js`, a single inline parametric SVG driven by `requestAnimationFrame` (the loop stops when nothing moves). It covers states (idle, listening, thinking, speaking, offline) and lip-sync: the server sends a `speak` event with 12 Spanish visemes and the loudness envelope of the real Piper WAV (`src/lipsync.rs`). `web/app.js` and `web/faces/Rosto-*.svg` are the old image-swap face and are no longer loaded.
+- BMO face: `web/face.js` paints, into one inline SVG, the scenes computed by `web/bmo-face.wasm` (the shared Rust face model, `crates/bmo-face`, also used by the Pi's native screen). The loop stops when nothing moves. It covers states (idle, listening, thinking, speaking, offline), reactions, and lip-sync: the server sends a `speak` event with 12 Spanish visemes and the loudness envelope of the real Piper WAV (`src/lipsync.rs`), plus the sentence for subtitles. `web/app.js` and `web/faces/Rosto-*.svg` are the old image-swap face and are no longer loaded.
 - Web chat replies play on the device that sent the message (`"audio":"client"` → `speak_audio` + binary WAV frames + `speak_end`, acknowledged with `spoken`); `?audio=bmo` keeps them on the Pi's HDMI speaker. Static files are served with `Cache-Control: no-cache` so phones don't keep an old client.
 - Web mic: WebRTC or MediaRecorder API → stream audio to backend via WebSocket.
 - Telegram bot: teloxide, separate Tokio task.

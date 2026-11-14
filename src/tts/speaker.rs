@@ -229,6 +229,8 @@ pub enum ClientSpeech {
         timeline: SpeechTimeline,
         /// Audio to play, if any.
         wav: Option<Vec<u8>>,
+        /// The sentence, for subtitles (`None` for the confirmation chime).
+        text: Option<String>,
     },
     /// No more sentences for reply `id`. The client answers with
     /// `{"action":"spoken","id":id}` once everything has played.
@@ -291,7 +293,8 @@ async fn speak_stream_to_client_inner(
             }
         };
         queued_ms += u64::from(timeline.duration_ms);
-        if client.send(ClientSpeech::Sentence { timeline, wav }).await.is_err() {
+        let text = super::is_speakable(&sentence).then_some(sentence);
+        if client.send(ClientSpeech::Sentence { timeline, wav, text }).await.is_err() {
             anyhow::bail!("web client disconnected before the reply was spoken");
         }
         if !started {
@@ -418,8 +421,9 @@ mod tests {
                 .await;
         assert!(result.is_ok(), "{result:?}");
         match client_rx.try_recv() {
-            Ok(ClientSpeech::Sentence { timeline, wav }) => {
+            Ok(ClientSpeech::Sentence { timeline, wav, text }) => {
                 assert_eq!(wav.as_deref(), Some(chime::wav()));
+                assert_eq!(text, None, "no subtitle for the chime");
                 assert_eq!(timeline.visemes, vec![(0, crate::lipsync::Viseme::Rest)]);
             }
             other => panic!("expected the chime, got {other:?}"),
