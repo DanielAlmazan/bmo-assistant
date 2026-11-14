@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=BMO · Cara
+Comment=Muestra la cara de BMO a pantalla completa (para salir, mantén pulsada la pantalla)
+Exec=systemctl --user start bmo-face.service
+Icon=/home/bmo/bmo-ai/deploy/desktop/bmo-face.svg
+Terminal=false
+Categories=Utility;

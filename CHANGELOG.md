@@ -1,5 +1,33 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Cara de la Pi: responde al tacto y deja salir al escritorio (rama `feature/cara-rust`)
+
+- **Tocar la cara:** BMO parpadea, como señal de que nota el toque.
+- **Mantener pulsado 2,5 s:** aparece un anillo de progreso y después un menú
+  con «Ir al escritorio» y «Cancelar». Se cierra solo a los 10 s.
+- **«Ir al escritorio»** cierra la cara limpiamente. El servicio pasa a
+  `Restart=on-failure`: tras una salida limpia se queda parado, pero si el
+  programa falla, o no puede abrir la ventana porque el escritorio aún no ha
+  arrancado, se reinicia como antes.
+- **Para volver:** icono «BMO · Cara» en el escritorio y en el menú de
+  aplicaciones (`deploy/desktop/`). Arranca `bmo-face.service`.
+
+Detalles:
+- labwc convierte los toques de esta pantalla en eventos de ratón
+  (`mouseEmulation` en `rc.xml`), así que el programa escucha ratón y toques.
+- El reconocedor de gestos (`gesture.rs`) es lógica pura con tests y ya
+  distingue toque, pulsación larga, deslizar y caricia, para las siguientes
+  tarjetas.
+- Los textos se dibujan con fontdue y DejaVu Sans Bold (cambiable con
+  `BMO_FACE_FONT`).
+
+Probado en la Pi:
+- Tras `kill -9`, systemd la reinicia.
+- Parada, el icono del escritorio la vuelve a abrir.
+- El menú se ha comprobado con una imagen renderizada.
+
+Falta que el dueño lo pruebe con el dedo en la pantalla.
+
 ## 2026-11-14 — Cara de BMO en Rust en la pantalla de la Pi (rama `feature/cara-rust`)
 
 La pantalla HDMI de la Pi (7", 800×450) ya muestra la cara de BMO a pantalla

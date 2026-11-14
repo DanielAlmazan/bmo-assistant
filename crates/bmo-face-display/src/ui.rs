@@ -1,0 +1,184 @@
+//! Overlays drawn on top of the face: the long-press progress ring and
+//! the long-press menu. Layout is in view units (1280×720).
+
+use bmo_face::Color;
+use tiny_skia::{FillRule, LineCap, PathBuilder, Rect, Stroke};
+
+use crate::painter::{Painter, solid};
+use crate::text::Text;
+
+/// The menu closes by itself after this long without a choice.
+pub const MENU_TIMEOUT_MS: f64 = 10_000.0;
+
+const PANEL: Area = Area { x: 290.0, y: 150.0, w: 700.0, h: 420.0 };
+const DESKTOP_BUTTON: Area = Area { x: 350.0, y: 270.0, w: 580.0, h: 120.0 };
+const CANCEL_BUTTON: Area = Area { x: 350.0, y: 415.0, w: 580.0, h: 120.0 };
+
+const PANEL_BG: Color = Color::hex(0xF4FBF2);
+const TITLE: Color = Color::hex(0x1B2B22);
+const PRIMARY: Color = Color::hex(0x396337);
+const PRIMARY_TEXT: Color = Color::hex(0xFFFFFF);
+const SECONDARY: Color = Color::hex(0xDCEBD8);
+
+/// What a tap on the open menu hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// «Ir al escritorio».
+    Desktop,
+    /// «Cancelar».
+    Cancel,
+    /// The panel, between buttons: ignore.
+    Panel,
+    /// Outside the panel: close.
+    Outside,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Area {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl Area {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        (self.x..=self.x + self.w).contains(&x) && (self.y..=self.y + self.h).contains(&y)
+    }
+}
+
+/// The long-press menu.
+#[derive(Clone, Copy, Debug)]
+pub struct Menu {
+    opened_at: f64,
+}
+
+impl Menu {
+    /// Open the menu at `now`.
+    pub fn open(now: f64) -> Self {
+        Self { opened_at: now }
+    }
+
+    /// When it closes by itself.
+    pub fn deadline(&self) -> f64 {
+        self.opened_at + MENU_TIMEOUT_MS
+    }
+
+    /// What a tap at view position `(x, y)` hit.
+    pub fn hit(&self, x: f64, y: f64) -> Hit {
+        if DESKTOP_BUTTON.contains(x, y) {
+            Hit::Desktop
+        } else if CANCEL_BUTTON.contains(x, y) {
+            Hit::Cancel
+        } else if PANEL.contains(x, y) {
+            Hit::Panel
+        } else {
+            Hit::Outside
+        }
+    }
+
+    /// Draw the dimmed backdrop, the panel and both buttons.
+    pub fn draw(&self, painter: &mut Painter, text: Option<&mut Text>) {
+        let view = painter.view();
+        let transform = view.transform();
+        let pixmap = painter.pixmap_mut();
+        let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
+        if let Some(backdrop) = Rect::from_xywh(0.0, 0.0, w, h) {
+            pixmap.fill_rect(backdrop, &solid(Color::INK, 0.45), tiny_skia::Transform::identity(), None);
+        }
+        for (area, radius, fill) in [
+            (PANEL, 40.0, PANEL_BG),
+            (DESKTOP_BUTTON, 28.0, PRIMARY),
+            (CANCEL_BUTTON, 28.0, SECONDARY),
+        ] {
+            if let Some(path) = rounded_rect(area, radius) {
+                pixmap.fill_path(&path, &solid(fill, 1.0), FillRule::Winding, transform, None);
+            }
+        }
+        let Some(text) = text else { return };
+        let label = |area: Area| view.to_px(area.x + area.w / 2.0, area.y + area.h / 2.0 + 15.0);
+        let size = (42.0 * view.scale) as f32;
+        let (cx, baseline) = view.to_px(PANEL.x + PANEL.w / 2.0, PANEL.y + 78.0);
+        text.draw_centered(pixmap, "¿Qué quieres hacer?", size, cx, baseline, TITLE);
+        let (cx, baseline) = label(DESKTOP_BUTTON);
+        text.draw_centered(pixmap, "Ir al escritorio", size, cx, baseline, PRIMARY_TEXT);
+        let (cx, baseline) = label(CANCEL_BUTTON);
+        text.draw_centered(pixmap, "Cancelar", size, cx, baseline, TITLE);
+    }
+}
+
+/// Progress ring around a finger held still: fills clockwise from the top
+/// while the long press builds up. Hidden for the first moments so plain
+/// taps never flash it.
+pub fn draw_hold_ring(painter: &mut Painter, x: f64, y: f64, progress: f64) {
+    const SHOW_AFTER: f64 = 0.15;
+    if progress < SHOW_AFTER {
+        return;
+    }
+    let p = (progress - SHOW_AFTER) / (1.0 - SHOW_AFTER);
+    let transform = painter.view().transform();
+    let radius = 72.0;
+    let steps = ((p * 64.0).ceil() as usize).max(1);
+    let mut builder = PathBuilder::new();
+    for i in 0..=steps {
+        let angle = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * p * i as f64 / steps as f64;
+        let (px, py) = ((x + radius * angle.cos()) as f32, (y + radius * angle.sin()) as f32);
+        if i == 0 { builder.move_to(px, py) } else { builder.line_to(px, py) }
+    }
+    let Some(path) = builder.finish() else { return };
+    let stroke = Stroke { width: 14.0, line_cap: LineCap::Round, ..Stroke::default() };
+    painter.pixmap_mut().stroke_path(&path, &solid(Color::INK, 0.55), &stroke, transform, None);
+}
+
+fn rounded_rect(a: Area, r: f64) -> Option<tiny_skia::Path> {
+    let (x0, y0, x1, y1) = (a.x as f32, a.y as f32, (a.x + a.w) as f32, (a.y + a.h) as f32);
+    let r = r as f32;
+    let mut b = PathBuilder::new();
+    b.move_to(x0 + r, y0);
+    b.line_to(x1 - r, y0);
+    b.quad_to(x1, y0, x1, y0 + r);
+    b.line_to(x1, y1 - r);
+    b.quad_to(x1, y1, x1 - r, y1);
+    b.line_to(x0 + r, y1);
+    b.quad_to(x0, y1, x0, y1 - r);
+    b.line_to(x0, y0 + r);
+    b.quad_to(x0, y0, x0 + r, y0);
+    b.close();
+    b.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taps_land_on_the_right_button() {
+        let menu = Menu::open(0.0);
+        assert_eq!(menu.hit(640.0, 330.0), Hit::Desktop);
+        assert_eq!(menu.hit(640.0, 475.0), Hit::Cancel);
+        assert_eq!(menu.hit(640.0, 200.0), Hit::Panel);
+        assert_eq!(menu.hit(100.0, 100.0), Hit::Outside);
+        assert_eq!(menu.deadline(), MENU_TIMEOUT_MS);
+    }
+
+    /// Renders the menu over the face into a PPM image for a visual check:
+    /// `BMO_FACE_PREVIEW=/path/menu.ppm cargo test -p bmo-face-display -- --ignored`.
+    #[test]
+    #[ignore = "writes a preview image"]
+    fn preview_menu() {
+        let Ok(path) = std::env::var("BMO_FACE_PREVIEW") else { return };
+        let mut painter = Painter::new(800, 450).unwrap_or_else(|| panic!("pixmap"));
+        painter.paint(&bmo_face::Face::new(0.0, 1).frame(0.0).scene);
+        draw_hold_ring(&mut painter, 200.0, 560.0, 0.6);
+        let mut text = Text::load(std::path::Path::new(crate::text::DEFAULT_FONT)).ok();
+        Menu::open(0.0).draw(&mut painter, text.as_mut());
+        let (w, h) = painter.size();
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for px in painter.pixmap_mut().data().chunks_exact(4) {
+            ppm.extend_from_slice(&px[..3]);
+        }
+        if let Err(error) = std::fs::write(&path, ppm) {
+            panic!("write {path}: {error}");
+        }
+    }
+}

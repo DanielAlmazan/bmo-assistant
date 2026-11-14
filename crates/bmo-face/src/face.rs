@@ -237,6 +237,14 @@ impl Face {
         self.enter(State::Speaking, now);
     }
 
+    /// Blink right away, as a reaction to being touched. Ignored while
+    /// offline, where the eyes are already shut.
+    pub fn blink_now(&mut self, now: f64) {
+        if self.state != State::Offline {
+            self.blink = Some(Blink { start: now, double: false });
+        }
+    }
+
     fn enter(&mut self, state: State, now: f64) {
         if state == State::Thinking && self.state != State::Thinking {
             self.thinking_since = now;

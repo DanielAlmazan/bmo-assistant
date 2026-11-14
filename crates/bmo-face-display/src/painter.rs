@@ -5,6 +5,45 @@ use tiny_skia::{
     FillRule, LineCap, LineJoin, Mask, PathBuilder, Pixmap, Rect, Stroke, Transform,
 };
 
+/// How the 1280×720 view box sits on the window: scaled to fit and
+/// centred (SVG's `xMidYMid meet`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// Pixels per view unit.
+    pub scale: f64,
+    /// Left offset in pixels.
+    pub tx: f64,
+    /// Top offset in pixels.
+    pub ty: f64,
+}
+
+impl View {
+    /// Fit the view box in a `width`×`height` window.
+    pub fn fit(width: u32, height: u32) -> Self {
+        let scale = (f64::from(width) / VIEW_W).min(f64::from(height) / VIEW_H);
+        Self {
+            scale,
+            tx: (f64::from(width) - VIEW_W * scale) / 2.0,
+            ty: (f64::from(height) - VIEW_H * scale) / 2.0,
+        }
+    }
+
+    /// Window pixels to view units.
+    pub fn to_view(self, x: f64, y: f64) -> (f64, f64) {
+        ((x - self.tx) / self.scale, (y - self.ty) / self.scale)
+    }
+
+    /// View units to window pixels.
+    pub fn to_px(self, x: f64, y: f64) -> (f32, f32) {
+        ((x * self.scale + self.tx) as f32, (y * self.scale + self.ty) as f32)
+    }
+
+    /// The view-to-pixel transform for tiny-skia.
+    pub fn transform(self) -> Transform {
+        Transform::from_row(self.scale as f32, 0.0, 0.0, self.scale as f32, self.tx as f32, self.ty as f32)
+    }
+}
+
 /// A pixel buffer the size of the window, plus the mouth clip mask.
 pub struct Painter {
     pixmap: Pixmap,
@@ -22,16 +61,22 @@ impl Painter {
         (self.pixmap.width(), self.pixmap.height())
     }
 
+    /// Where the view box sits in this painter's pixels.
+    pub fn view(&self) -> View {
+        let (width, height) = self.size();
+        View::fit(width, height)
+    }
+
+    /// The picture, for overlays drawn after the face.
+    pub fn pixmap_mut(&mut self) -> &mut Pixmap {
+        &mut self.pixmap
+    }
+
     /// Draw `scene`, scaled to fit the window and centred (SVG's
     /// `xMidYMid meet`), with the background filling any letterbox.
     pub fn paint(&mut self, scene: &Scene) {
-        let (width, height) = self.size();
         self.pixmap.fill(color(scene.background, 1.0));
-
-        let scale = (f64::from(width) / VIEW_W).min(f64::from(height) / VIEW_H);
-        let tx = (f64::from(width) - VIEW_W * scale) / 2.0;
-        let ty = (f64::from(height) - VIEW_H * scale) / 2.0;
-        let screen = Transform::from_row(scale as f32, 0.0, 0.0, scale as f32, tx as f32, ty as f32);
+        let screen = self.view().transform();
         // SVG: rotate(tilt 640 400) translate(0 bob).
         let (px, py) = bmo_face::HEAD_PIVOT;
         let head = screen
@@ -101,12 +146,12 @@ impl Painter {
     }
 }
 
-fn color(c: Color, opacity: f64) -> tiny_skia::Color {
+pub fn color(c: Color, opacity: f64) -> tiny_skia::Color {
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     tiny_skia::Color::from_rgba8(c.r, c.g, c.b, alpha)
 }
 
-fn solid(c: Color, opacity: f64) -> tiny_skia::Paint<'static> {
+pub fn solid(c: Color, opacity: f64) -> tiny_skia::Paint<'static> {
     let mut paint = tiny_skia::Paint::default();
     paint.set_color(color(c, opacity));
     paint.anti_alias = true;

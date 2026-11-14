@@ -4,7 +4,8 @@
 [Unit]
 Description=BMO face on the Pi display (native Rust, Wayland)
 After=bmo-ai.service
-# The desktop (labwc) may come up after the user manager: keep retrying.
+# The desktop (labwc) may come up after the user manager: keep retrying
+# (failing to open the window is a failure, so it restarts).
 StartLimitIntervalSec=0
 
 [Service]
@@ -16,7 +17,8 @@ Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=BMO_FACE_WS=ws://127.0.0.1:8080/ws
 Environment=BMO_FACE_LIPSYNC_MS=60
 Environment=RUST_LOG=info
-Restart=always
+# A clean exit (touch menu «Ir al escritorio») stays down; crashes restart.
+Restart=on-failure
 RestartSec=5
 StandardOutput=append:/home/bmo/bmo-ai/data/logs/face.log
 StandardError=append:/home/bmo/bmo-ai/data/logs/face.log
