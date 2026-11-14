@@ -1,5 +1,16 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Rutinas: «todas menos una»
+
+En la pantalla de luces o enchufes de una rutina, con «Todas las luces»
+marcado, ahora se puede desmarcar una de la lista. La casilla de «Todas»
+se apaga y las demás siguen marcadas, así que «todas menos una» son dos
+toques. Desde ese momento la rutina guarda una lista fija; una nota debajo
+avisa de que las luces que se añadan más adelante no entrarán. «Todas las
+luces» sin desmarcar nada sigue calculándose al ejecutar la rutina e incluye
+también las luces nuevas. Solo cambia `web/rutinas.html`; no hace falta
+recompilar.
+
 ## 2026-11-14 — Rutinas con el mismo flujo que la app de Alexa
 
 El dueño mandó capturas de la app de Alexa: la primera versión «se parecía, pero

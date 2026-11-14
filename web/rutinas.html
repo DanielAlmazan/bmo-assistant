@@ -100,8 +100,10 @@
 const $ = id => document.getElementById(id);
 const DAYS = [[1, 'L', 'lunes'], [2, 'M', 'martes'], [3, 'X', 'miércoles'], [4, 'J', 'jueves'], [5, 'V', 'viernes'], [6, 'S', 'sábado'], [7, 'D', 'domingo']];
 const GROUPS = {
-  light: {title: 'Luces', all: 'Todas las luces', pick: 'Elegir luces específicas', allHint: 'Incluye interruptores y las que añadas más adelante'},
-  plug: {title: 'Enchufes', all: 'Todos los enchufes', pick: 'Elegir enchufes específicos', allHint: 'Incluye los que añadas más adelante'},
+  light: {title: 'Luces', all: 'Todas las luces', pick: 'Elegir luces específicas', allHint: 'Incluye interruptores y las que añadas más adelante',
+    fixedHint: 'Solo las marcadas: las luces que añadas más adelante no entrarán en esta rutina.'},
+  plug: {title: 'Enchufes', all: 'Todos los enchufes', pick: 'Elegir enchufes específicos', allHint: 'Incluye los que añadas más adelante',
+    fixedHint: 'Solo los marcados: los enchufes que añadas más adelante no entrarán en esta rutina.'},
 };
 let data = {catalog: {rooms: [], devices: [], scenes: []}, devices: []};
 let stack = [];        // screens: {id, ...params}
@@ -530,16 +532,23 @@ const SCREENS = {
     }
     const value = screen.value;
     const ready = value.all || value.devices.length > 0;
-    const row = (label, hint, checked, disabled, onchange) => el('label', {class: `check-row${disabled ? ' disabled' : ''}`},
+    const row = (label, hint, checked, onchange) => el('label', {class: 'check-row'},
       leadIcon(screen.group), el('span', {class: 'grow'}, label, hint ? el('small', {}, hint) : null),
-      el('input', {type: 'checkbox', checked, disabled, onchange}));
+      el('input', {type: 'checkbox', checked, onchange}));
+    const names = devicesIn(screen.group);
+    // Unticking one device out of "all" keeps the others: "all but one" is a
+    // fixed list from then on, so devices added later are not included.
+    const toggle = (name, checked) => {
+      const current = value.all ? names : value.devices;
+      value.all = false;
+      value.devices = checked ? [...current, name] : current.filter(n => n !== name);
+      render();
+    };
     return [bar(backButton(), g.title, nextButton('Siguiente', () => push({id: 'state', group: screen.group, index: screen.index, value}), !ready)),
-      row(g.all, g.allHint, value.all, false, e => { value.all = e.target.checked; render(); }),
+      row(g.all, g.allHint, value.all, e => { value.all = e.target.checked; value.devices = []; render(); }),
       el('p', {class: 'section-label'}, g.pick),
-      devicesIn(screen.group).map(name => row(name, entryOf(name).room, value.all || value.devices.includes(name), value.all, e => {
-        value.devices = e.target.checked ? [...value.devices, name] : value.devices.filter(n => n !== name);
-        render();
-      }))];
+      names.map(name => row(name, entryOf(name).room, value.all || value.devices.includes(name), e => toggle(name, e.target.checked))),
+      !value.all && value.devices.length ? el('p', {class: 'note'}, g.fixedHint) : null];
   },
 
   // On or off for the chosen devices.
