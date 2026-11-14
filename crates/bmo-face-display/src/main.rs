@@ -12,7 +12,8 @@
 //! Touch: labwc turns the touchscreen into pointer events
 //! (`mouseEmulation`), so mouse buttons and real touch events both feed
 //! the gesture recogniser.
-//! - Tap: BMO blinks.
+//! - Tap: BMO blinks and, when idle, starts listening (as if it had heard
+//!   «Bimo»), through `{"action":"listen"}` on `/ws`.
 //! - Hold still 2.5 s: menu with «Ir al escritorio» (exits cleanly; the
 //!   service only restarts after failures) and «Cancelar».
 //!
@@ -74,6 +75,8 @@ struct App {
     cursor: PhysicalPosition<f64>,
     menu: Option<Menu>,
     text: Option<Text>,
+    /// Requests for BMO (the connection thread sends them).
+    outbox: link::Outbox,
     /// Set when the window could not be opened, so the process exits with
     /// an error and systemd retries (a clean exit means "go to desktop").
     failed: Option<anyhow::Error>,
@@ -146,7 +149,12 @@ impl App {
             return;
         }
         match gesture {
-            Gesture::Tap { .. } => self.face.blink_now(now),
+            Gesture::Tap { .. } => {
+                self.face.blink_now(now);
+                if self.face.state() == State::Idle && self.outbox.send(link::LISTEN.to_string()).is_err() {
+                    tracing::warn!("the BMO link thread is gone; cannot ask it to listen");
+                }
+            }
             Gesture::LongPress { .. } => self.menu = Some(Menu::open(now)),
             Gesture::Swipe(_) | Gesture::Stroke(_) => {}
         }
@@ -308,7 +316,7 @@ fn main() -> anyhow::Result<()> {
     };
 
     let event_loop = EventLoop::<Event>::with_user_event().build().context("event loop")?;
-    link::spawn(url, event_loop.create_proxy()).context("start the BMO link thread")?;
+    let outbox = link::spawn(url, event_loop.create_proxy()).context("start the BMO link thread")?;
 
     let seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -329,6 +337,7 @@ fn main() -> anyhow::Result<()> {
         cursor: PhysicalPosition::new(0.0, 0.0),
         menu: None,
         text,
+        outbox,
         failed: None,
     };
     event_loop.run_app(&mut app).context("event loop")?;

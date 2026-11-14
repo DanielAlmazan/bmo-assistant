@@ -14,6 +14,11 @@ input_device = ""          # vacío = dispositivo por defecto
 output_device = ""
 sample_rate = 16000
 channels = 1
+# El ReSpeaker manda dos señales distintas; la 1 (haz para reconocimiento de
+# voz) es la que mejor entiende Whisper (medido 2026-11-14). La detección de
+# voz sigue usando la media de ambas, más fuerte y estable. Sin esta línea
+# todo usa la media.
+capture_channel = 1
 vad_threshold = 0.05
 # Solo acepta «Bimo» al inicio de una intervención, después de una pausa.
 wake_word_min_silence_ms = 700

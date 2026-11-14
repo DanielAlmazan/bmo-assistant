@@ -36,6 +36,31 @@ impl SpeechToTextEngine for NoopSttEngine {
     }
 }
 
+/// Drop Whisper's non-speech annotations: `[música]`, `(risas)`, `*aplausos*`.
+///
+/// Whisper writes these when it hears no words (music, laughter, a
+/// noise). Returns the text without them, or an empty string when nothing
+/// spoken is left, so callers treat the clip as "nothing said" instead of
+/// answering «[música]».
+pub fn strip_non_speech(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut closing: Option<char> = None;
+    for ch in text.chars() {
+        match closing {
+            Some(close) if ch == close => closing = None,
+            Some(_) => {}
+            None => match ch {
+                '[' => closing = Some(']'),
+                '(' => closing = Some(')'),
+                '*' => closing = Some('*'),
+                _ => out.push(ch),
+            },
+        }
+    }
+    let cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.chars().any(char::is_alphanumeric) { cleaned } else { String::new() }
+}
+
 /// Convert i16 audio samples to f32 normalized [-1, 1].
 pub fn i16_to_f32(samples: &[i16]) -> Vec<f32> {
     samples
@@ -56,6 +81,15 @@ pub fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_speech_annotations_are_not_words() {
+        assert_eq!(strip_non_speech("[música]"), "");
+        assert_eq!(strip_non_speech(" [RISA] (aplausos) "), "");
+        assert_eq!(strip_non_speech("*música* ..."), "");
+        assert_eq!(strip_non_speech("[música] Enciende la luz del salón."), "Enciende la luz del salón.");
+        assert_eq!(strip_non_speech("¿Qué hora es?"), "¿Qué hora es?");
+    }
 
     #[test]
     fn test_i16_to_f32_roundtrip() {

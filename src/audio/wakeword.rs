@@ -23,6 +23,9 @@ pub enum WakeWord {
     Bmo,
     HeyBmo,
     OyeBmo,
+    /// Not spoken: someone touched BMO's face on the Pi's screen. Never
+    /// produced by a detector, so it is not in [`WakeWord::ALL`].
+    Touch,
 }
 
 impl WakeWord {
@@ -35,6 +38,7 @@ impl WakeWord {
             Self::Bmo => "BMO",
             Self::HeyBmo => "Hey, BMO",
             Self::OyeBmo => "Oye, BMO",
+            Self::Touch => "toque en la pantalla",
         }
     }
 

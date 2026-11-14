@@ -47,6 +47,57 @@ pub struct AppState {
     /// and enabled in `config.toml`). Shown in the settings UI so a toggle
     /// that cannot take effect is not presented as working.
     pub vision_available: AtomicBool,
+
+    /// "Listen now" requests for the local voice loop (touching the face on
+    /// the Pi's screen), as if BMO had heard «Bimo».
+    pub listen: ListenTrigger,
+}
+
+/// Lets a client ask the local voice loop to start listening right away.
+///
+/// The audio pipeline runs on an OS thread (cpal is synchronous), so this
+/// is a `std::sync::mpsc` channel; the orchestrator takes the receiving
+/// end once, when it starts the pipeline.
+pub struct ListenTrigger {
+    tx: std::sync::mpsc::Sender<()>,
+    rx: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    taken: AtomicBool,
+}
+
+impl ListenTrigger {
+    /// A trigger whose receiver has not been taken yet.
+    pub fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self { tx, rx: Mutex::new(Some(rx)), taken: AtomicBool::new(false) }
+    }
+
+    /// Ask the pipeline to listen. False when no pipeline is running
+    /// (never started, or its thread ended), so the caller can say so.
+    pub fn request(&self) -> bool {
+        self.taken.load(std::sync::atomic::Ordering::Acquire) && self.tx.send(()).is_ok()
+    }
+
+    /// Hand the receiving end to the audio pipeline (only the first call
+    /// gets it).
+    pub fn take_receiver(&self) -> Option<std::sync::mpsc::Receiver<()>> {
+        let receiver = match self.rx.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(poisoned) => {
+                tracing::warn!("listen trigger lock poisoned; taking the receiver anyway");
+                poisoned.into_inner().take()
+            }
+        };
+        if receiver.is_some() {
+            self.taken.store(true, std::sync::atomic::Ordering::Release);
+        }
+        receiver
+    }
+}
+
+impl Default for ListenTrigger {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 pub struct LlmHandle {
@@ -100,6 +151,7 @@ impl AppState {
             speaker_lock: tokio::sync::Mutex::new(()),
             settings,
             vision_available: AtomicBool::new(false),
+            listen: ListenTrigger::new(),
         }
     }
 
@@ -141,4 +193,22 @@ pub struct ChatMessage {
 pub enum MessageRole {
     User,
     Assistant,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ListenTrigger;
+
+    #[test]
+    fn listen_requests_need_a_running_pipeline() {
+        let trigger = ListenTrigger::new();
+        assert!(!trigger.request(), "nobody is listening yet");
+        let receiver = trigger.take_receiver();
+        assert!(receiver.is_some());
+        assert!(trigger.take_receiver().is_none(), "only one pipeline gets it");
+        assert!(trigger.request());
+        assert!(receiver.as_ref().is_some_and(|rx| rx.try_recv().is_ok()));
+        drop(receiver);
+        assert!(!trigger.request(), "the pipeline thread is gone");
+    }
 }

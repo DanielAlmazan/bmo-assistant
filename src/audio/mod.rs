@@ -1,5 +1,6 @@
 pub mod capture;
 pub(crate) mod respeaker;
+pub(crate) mod touch;
 pub mod vad;
 pub mod wakeword;
 
@@ -32,7 +33,10 @@ pub enum AudioEvent {
         wake_word: WakeWord,
         audio: AudioSamples,
     },
+    /// A touch asked BMO to listen, but nobody spoke in time.
+    ListenCancelled,
 }
+
 
 pub struct AudioPipeline {
     config: AudioConfig,
@@ -50,6 +54,11 @@ pub struct AudioPipeline {
     wake_word_armed: bool,
     silent_samples: usize,
     wake_word_window_samples: usize,
+
+    /// "Listen now" requests (touching the face); see [`ListenTrigger`](crate::state::ListenTrigger).
+    listen_rx: Option<std::sync::mpsc::Receiver<()>>,
+    /// The command being captured after a touch, if any.
+    touch: Option<touch::TouchCapture>,
 }
 
 impl AudioPipeline {
@@ -65,6 +74,38 @@ impl AudioPipeline {
             wake_word_armed: false,
             silent_samples: 0,
             wake_word_window_samples: 0,
+            listen_rx: None,
+            touch: None,
+        }
+    }
+
+    /// Accept "listen now" requests from this receiver.
+    pub fn set_listen_trigger(&mut self, receiver: std::sync::mpsc::Receiver<()>) {
+        self.listen_rx = Some(receiver);
+    }
+
+    /// Start capturing a command right away, as if a wake word had been
+    /// heard; see [`touch`] for how it finds the start and end of speech.
+    /// Ignored while a command is already being captured.
+    pub(crate) fn listen_now(&mut self) {
+        if self.capturing_utterance || self.touch.is_some() {
+            tracing::debug!("listen request ignored: already capturing a command");
+            return;
+        }
+        tracing::info!("Listening on request (touch)");
+        self.touch = Some(touch::TouchCapture::new(self.config.sample_rate));
+        self.emit(AudioEvent::WakeWordDetected { wake_word: WakeWord::Touch });
+    }
+
+    fn poll_listen_requests(&mut self) {
+        let mut requested = false;
+        if let Some(receiver) = &self.listen_rx {
+            while receiver.try_recv().is_ok() {
+                requested = true;
+            }
+        }
+        if requested {
+            self.listen_now();
         }
     }
 
@@ -86,6 +127,7 @@ impl AudioPipeline {
             self.config.input_device.as_deref(),
             ring_capacity,
             self.config.sample_rate,
+            self.config.capture_channel.map(usize::from),
         )?;
         let respeaker_vad = self
             .config
@@ -112,6 +154,7 @@ impl AudioPipeline {
         );
 
         let mut frame_buf = vec![0i16; frame_size];
+        let mut keep_buf = vec![0i16; frame_size];
 
         loop {
             if source.src_finished() {
@@ -124,16 +167,19 @@ impl AudioPipeline {
                 continue;
             }
 
-            let n = source.src_read(&mut frame_buf);
+            let n = source.src_read(&mut frame_buf, &mut keep_buf);
             if n == 0 {
                 std::thread::sleep(std::time::Duration::from_millis(1));
                 continue;
             }
 
-            self.process_frame(&mut vad, engine, respeaker_vad, &frame_buf[..n]);
+            self.poll_listen_requests();
+            self.process_frames(&mut vad, engine, respeaker_vad, &frame_buf[..n], &keep_buf[..n]);
         }
     }
 
+    /// One frame where detection and recognition use the same signal.
+    #[cfg(test)]
     fn process_frame(
         &mut self,
         vad: &mut Vad,
@@ -141,7 +187,20 @@ impl AudioPipeline {
         respeaker_vad: Option<&RespeakerVadMonitor>,
         frame: &[i16],
     ) {
-        let speech_started = vad.process_i16(frame);
+        self.process_frames(vad, engine, respeaker_vad, frame, frame);
+    }
+
+    /// One frame: `detect` drives the VAD, `frame` (the channel picked for
+    /// recognition, same length) goes to the wake word and to Whisper.
+    fn process_frames(
+        &mut self,
+        vad: &mut Vad,
+        engine: &mut dyn WakeWordEngine,
+        respeaker_vad: Option<&RespeakerVadMonitor>,
+        detect: &[i16],
+        frame: &[i16],
+    ) {
+        let speech_started = vad.process_i16(detect);
 
         if vad.is_current_frame_silent() {
             self.silent_samples = self.silent_samples.saturating_add(frame.len());
@@ -153,6 +212,23 @@ impl AudioPipeline {
             }
         } else {
             self.silent_samples = 0;
+        }
+
+        if let Some(capture) = self.touch.as_mut() {
+            match capture.push(detect, frame) {
+                touch::Step::Continue => {}
+                touch::Step::Done(audio) => {
+                    self.touch = None;
+                    tracing::debug!(samples = audio.len(), "Touched command ready");
+                    self.emit(AudioEvent::UtteranceReady { wake_word: WakeWord::Touch, audio });
+                }
+                touch::Step::Cancelled => {
+                    self.touch = None;
+                    tracing::info!("Nobody spoke after the touch; back to idle");
+                    self.emit(AudioEvent::ListenCancelled);
+                }
+            }
+            return;
         }
 
         if !vad.is_speaking() {
@@ -235,7 +311,8 @@ impl AudioPipeline {
 /// Abstraction over audio input sources (mic or file).
 trait AudioSource {
     fn src_available(&self) -> usize;
-    fn src_read(&mut self, buf: &mut [i16]) -> usize;
+    /// Read the detection signal and the recognition signal (same length).
+    fn src_read(&mut self, detect: &mut [i16], keep: &mut [i16]) -> usize;
     fn src_finished(&self) -> bool;
 }
 
@@ -243,8 +320,8 @@ impl AudioSource for MicCapture {
     fn src_available(&self) -> usize {
         MicCapture::available(self)
     }
-    fn src_read(&mut self, buf: &mut [i16]) -> usize {
-        MicCapture::read(self, buf)
+    fn src_read(&mut self, detect: &mut [i16], keep: &mut [i16]) -> usize {
+        MicCapture::read_pair(self, detect, keep)
     }
     fn src_finished(&self) -> bool {
         false
@@ -255,8 +332,10 @@ impl AudioSource for FileSource {
     fn src_available(&self) -> usize {
         FileSource::available(self)
     }
-    fn src_read(&mut self, buf: &mut [i16]) -> usize {
-        FileSource::read(self, buf)
+    fn src_read(&mut self, detect: &mut [i16], keep: &mut [i16]) -> usize {
+        let n = FileSource::read(self, detect);
+        keep[..n].copy_from_slice(&detect[..n]);
+        n
     }
     fn src_finished(&self) -> bool {
         FileSource::available(self) == 0
@@ -286,7 +365,8 @@ mod tests {
                 vad_threshold: 0.05,
                 wake_word_min_silence_ms: 100,
                 wake_word_detection_window_ms: 1_200,
-                respeaker_vad: Default::default(),
+                capture_channel: None,
+            respeaker_vad: Default::default(),
             },
             tx,
         );
@@ -323,6 +403,111 @@ mod tests {
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
     }
 
+    fn test_config() -> AudioConfig {
+        AudioConfig {
+            input_device: None,
+            output_device: None,
+            sample_rate: 16_000,
+            channels: 1,
+            vad_threshold: 0.05,
+            wake_word_min_silence_ms: 100,
+            wake_word_detection_window_ms: 1_200,
+            capture_channel: None,
+            respeaker_vad: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_touch_waits_for_speech_and_keeps_its_first_syllable() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut pipeline = AudioPipeline::new(test_config(), tx);
+        let mut vad = Vad::new(0.05, 0.02, 2, 3);
+        // No wake-word engine at all, like production today.
+        let mut engine = wakeword::NoopEngine;
+        let speech = loud_frame();
+        let silence = vec![0; 160];
+
+        pipeline.listen_now();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(AudioEvent::WakeWordDetected { wake_word: WakeWord::Touch })
+        ));
+        // A second of silence before speaking does not end the capture.
+        for _ in 0..100 {
+            pipeline.process_frame(&mut vad, &mut engine, None, &silence);
+        }
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        for _ in 0..20 {
+            pipeline.process_frame(&mut vad, &mut engine, None, &speech);
+        }
+        for _ in 0..80 {
+            pipeline.process_frame(&mut vad, &mut engine, None, &silence);
+        }
+        match rx.try_recv() {
+            Ok(AudioEvent::UtteranceReady { wake_word, audio }) => {
+                assert_eq!(wake_word, WakeWord::Touch);
+                let loud = audio.iter().filter(|s| **s != 0).count();
+                // All 20 speech frames, including the ones it took to
+                // confirm speech.
+                assert_eq!(loud, 20 * speech.len());
+            }
+            other => panic!("expected the touched command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn detects_on_one_signal_and_records_the_other() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut pipeline = AudioPipeline::new(test_config(), tx);
+        let mut vad = Vad::new(0.05, 0.02, 2, 3);
+        let mut engine = wakeword::NoopEngine;
+        let loud = loud_frame();
+        // The recognition channel is much quieter: alone it would never
+        // pass the VAD, but its audio is what Whisper must get.
+        let quiet: Vec<i16> = loud.iter().map(|s| s / 10).collect();
+        let silence = vec![0; 160];
+
+        pipeline.listen_now();
+        assert!(matches!(rx.try_recv(), Ok(AudioEvent::WakeWordDetected { .. })));
+        for _ in 0..20 {
+            pipeline.process_frames(&mut vad, &mut engine, None, &silence, &silence);
+        }
+        for _ in 0..10 {
+            pipeline.process_frames(&mut vad, &mut engine, None, &loud, &quiet);
+        }
+        for _ in 0..80 {
+            pipeline.process_frames(&mut vad, &mut engine, None, &silence, &silence);
+        }
+        match rx.try_recv() {
+            Ok(AudioEvent::UtteranceReady { audio, .. }) => {
+                assert!(audio.iter().all(|s| s.abs() <= 1_200), "recorded the quiet channel");
+                assert_eq!(audio.iter().filter(|s| **s != 0).count(), 10 * quiet.len());
+            }
+            other => panic!("expected the command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_touch_without_speech_gives_up() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut pipeline = AudioPipeline::new(test_config(), tx);
+        let mut vad = Vad::new(0.05, 0.02, 2, 3);
+        let mut engine = wakeword::NoopEngine;
+        let silence = vec![0; 160];
+
+        let (listen_tx, listen_rx) = std::sync::mpsc::channel();
+        pipeline.set_listen_trigger(listen_rx);
+        assert!(listen_tx.send(()).is_ok() && listen_tx.send(()).is_ok());
+        pipeline.poll_listen_requests();
+        assert!(matches!(rx.try_recv(), Ok(AudioEvent::WakeWordDetected { .. })));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)), "two taps, one listen");
+        for _ in 0..(touch::WAIT_MS / 10 + 10) {
+            pipeline.process_frame(&mut vad, &mut engine, None, &silence);
+        }
+        assert!(matches!(rx.try_recv(), Ok(AudioEvent::ListenCancelled)));
+        assert!(pipeline.touch.is_none());
+    }
+
     #[test]
     fn requires_silence_before_a_wake_word() {
         let (tx, mut rx) = mpsc::channel(8);
@@ -335,7 +520,8 @@ mod tests {
                 vad_threshold: 0.05,
                 wake_word_min_silence_ms: 100,
                 wake_word_detection_window_ms: 1_200,
-                respeaker_vad: Default::default(),
+                capture_channel: None,
+            respeaker_vad: Default::default(),
             },
             tx,
         );

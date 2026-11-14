@@ -563,6 +563,21 @@ fn client_speech_frames(speech: crate::tts::speaker::ClientSpeech) -> Vec<Messag
     }
 }
 
+/// `{"action":"listen"}`: make the local voice loop listen now, as if it
+/// had heard «Bimo» (sent when someone touches the face on the Pi's
+/// screen). Only while BMO is idle: a touch while it thinks or talks must
+/// not start a second command.
+async fn request_listen(state: &AppState) {
+    let current = *state.bmo_state.read().await;
+    if current != BmoState::Idle {
+        tracing::debug!(?current, "listen request ignored: BMO is busy");
+        return;
+    }
+    if !state.listen.request() {
+        tracing::warn!("listen request ignored: the local voice loop is not running");
+    }
+}
+
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let (mut sender, mut receiver) = socket.split();
 
@@ -618,6 +633,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         }
     });
 
+    let listen_state = state.clone();
     let mut recv_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = receiver.next().await {
             let Message::Text(text) = msg else { continue };
@@ -637,6 +653,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         break;
                     }
                 }
+                Some("listen") => request_listen(&listen_state).await,
                 Some("spoken") => {
                     let Some(id) = data.get("id").and_then(|v| v.as_u64()) else {
                         continue;

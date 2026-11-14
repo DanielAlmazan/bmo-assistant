@@ -1,5 +1,84 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Tocar la cara para hablar, Whisper 6× más rápido y mejor canal del micrófono (rama `feature/cara-rust`)
+
+### Tocar para hablar
+
+Con BMO en reposo, tocar su cara en la pantalla de la Pi hace que escuche por
+el ReSpeaker, como si hubiera oído «Bimo». Mientras no haya palabra de
+activación, es la única forma de hablarle por el micrófono de la Pi.
+
+Recorrido:
+1. La pantalla envía `{"action":"listen"}` por `/ws`.
+2. El servidor solo lo acepta si BMO está en reposo.
+3. `AppState.listen` (`ListenTrigger`) lo pasa al hilo de audio por un
+   canal de std.
+4. `AudioPipeline::listen_now` usa su propia detección
+   (`src/audio/touch.rs`), porque al tocar ya sabemos que vas a hablar:
+   - Mide el ruido de la sala en los primeros 200 ms. Si ya estás
+     hablando, el valor se limita para no tomar tu voz por ruido.
+   - Empieza a grabar cuando la voz supera claramente ese ruido (×3,
+     mínimo 0,015) durante 30 ms, y guarda los 500 ms anteriores.
+   - Termina tras 700 ms de silencio, o a los 8 s como máximo.
+   - Si en 6 s nadie habla, vuelve a reposo
+     (`AudioEvent::ListenCancelled`).
+
+El detector de voz general (umbral fijo 0,05 durante 100 ms) cortaba el
+principio de la frase o no la detectaba.
+
+### Whisper
+
+La transcripción tardaba **15–17 s** en la Pi para cualquier frase corta,
+porque Whisper siempre procesa una ventana de 30 s. Para clips de menos de
+~28 s, ahora el codificador se ajusta a la duración real (`audio_ctx`).
+
+Medido con `ggml-small` en la Pi (`examples/stt_bench.rs`):
+
+| Frase (voz de Piper) | Antes | Ahora | Texto |
+|---|---|---|---|
+| «Enciende la luz del salón, por favor» (3,4 s) | 15,3 s | 2,2–2,9 s | igual |
+| «¿Qué tiempo va a hacer mañana en Madrid?» (2,5 s) | 16,3 s | 2,0–2,7 s | igual |
+
+Además:
+- Whisper se ejecuta en `spawn_blocking` y ya no bloquea un hilo de tokio.
+- Las transcripciones que solo son ruido («[música]», «[RISA]») cuentan como
+  «nada dicho» (`stt::strip_non_speech`). Antes BMO respondía a «[música]».
+- Las notas de voz cortas de Telegram también van más rápido.
+
+### Canal del micrófono
+
+El ReSpeaker XVF3800 manda dos señales procesadas distintas, no izquierda y
+derecha, y antes se promediaban. Con tres frases reproducidas en la
+habitación:
+
+| Señal | Resultado |
+|---|---|
+| Canal 1 (haz para reconocimiento) | «Enciende la luz del salón, por favor.» / «para todas las luces de la casa.» |
+| Canal 0 | «¿Qué siente la nuce del salón?» / «…las procesas de la casa.» |
+| Media | «¿Qué siente la luz del salón?» / «…las noces de la casa.» |
+
+El canal 1 llega unas 3 veces más bajo y a tirones, así que la captura
+separa ahora dos señales (`capture::downmix`):
+- La **media** detecta la voz.
+- El **canal elegido** va a la palabra de activación y a Whisper.
+
+Se configura con `[audio] capture_channel = 1`; sin esa línea todo usa la
+media, como antes.
+
+### Probado en la Pi
+
+Sin tocar la pantalla: envié la misma orden que manda la cara y reproduje
+frases sintetizadas por el altavoz HDMI.
+- La cara pasa por escucha → pensando → hablando.
+- «Apaga todas las luces de la casa» → «para todas las luces de la casa».
+- «Enciende la luz del salón, por favor» → «Siente la luz del salón, por
+  favor».
+- Whisper tarda 2,5–5 s, según la carga de la Pi.
+
+Falta probarlo con voz humana real y el dedo en la pantalla. La voz de
+Piper a través del altavoz no es una buena referencia: limpia, también
+falla en frases cortas como «¿Qué hora es?».
+
 ## 2026-11-14 — Cara de la Pi: responde al tacto y deja salir al escritorio (rama `feature/cara-rust`)
 
 - **Tocar la cara:** BMO parpadea, como señal de que nota el toque.

@@ -3,18 +3,32 @@
 //!
 //! Runs on its own OS thread with a blocking WebSocket, and hands events
 //! to the window's event loop through an [`EventLoopProxy`], which also
-//! wakes the loop.
+//! wakes the loop. Requests to BMO (e.g. "listen now") go the other way
+//! through an [`Outbox`]; the socket reads with a short timeout so the
+//! thread can send them in between.
 
+use std::io::ErrorKind;
+use std::net::TcpStream;
+use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
 use bmo_face::{Mood, State, Timeline, Viseme};
 use serde_json::Value;
-use tungstenite::Message;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
 use winit::event_loop::EventLoopProxy;
 
 /// How long to wait before reconnecting after BMO goes away.
 const RETRY: Duration = Duration::from_secs(3);
+/// How often the thread looks for outgoing requests while BMO is quiet.
+const POLL: Duration = Duration::from_millis(100);
+
+/// Requests for BMO, as JSON text frames for `/ws`.
+pub type Outbox = Sender<String>;
+
+/// The request that makes BMO listen, as if it had heard «Bimo».
+pub const LISTEN: &str = r#"{"action":"listen"}"#;
 
 /// Something the face must react to.
 #[derive(Debug)]
@@ -27,34 +41,29 @@ pub enum Event {
     Disconnected,
 }
 
-/// Start the connection thread.
-pub fn spawn(url: String, proxy: EventLoopProxy<Event>) -> std::io::Result<()> {
+/// Start the connection thread; returns where to put requests for BMO.
+pub fn spawn(url: String, proxy: EventLoopProxy<Event>) -> std::io::Result<Outbox> {
+    let (outbox, requests) = std::sync::mpsc::channel();
     thread::Builder::new()
         .name("bmo-link".into())
-        .spawn(move || run(&url, &proxy))
-        .map(|_| ())
+        .spawn(move || run(&url, &proxy, &requests))?;
+    Ok(outbox)
 }
 
-fn run(url: &str, proxy: &EventLoopProxy<Event>) {
+fn run(url: &str, proxy: &EventLoopProxy<Event>, requests: &Receiver<String>) {
     loop {
         match tungstenite::connect(url) {
             Ok((mut socket, _)) => {
                 tracing::info!(url, "connected to BMO");
-                loop {
-                    match socket.read() {
-                        Ok(Message::Text(text)) => {
-                            let Some(event) = parse(text.as_str()) else { continue };
-                            if proxy.send_event(event).is_err() {
-                                return; // The window closed.
-                            }
-                        }
-                        Ok(Message::Close(_)) => break,
-                        Ok(_) => {}
-                        Err(error) => {
-                            tracing::warn!(%error, "lost the connection to BMO");
-                            break;
-                        }
-                    }
+                // Taps made while BMO was away are stale now.
+                while requests.try_recv().is_ok() {}
+                if let MaybeTlsStream::Plain(stream) = socket.get_mut()
+                    && let Err(error) = stream.set_read_timeout(Some(POLL))
+                {
+                    tracing::warn!(%error, "cannot poll the BMO socket; requests may be delayed");
+                }
+                if !session(&mut socket, proxy, requests) {
+                    return; // The window closed.
                 }
             }
             Err(error) => tracing::debug!(%error, url, "BMO is not reachable yet"),
@@ -63,6 +72,38 @@ fn run(url: &str, proxy: &EventLoopProxy<Event>) {
             return;
         }
         thread::sleep(RETRY);
+    }
+}
+
+/// Serve one connection until it drops. False when the window is gone.
+fn session(
+    socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    proxy: &EventLoopProxy<Event>,
+    requests: &Receiver<String>,
+) -> bool {
+    loop {
+        while let Ok(request) = requests.try_recv() {
+            if let Err(error) = socket.send(Message::text(request)) {
+                tracing::warn!(%error, "could not send a request to BMO");
+                return true;
+            }
+        }
+        match socket.read() {
+            Ok(Message::Text(text)) => {
+                let Some(event) = parse(text.as_str()) else { continue };
+                if proxy.send_event(event).is_err() {
+                    return false;
+                }
+            }
+            Ok(Message::Close(_)) => return true,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(error))
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(error) => {
+                tracing::warn!(%error, "lost the connection to BMO");
+                return true;
+            }
+        }
     }
 }
 

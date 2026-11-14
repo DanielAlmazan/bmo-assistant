@@ -152,6 +152,12 @@ pub struct AudioConfig {
     /// Maximum duration after speech starts in which a wake word can match.
     #[serde(default = "default_wake_word_detection_window_ms")]
     pub wake_word_detection_window_ms: u32,
+    /// Input channel sent to the wake word and Whisper from a multichannel
+    /// microphone; unset averages them all. Speech detection always uses the
+    /// average. The ReSpeaker XVF3800 transcribes best with 1 (its ASR
+    /// beam); see `audio::capture::downmix`.
+    #[serde(default)]
+    pub capture_channel: Option<u16>,
     /// Optional low-frequency confirmation from the ReSpeaker XVF3800 USB API.
     #[serde(default)]
     pub respeaker_vad: RespeakerVadConfig,

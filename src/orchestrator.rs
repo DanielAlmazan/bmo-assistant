@@ -55,9 +55,14 @@ impl Orchestrator {
         let test_file = std::env::var("BMO_TEST_FILE").ok();
 
         let wake_engine = Self::build_wake_engine(&self.config, test_mode)?;
+        // Touching the face on the Pi's screen starts listening too.
+        let listen_rx = self.state.listen.take_receiver();
 
         std::thread::spawn(move || {
             let mut pipeline = AudioPipeline::new(audio_config, event_tx);
+            if let Some(receiver) = listen_rx {
+                pipeline.set_listen_trigger(receiver);
+            }
 
             let result = if let Some(ref path) = test_file {
                 let p = std::path::Path::new(path);
@@ -83,6 +88,9 @@ impl Orchestrator {
                         wake_word.as_str()
                     );
                 }
+                AudioEvent::ListenCancelled => {
+                    self.state.set_state(BmoState::Idle).await;
+                }
                 AudioEvent::UtteranceReady { wake_word, audio } => {
                     tracing::info!(
                         "Command after '{}' ready, {} samples of audio",
@@ -92,8 +100,17 @@ impl Orchestrator {
                     self.state.set_state(BmoState::Thinking).await;
 
                     // 1. STT: convert audio to text
-                    let f32_audio = stt::i16_to_f32(&audio);
-                    let text = match self.stt.transcribe(&f32_audio, Some("es")) {
+                    // Whisper blocks for seconds: keep it off the tokio
+                    // workers so WebSocket and Telegram events keep flowing.
+                    let stt_engine = self.stt.clone();
+                    let transcription = tokio::task::spawn_blocking(move || {
+                        stt_engine.transcribe(&stt::i16_to_f32(&audio), Some("es"))
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        Err(stt::SttError::TranscriptionFailed(format!("STT task failed: {error}")))
+                    });
+                    let text = match transcription {
                         Ok(t) if t.is_empty() => {
                             tracing::warn!("STT returned empty — nothing transcribed");
                             self.state.set_state(BmoState::Idle).await;
