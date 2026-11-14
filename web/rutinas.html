@@ -86,6 +86,16 @@
     .expansions.error { color: var(--bmo-red); }
     .empty { color: var(--bmo-muted); font-style: italic; padding: 1rem .2rem; }
     #status:empty { display: none; }
+    .t-pi { --c: var(--bmo-red); } .t-source { --c: var(--bmo-blue); }
+    /* "Escucha a BMO desde" and its bottom sheet (Alexa style). */
+    .speak-on .row-btn { border: 0; }
+    .pill { background: var(--bmo-teal-strong); color: #fff; padding: .5rem .85rem; border-radius: 10px; font-weight: 600; }
+    .sheet-back { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-end; background: rgba(0, 0, 0, .55); }
+    .sheet { width: min(100%, 760px); margin: 0 auto; background: var(--bmo-surface); border-radius: 18px 18px 0 0; padding: .3rem 0 1.4rem; }
+    .sheet-head { display: flex; justify-content: space-between; align-items: center; padding: .8rem 1rem .4rem; }
+    .sheet-head strong { font-size: 1.15rem; }
+    .sheet .row-btn .tick svg { width: 20px; height: 20px; color: var(--bmo-teal); }
+    .sheet .row-btn .grow small { white-space: normal; }
   </style>
 </head>
 <body>
@@ -99,11 +109,18 @@
 // back button pops it.
 const $ = id => document.getElementById(id);
 const DAYS = [[1, 'L', 'lunes'], [2, 'M', 'martes'], [3, 'X', 'miércoles'], [4, 'J', 'jueves'], [5, 'V', 'viernes'], [6, 'S', 'sábado'], [7, 'D', 'domingo']];
+// Where a routine's own reply is heard ("Escucha a BMO desde").
+const SPEAK_ON = {
+  source: {label: 'El dispositivo al que le hablas', hint: 'La web, Telegram o el micrófono de la Raspberry Pi'},
+  pi: {label: 'Raspberry Pi', hint: 'El altavoz de BMO, aunque se lo pidas desde el móvil'},
+};
 const GROUPS = {
   light: {title: 'Luces', all: 'Todas las luces', pick: 'Elegir luces específicas', allHint: 'Incluye interruptores y las que añadas más adelante',
-    fixedHint: 'Solo las marcadas: las luces que añadas más adelante no entrarán en esta rutina.'},
+    fixedHint: 'Solo las marcadas: las luces que añadas más adelante no entrarán en esta rutina.',
+    exceptHint: 'Todas menos las desmarcadas, también las que añadas más adelante'},
   plug: {title: 'Enchufes', all: 'Todos los enchufes', pick: 'Elegir enchufes específicos', allHint: 'Incluye los que añadas más adelante',
-    fixedHint: 'Solo los marcados: los enchufes que añadas más adelante no entrarán en esta rutina.'},
+    fixedHint: 'Solo los marcados: los enchufes que añadas más adelante no entrarán en esta rutina.',
+    exceptHint: 'Todos menos los desmarcados, también los que añadas más adelante'},
 };
 let data = {catalog: {rooms: [], devices: [], scenes: []}, devices: []};
 let stack = [];        // screens: {id, ...params}
@@ -147,6 +164,10 @@ const PATHS = {
   minus: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
   add: '<path d="M12 5v14M5 12h14"/>',
   filter: '<path d="M3 5h18l-7 8v6l-4-2v-4z"/>',
+  // Raspberry Pi: two leaves over a berry.
+  pi: '<path d="M12 7.5C10.5 5 8.5 4 6 4c.3 2.4 2.4 3.6 6 3.5zM12 7.5C13.5 5 15.5 4 18 4c-.3 2.4-2.4 3.6-6 3.5z"/><circle cx="9" cy="11" r="2.3"/><circle cx="15" cy="11" r="2.3"/><circle cx="12" cy="14" r="2.3"/><circle cx="8.6" cy="16.3" r="2.1"/><circle cx="15.4" cy="16.3" r="2.1"/><circle cx="12" cy="19.4" r="2.1"/>',
+  source: '<rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/>',
+  tick: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
 };
 function svg(name) {
   const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -196,27 +217,27 @@ function draftFrom(scene) {
   // step, like Alexa's "Lámpara y tira led · Apagar".
   const actions = [];
   for (const action of scene.actions || []) {
-    if (action.all) { actions.push({type: 'devices', group: action.all, all: true, devices: [], on: action.on}); continue; }
+    if (action.all) { actions.push({type: 'devices', group: action.all, all: true, devices: [], except: [...(action.except || [])], on: action.on}); continue; }
     const group = groupOf(action.device) || 'light';
     const last = actions[actions.length - 1];
     if (last && last.type === 'devices' && !last.all && last.group === group && last.on === action.on) last.devices.push(action.device);
-    else actions.push({type: 'devices', group, all: false, devices: [action.device], on: action.on});
+    else actions.push({type: 'devices', group, all: false, devices: [action.device], except: [], on: action.on});
   }
   if (scene.reply) actions.push({type: 'say', text: scene.reply});
   return {original: scene.name ? scene : null, name: scene.name || '', named: !!scene.name, aliases: [...(scene.aliases || [])],
-    enabled: scene.enabled !== false, triggers, actions};
+    enabled: scene.enabled !== false, speak_on: scene.speak_on || 'source', triggers, actions};
 }
 
 function sceneFrom(d) {
   const voice = d.triggers.find(t => t.type === 'voice');
   const actions = [];
   for (const a of d.actions.filter(a => a.type === 'devices')) {
-    if (a.all) actions.push({all: a.group, on: a.on});
+    if (a.all) actions.push({all: a.group, except: a.except, on: a.on});
     else for (const device of a.devices) actions.push({device, on: a.on});
   }
   const say = d.actions.find(a => a.type === 'say');
   return {
-    name: d.name.trim(), aliases: d.aliases, enabled: d.enabled,
+    name: d.name.trim(), aliases: d.aliases, enabled: d.enabled, speak_on: d.speak_on,
     phrases: voice ? voice.phrases : [],
     schedules: d.triggers.filter(t => t.type === 'time').map(t => ({at: t.at, days: t.days})),
     device_triggers: d.triggers.filter(t => t.type === 'device').map(t => ({device: t.device, on: t.on})),
@@ -239,7 +260,8 @@ function triggerText(t) {
 }
 function actionText(a) {
   if (a.type === 'say') return [`BMO dice «${a.text}»`, ''];
-  const what = a.all ? GROUPS[a.group].all : capital(joinNames(a.devices));
+  const what = !a.all ? capital(joinNames(a.devices))
+    : a.except.length ? `${GROUPS[a.group].all} menos ${joinNames(a.except)}` : GROUPS[a.group].all;
   return [what, a.on ? 'Encender' : 'Apagar'];
 }
 function sceneTypes(scene) {
@@ -251,7 +273,7 @@ function sceneTypes(scene) {
 }
 function sceneRooms(scene) {
   const names = [];
-  for (const a of scene.actions || []) names.push(...(a.all ? devicesIn(a.all) : [a.device]));
+  for (const a of scene.actions || []) names.push(...(a.all ? devicesIn(a.all).filter(n => !(a.except || []).includes(n)) : [a.device]));
   names.push(...(scene.device_triggers || []).map(t => t.device));
   return new Set(names.map(n => entryOf(n).room).filter(Boolean));
 }
@@ -294,6 +316,31 @@ function render() {
 }
 
 // ---- Screens ---------------------------------------------------------------------------
+// "Escucha a BMO desde": only when the routine says something.
+function speakOnSection(screen) {
+  if (!draft.actions.some(a => a.type === 'say')) return null;
+  const option = SPEAK_ON[draft.speak_on] || SPEAK_ON.source;
+  const byItself = draft.triggers.some(t => t.type !== 'voice');
+  return [el('p', {class: 'section-label'}, 'Escucha a BMO desde'),
+    el('div', {class: 'panel speak-on'},
+      el('button', {type: 'button', class: 'row-btn', onclick: () => { screen.sheet = true; render(); }},
+        leadIcon(draft.speak_on === 'pi' ? 'pi' : 'source'), el('span', {class: 'pill'}, option.label))),
+    byItself && draft.speak_on !== 'pi'
+      ? el('p', {class: 'note', style: 'margin-top:-.4rem'}, 'Cuando se lanza sola, por hora o por un dispositivo, BMO habla desde la Raspberry Pi.')
+      : null];
+}
+
+function speakOnSheet(screen) {
+  const close = () => { screen.sheet = false; render(); };
+  return el('div', {class: 'sheet-back', onclick: e => { if (e.target === e.currentTarget) close(); }},
+    el('div', {class: 'sheet', role: 'dialog', 'aria-label': 'BMO responderá desde'},
+      el('div', {class: 'sheet-head'}, el('strong', {}, 'BMO responderá desde'), el('button', {type: 'button', class: 'link', onclick: close}, 'Listo')),
+      Object.entries(SPEAK_ON).map(([id, option]) => el('button', {type: 'button', class: 'row-btn', 'aria-pressed': String(draft.speak_on === id),
+        onclick: () => { draft.speak_on = id; close(); }},
+        leadIcon(id), el('span', {class: 'grow'}, option.label, el('small', {}, option.hint)),
+        draft.speak_on === id ? el('span', {class: 'tick'}, svg('tick')) : null))));
+}
+
 const SCREENS = {
   // Your routines, with search and filters.
   list() {
@@ -337,7 +384,7 @@ const SCREENS = {
   },
 
   // The routine: name, "Cuando", "BMO hará lo siguiente", save.
-  routine() {
+  routine(screen) {
     const isNew = !draft.original;
     document.title = isNew ? 'BMO · Nueva rutina' : `BMO · ${draft.original.name}`;
     const removeRow = (list, index) => el('button', {type: 'button', class: 'iconbtn minus', 'aria-label': 'Quitar',
@@ -364,6 +411,7 @@ const SCREENS = {
       el('div', {class: 'panel'}, el('div', {class: 'panel-head'}, 'BMO hará lo siguiente'), actionRows,
         el('button', {type: 'button', class: 'add-link', onclick: () => push({id: 'add'})}, 'Añade una acción', svg('plus'))),
       draft.triggers.length ? null : el('p', {class: 'note'}, `Sin eventos, se lanza diciendo «activa ${draft.name || 'nombre de la rutina'}».`),
+      speakOnSection(screen),
       isNew ? null : el('div', {class: 'panel'},
         el('label', {class: 'check-row', style: 'padding:.8rem .9rem'},
           el('span', {class: 'grow'}, 'Activada', el('small', {}, 'Desactivada, ignora sus eventos («activa …» sigue funcionando).')),
@@ -371,6 +419,7 @@ const SCREENS = {
         el('button', {type: 'button', class: 'add-link', onclick: () => runNow(draft.original.name)}, 'Ejecutar ahora', svg('play')),
         el('button', {type: 'button', class: 'add-link danger-link', onclick: removeRoutine}, 'Borrar rutina', svg('minus'))),
       el('div', {class: 'bottom'}, el('button', {type: 'button', class: 'primary save', disabled: !draft.actions.length, onclick: saveRoutine}, 'Guardar')),
+      screen.sheet ? speakOnSheet(screen) : null,
     ];
   },
 
@@ -523,31 +572,41 @@ const SCREENS = {
       }))];
   },
 
-  // "Luces" / "Enchufes": all, or some.
+  // "Luces" / "Enchufes": all (maybe minus some), or some.
   pick(screen) {
     const g = GROUPS[screen.group];
     if (!screen.value) {
       const existing = screen.index >= 0 ? draft.actions[screen.index] : null;
-      screen.value = existing ? {all: existing.all, devices: [...existing.devices], on: existing.on} : {all: false, devices: [], on: true};
+      screen.value = existing
+        ? {all: existing.all, devices: [...existing.devices], except: [...existing.except], on: existing.on}
+        : {all: false, devices: [], except: [], on: true};
     }
     const value = screen.value;
-    const ready = value.all || value.devices.length > 0;
-    const row = (label, hint, checked, onchange) => el('label', {class: 'check-row'},
-      leadIcon(screen.group), el('span', {class: 'grow'}, label, hint ? el('small', {}, hint) : null),
-      el('input', {type: 'checkbox', checked, onchange}));
     const names = devicesIn(screen.group);
-    // Unticking one device out of "all" keeps the others: "all but one" is a
-    // fixed list from then on, so devices added later are not included.
+    const ready = value.all ? names.some(n => !value.except.includes(n)) : value.devices.length > 0;
+    const row = (label, hint, checked, onchange, indeterminate = false) => el('label', {class: 'check-row'},
+      leadIcon(screen.group), el('span', {class: 'grow'}, label, hint ? el('small', {}, hint) : null),
+      el('input', {type: 'checkbox', checked, indeterminate, onchange}));
+    // With "all", unticking a device leaves it out: devices added later
+    // are still included. Without it, the ticked devices are a fixed list.
     const toggle = (name, checked) => {
-      const current = value.all ? names : value.devices;
-      value.all = false;
-      value.devices = checked ? [...current, name] : current.filter(n => n !== name);
+      const list = value.all ? 'except' : 'devices';
+      const add = value.all ? !checked : checked;
+      value[list] = add ? [...value[list], name] : value[list].filter(n => n !== name);
       render();
     };
+    // Ticking "all" while some are left out takes them back in.
+    const toggleAll = () => {
+      if (value.all && value.except.length) value.except = [];
+      else { value.all = !value.all; value.except = []; value.devices = []; }
+      render();
+    };
+    const partial = value.all && value.except.length > 0;
     return [bar(backButton(), g.title, nextButton('Siguiente', () => push({id: 'state', group: screen.group, index: screen.index, value}), !ready)),
-      row(g.all, g.allHint, value.all, e => { value.all = e.target.checked; value.devices = []; render(); }),
+      row(g.all, partial ? g.exceptHint : g.allHint, value.all && !partial, toggleAll, partial),
       el('p', {class: 'section-label'}, g.pick),
-      names.map(name => row(name, entryOf(name).room, value.all || value.devices.includes(name), e => toggle(name, e.target.checked))),
+      names.map(name => row(name, entryOf(name).room,
+        value.all ? !value.except.includes(name) : value.devices.includes(name), e => toggle(name, e.target.checked))),
       !value.all && value.devices.length ? el('p', {class: 'note'}, g.fixedHint) : null];
   },
 
@@ -557,7 +616,8 @@ const SCREENS = {
     const value = screen.value;
     const done = () => {
       const devices = value.all ? [] : deviceNames().filter(n => value.devices.includes(n));
-      const action = {type: 'devices', group: screen.group, all: value.all, devices, on: value.on};
+      const except = value.all ? deviceNames().filter(n => value.except.includes(n)) : [];
+      const action = {type: 'devices', group: screen.group, all: value.all, devices, except, on: value.on};
       if (screen.index >= 0) draft.actions[screen.index] = action; else draft.actions.push(action);
       backTo('routine');
     };

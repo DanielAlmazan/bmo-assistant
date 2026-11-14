@@ -37,7 +37,7 @@ use tokio::sync::RwLock;
 use super::intents::{contains_phrase, normalize};
 use super::{Tool, ToolRegistry};
 use crate::domotics::Domotics;
-pub use catalog::{Backend, Catalog, CatalogStore, DeviceKind, Scene};
+pub use catalog::{Backend, Catalog, CatalogStore, DeviceKind, Scene, SpeakOn};
 
 /// Shared, late-filled handle to the domotics layer: tools are built
 /// before the MQTT connection is up, `main.rs` fills it afterwards.
@@ -638,21 +638,7 @@ pub fn resolve_trigger(registry: &ToolRegistry, ctx: &ResolveContext, message: &
 /// control tool.
 pub fn routine_plan(registry: &ToolRegistry, ctx: &ResolveContext, scene: &Scene, clause: &str) -> Option<Plan> {
     let tool = registry.get(CONTROL_TOOL)?;
-    // "Todas las luces" is resolved now, so it covers today's devices. A
-    // device named twice keeps its last order.
-    let names = ctx.device_names();
-    let mut steps: Vec<(String, bool)> = Vec::new();
-    for action in &scene.actions {
-        let devices = match action.all {
-            Some(DeviceKind::Light) => ctx.lights(&names),
-            Some(kind) => ctx.of_kind(&names, kind),
-            None => vec![action.device.clone()],
-        };
-        for device in devices {
-            steps.retain(|(d, _)| *d != device);
-            steps.push((device, action.on));
-        }
-    }
+    let steps = scene_steps(ctx, scene);
     let args = serde_json::json!({
         "actions": steps
             .iter()
@@ -665,9 +651,31 @@ pub fn routine_plan(registry: &ToolRegistry, ctx: &ResolveContext, scene: &Scene
         "reply": scene.reply.clone().unwrap_or_else(|| format!("He activado «{}».", scene.name)),
         // Only a reply the user wrote is spoken.
         "speak": scene.reply.is_some(),
+        "on_pi": scene.speak_on == SpeakOn::Pi,
     });
     let calls = vec![PlannedCall { tool, args: args.to_string(), clause: clause.to_string() }];
     Some(Plan { calls, unknown: Vec::new() })
+}
+
+/// The device orders of routine `scene`, in order. "Todas las luces" is
+/// resolved now, so it covers today's devices minus the ones left out. A
+/// device named twice keeps its last order.
+pub fn scene_steps(ctx: &ResolveContext, scene: &Scene) -> Vec<(String, bool)> {
+    let names = ctx.device_names();
+    let mut steps: Vec<(String, bool)> = Vec::new();
+    for action in &scene.actions {
+        let mut devices = match action.all {
+            Some(DeviceKind::Light) => ctx.lights(&names),
+            Some(kind) => ctx.of_kind(&names, kind),
+            None => vec![action.device.clone()],
+        };
+        devices.retain(|d| !action.except.contains(d));
+        for device in devices {
+            steps.retain(|(d, _)| *d != device);
+            steps.push((device, action.on));
+        }
+    }
+    steps
 }
 
 /// Resolve `message` against every tool in `registry`.
@@ -1140,6 +1148,31 @@ mod tests {
         assert!(steps.contains(&"enchufe impresora=off".to_string()), "{steps:?}");
         assert_eq!(steps.last().map(String::as_str), Some("enchufe monitor=on"), "{steps:?}");
         assert_eq!(steps.iter().filter(|s| s.starts_with("enchufe monitor")).count(), 1);
+        assert_eq!(args["on_pi"], false, "speaks where it was asked by default");
+    }
+
+    #[test]
+    fn all_but_some_leaves_those_out_and_keeps_new_ones() {
+        let ctx = corpus_ctx();
+        let lights = ctx.lights(&ctx.device_names());
+        assert!(lights.len() >= 2, "{lights:?}");
+        let scene = Scene {
+            name: "salir".into(),
+            actions: vec![SceneAction {
+                all: Some(DeviceKind::Light),
+                except: vec![lights[0].clone(), "luz que ya no existe".into()],
+                on: false,
+                ..SceneAction::default()
+            }],
+            speak_on: SpeakOn::Pi,
+            reply: Some("Adiós".into()),
+            ..Scene::default()
+        };
+        let steps: Vec<String> = scene_steps(&ctx, &scene).into_iter().map(|(d, _)| d).collect();
+        assert_eq!(steps, lights[1..], "every light but the first");
+        let plan = routine_plan(&corpus_registry(), &ctx, &scene, "prueba").expect("plan");
+        let args: serde_json::Value = serde_json::from_str(&plan.calls[0].args).expect("json");
+        assert_eq!(args["on_pi"], true);
     }
 
     #[test]

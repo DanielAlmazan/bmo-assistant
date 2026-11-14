@@ -56,7 +56,11 @@ async fn main() -> anyhow::Result<()> {
     let domotics_slot: crate::tools::commands::DomoticsSlot = Arc::new(tokio::sync::RwLock::new(None));
     let mut tools_builder = crate::tools::ToolRegistry::new();
     tools_builder.register(Arc::new(crate::tools::builtin::get_time::GetTime));
-    tools_builder.register(Arc::new(crate::tools::builtin::domotics::ControlDevice::new(domotics_slot.clone())));
+    // Replies said on the Pi's speaker whoever asked (see `routines`).
+    let (pi_voice, pi_voice_queue) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tools_builder.register(Arc::new(
+        crate::tools::builtin::domotics::ControlDevice::new(domotics_slot.clone()).with_pi_voice(pi_voice.clone()),
+    ));
     tools_builder.register(Arc::new(crate::tools::builtin::domotics::DeviceStatus::new(domotics_slot.clone())));
     tools_builder.register(Arc::new(crate::tools::builtin::bmo_settings::BmoSettings::new(settings_store.clone())));
     tools_builder.register(Arc::new(crate::tools::builtin::weather::GetWeather::new(config.weather.clone())));
@@ -198,10 +202,12 @@ async fn main() -> anyhow::Result<()> {
         *app_state.domotics.write().await = Some(std::sync::Arc::new(d.clone()));
     }
     // Routines that run by themselves (time of day, device changes).
-    routines::spawn(
+    routines::spawn_pi_voice(
         app_state.clone(),
         config.audio.output_device.clone().unwrap_or_else(|| "hdmi_stereo".to_string()),
+        pi_voice_queue,
     );
+    routines::spawn(app_state.clone(), pi_voice);
     let server = server::AppServer::new(config.server.clone(), app_state.clone());
     let telegram = telegram::TelegramBot::new(app_state.clone());
 

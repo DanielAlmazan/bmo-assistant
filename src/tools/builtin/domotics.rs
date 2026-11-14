@@ -14,7 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domotics::{CONFIRM_TIMEOUT, SetError};
-use crate::tools::commands::oops;
+use crate::tools::commands::{self, oops};
 use crate::tools::commands::{Backend, Clause, ClauseMatch, DomoticsSlot, ResolveContext, Target, Verb};
 use crate::tools::intents::normalize;
 use crate::tools::{Tool, ToolError};
@@ -44,17 +44,46 @@ pub struct ControlArgs {
     /// failures) are always said.
     #[serde(default)]
     pub speak: bool,
+    /// Say `reply` on the Pi's speaker instead of answering with it, so it
+    /// is heard there whatever channel the order came from (a routine set
+    /// to "Raspberry Pi"). Problems still go back to that channel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_pi: bool,
 }
 
 /// Turns devices, rooms and scenes on and off.
 pub struct ControlDevice {
     domotics: DomoticsSlot,
+    pi_voice: Option<PiVoice>,
 }
+
+/// Sends text to be spoken on the Pi's speaker (see
+/// [`crate::routines::spawn_pi_voice`]).
+pub type PiVoice = tokio::sync::mpsc::UnboundedSender<String>;
 
 impl ControlDevice {
     /// Tool that switches devices through `domotics` (filled at startup).
     pub fn new(domotics: DomoticsSlot) -> Self {
-        Self { domotics }
+        Self { domotics, pi_voice: None }
+    }
+
+    /// Speak the replies of routines set to "Raspberry Pi" through
+    /// `pi_voice`. Without it they are answered like any other reply.
+    pub fn with_pi_voice(mut self, pi_voice: PiVoice) -> Self {
+        self.pi_voice = Some(pi_voice);
+        self
+    }
+
+    /// The channel for `args.reply` when it must be said on the Pi.
+    fn pi_target(&self, args: &ControlArgs) -> Option<&PiVoice> {
+        self.pi_voice.as_ref().filter(|_| args.speak && args.on_pi)
+    }
+}
+
+/// Queue `reply` on the Pi's speaker.
+fn say_on_pi(pi_voice: &PiVoice, reply: &str) {
+    if pi_voice.send(reply.to_string()).is_err() {
+        tracing::warn!(%reply, "control_device: Pi voice is gone; reply not spoken");
     }
 }
 
@@ -122,6 +151,7 @@ impl Tool for ControlDevice {
         };
         let mut scene = false;
         let mut scene_reply: Option<String> = None;
+        let mut on_pi = false;
         for target in &targets {
             match target {
                 Target::Invalid(reason) => return ClauseMatch::Invalid(reason.clone()),
@@ -148,9 +178,10 @@ impl Tool for ControlDevice {
                     }
                     scene = true;
                     if let Some(found) = ctx.catalog.scenes.iter().find(|s| s.name == *name) {
-                        found.actions.iter().for_each(|a| push(&a.device, a.on));
+                        commands::scene_steps(ctx, found).iter().for_each(|(d, on)| push(d, *on));
                         if targets.len() == 1 {
                             scene_reply = found.reply.clone();
+                            on_pi = found.speak_on == commands::SpeakOn::Pi;
                         }
                     }
                 }
@@ -168,7 +199,7 @@ impl Tool for ControlDevice {
             None if object.is_empty() => format!("{past} lo que me has pedido."),
             None => format!("{past} {object}."),
         };
-        let args = ControlArgs { actions, reply, speak };
+        let args = ControlArgs { actions, reply, speak, on_pi };
         match serde_json::to_string(&args) {
             Ok(json) => ClauseMatch::Call(json),
             Err(error) => {
@@ -181,9 +212,14 @@ impl Tool for ControlDevice {
     async fn execute(&self, args: &str) -> Result<String, ToolError> {
         let fail = |source: anyhow::Error| ToolError { name: self.name().into(), source };
         let args: ControlArgs = serde_json::from_str(args).map_err(|e| fail(e.into()))?;
-        let done = args.speak.then_some(args.reply.as_str());
+        let pi_voice = self.pi_target(&args);
+        // Said on the Pi instead: this channel only hears about problems.
+        let done = args.speak.then_some(args.reply.as_str()).filter(|_| pi_voice.is_none());
         if args.actions.is_empty() {
             // A routine that only answers.
+            if let Some(pi_voice) = pi_voice {
+                say_on_pi(pi_voice, &args.reply);
+            }
             return Ok(done.unwrap_or_default().to_string());
         }
         let domotics = self.domotics.read().await.clone();
@@ -196,8 +232,33 @@ impl Tool for ControlDevice {
         if !skipped.is_empty() {
             tracing::info!(devices = ?skipped, "no Wi-Fi backend; skipping Wi-Fi devices");
         }
+        let reply = self.switch(&runnable, &skipped, domotics, done).await;
+        // After the orders, so "Apago las luces" is heard once they are
+        // off. Problems are said where the order came from.
+        if let (Some(pi_voice), Ok(_)) = (pi_voice, &reply) {
+            say_on_pi(pi_voice, &args.reply);
+        }
+        reply
+    }
+
+    fn user_facing_summary(&self, _user_message: &str, result: &str) -> Option<String> {
+        Some(result.to_string())
+    }
+}
+
+impl ControlDevice {
+    /// Send the `runnable` orders and build the reply: `done` when all
+    /// went well, plus what went wrong.
+    async fn switch(
+        &self,
+        runnable: &[&DeviceAction],
+        skipped: &[String],
+        domotics: Option<std::sync::Arc<crate::domotics::Domotics>>,
+        done: Option<&str>,
+    ) -> Result<String, ToolError> {
+        let fail = |source: anyhow::Error| ToolError { name: self.name().into(), source };
         if runnable.is_empty() {
-            return Ok(wifi_pending_reply(done, &skipped));
+            return Ok(wifi_pending_reply(done, skipped));
         }
         let domotics = domotics.ok_or_else(|| fail(anyhow::anyhow!("domotics is not connected")))?;
         // Every order goes out at once: Zigbee ones in one batch that waits
@@ -224,11 +285,7 @@ impl Tool for ControlDevice {
                 tracing::warn!(%device, "device command failed: {error:#}");
             }
         }
-        Ok(outcome_reply(done, &skipped, &results))
-    }
-
-    fn user_facing_summary(&self, _user_message: &str, result: &str) -> Option<String> {
-        Some(result.to_string())
+        Ok(outcome_reply(done, skipped, &results))
     }
 }
 
@@ -602,6 +659,7 @@ mod tests {
             actions: vec![DeviceAction { device: "ventilador".into(), on: true, backend: Backend::Wifi }],
             reply: "He encendido el ventilador.".into(),
             speak: false,
+            on_pi: false,
         };
         let reply = tool.execute(&serde_json::to_string(&args).expect("json")).await.expect("not an error");
         assert!(plain(reply.clone()).starts_with("Todavía no sé controlar «ventilador»"), "{reply}");
@@ -612,10 +670,33 @@ mod tests {
         let tool = ControlDevice::new(slot());
         let a = args(control("activa el modo noche"));
         assert!(!a.speak, "a scene without its own reply is silent");
-        let silent = ControlArgs { actions: vec![], reply: "He activado algo.".into(), speak: false };
+        let silent = ControlArgs { actions: vec![], reply: "He activado algo.".into(), speak: false, on_pi: false };
         assert_eq!(tool.execute(&serde_json::to_string(&silent).expect("json")).await.expect("ok"), "");
         let said = ControlArgs { speak: true, reply: "¡Buenas noches!".into(), ..silent };
         assert_eq!(tool.execute(&serde_json::to_string(&said).expect("json")).await.expect("ok"), "¡Buenas noches!");
+    }
+
+    #[tokio::test]
+    async fn pi_replies_are_said_on_the_pi_not_answered() {
+        let (pi_voice, mut queue) = tokio::sync::mpsc::unbounded_channel();
+        let tool = ControlDevice::new(slot()).with_pi_voice(pi_voice);
+        let on_pi = ControlArgs { actions: vec![], reply: "¡A dormir!".into(), speak: true, on_pi: true };
+        assert_eq!(tool.execute(&serde_json::to_string(&on_pi).expect("json")).await.expect("ok"), "");
+        assert_eq!(queue.try_recv().ok().as_deref(), Some("¡A dormir!"));
+
+        // Problems still go back to whoever asked.
+        let wifi = ControlArgs {
+            actions: vec![DeviceAction { device: "ventilador".into(), on: true, backend: Backend::Wifi }],
+            ..on_pi.clone()
+        };
+        let reply = tool.execute(&serde_json::to_string(&wifi).expect("json")).await.expect("ok");
+        assert!(plain(reply.clone()).starts_with("Todavía no sé controlar «ventilador»"), "{reply}");
+        assert_eq!(queue.try_recv().ok().as_deref(), Some("¡A dormir!"));
+
+        // Without the Pi voice (or with "where you talk") it is answered.
+        let plain_tool = ControlDevice::new(slot());
+        let reply = plain_tool.execute(&serde_json::to_string(&on_pi).expect("json")).await.expect("ok");
+        assert_eq!(reply, "¡A dormir!");
     }
 
     #[test]

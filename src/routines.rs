@@ -8,6 +8,10 @@
 //! A routine that fires by itself speaks only if it has a reply of its
 //! own, on the Pi's speaker; otherwise it runs in silence and problems are
 //! logged.
+//!
+//! Everything said on the Pi on its own initiative (these routines, and
+//! routines set to "Raspberry Pi" whoever ran them) goes through one queue,
+//! [`spawn_pi_voice`], so replies never talk over each other.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,7 +20,8 @@ use std::time::{Duration, Instant};
 use chrono::{Datelike, Local, Timelike};
 
 use crate::state::AppState;
-use crate::tools::commands::{self, Scene};
+use crate::tools::builtin::domotics::PiVoice;
+use crate::tools::commands::{self, Scene, SpeakOn};
 
 /// A routine fired by a device does not fire again within this time, so
 /// two routines that switch each other's trigger cannot loop.
@@ -24,15 +29,36 @@ const DEVICE_COOLDOWN: Duration = Duration::from_secs(5);
 /// How often to look for the domotics connection before it exists.
 const DOMOTICS_POLL: Duration = Duration::from_secs(5);
 
-/// Start the time and device trigger loops. `output_device` is the
-/// PipeWire target replies are spoken on.
-pub fn spawn(state: Arc<AppState>, output_device: String) {
-    tokio::spawn(time_loop(state.clone(), output_device.clone()));
-    tokio::spawn(device_loop(state, output_device));
+/// Start the time and device trigger loops; replies are said through
+/// `pi_voice`.
+pub fn spawn(state: Arc<AppState>, pi_voice: PiVoice) {
+    tokio::spawn(time_loop(state.clone(), pi_voice.clone()));
+    tokio::spawn(device_loop(state, pi_voice));
+}
+
+/// Speak, one after another, the texts sent to `queue` on the Pi's
+/// speaker (PipeWire target `output_device`).
+pub fn spawn_pi_voice(
+    state: Arc<AppState>,
+    output_device: String,
+    mut queue: tokio::sync::mpsc::UnboundedReceiver<String>,
+) {
+    tokio::spawn(async move {
+        while let Some(text) = queue.recv().await {
+            let text = crate::tts::spoken_text(&text);
+            if !crate::tts::is_speakable(&text) {
+                continue;
+            }
+            let tts = state.tts.read().await.clone();
+            if let Err(error) = crate::tts::speaker::speak(&state, tts.as_ref(), &text, &output_device, "bmo_routine").await {
+                tracing::warn!(%text, "routines: could not speak on the Pi: {error:#}");
+            }
+        }
+    });
 }
 
 /// Every minute, run the enabled routines scheduled for it.
-async fn time_loop(state: Arc<AppState>, output_device: String) {
+async fn time_loop(state: Arc<AppState>, pi_voice: PiVoice) {
     let mut last = None;
     loop {
         let now = Local::now();
@@ -50,7 +76,7 @@ async fn time_loop(state: Arc<AppState>, output_device: String) {
         for scene in catalog.scenes.iter().filter(|s| s.enabled) {
             if scene.schedules.iter().any(|s| s.fires_at(now.time(), weekday)) {
                 let why = format!("hora {:02}:{:02}", now.hour(), now.minute());
-                tokio::spawn(fire(state.clone(), scene.clone(), why, output_device.clone()));
+                tokio::spawn(fire(state.clone(), scene.clone(), why, pi_voice.clone()));
             }
         }
     }
@@ -58,7 +84,7 @@ async fn time_loop(state: Arc<AppState>, output_device: String) {
 
 /// Run the enabled routines whose device trigger matches each on/off
 /// change Zigbee2MQTT reports.
-async fn device_loop(state: Arc<AppState>, output_device: String) {
+async fn device_loop(state: Arc<AppState>, pi_voice: PiVoice) {
     let mut changes = loop {
         let domotics = state.domotics.read().await.clone();
         if let Some(changes) = domotics.and_then(|d| d.subscribe_changes()) {
@@ -84,7 +110,7 @@ async fn device_loop(state: Arc<AppState>, output_device: String) {
             }
             last_fired.insert(scene.name.clone(), Instant::now());
             let why = format!("«{}» se ha {}", change.device, if change.on { "encendido" } else { "apagado" });
-            tokio::spawn(fire(state.clone(), scene.clone(), why, output_device.clone()));
+            tokio::spawn(fire(state.clone(), scene.clone(), why, pi_voice.clone()));
         }
     }
 }
@@ -96,8 +122,11 @@ fn matching<'a>(scenes: &'a [Scene], device: &'a str, on: bool) -> impl Iterator
         .filter(move |s| s.enabled && s.device_triggers.iter().any(|t| t.device == device && t.on == on))
 }
 
-/// Run one routine and speak its reply, if it has one.
-async fn fire(state: Arc<AppState>, scene: Scene, why: String, output_device: String) {
+/// Run one routine. Nobody asked for it, so its reply is heard on the Pi
+/// (whatever "Escucha a BMO desde" says), and so are its problems when it
+/// has a reply; a silent routine only logs them.
+async fn fire(state: Arc<AppState>, mut scene: Scene, why: String, pi_voice: PiVoice) {
+    scene.speak_on = SpeakOn::Pi;
     let ctx = state.tools.command_context().await;
     let Some(plan) = commands::routine_plan(&state.tools, &ctx, &scene, &why) else {
         tracing::warn!(routine = %scene.name, "routines: no control tool; not run");
@@ -105,16 +134,15 @@ async fn fire(state: Arc<AppState>, scene: Scene, why: String, output_device: St
     };
     let reply = commands::run(&plan).await;
     tracing::info!(routine = %scene.name, %why, %reply, "routines: ran by itself");
-    if scene.reply.is_none() {
-        if reply != commands::SILENT_ACK {
-            tracing::warn!(routine = %scene.name, %reply, "routines: silent routine had problems");
-        }
+    if reply == commands::SILENT_ACK {
         return;
     }
-    let text = crate::tts::spoken_text(&reply);
-    let tts = state.tts.read().await.clone();
-    if let Err(error) = crate::tts::speaker::speak(&state, tts.as_ref(), &text, &output_device, "bmo_routine").await {
-        tracing::warn!(routine = %scene.name, "routines: reply could not be spoken: {error:#}");
+    if scene.reply.is_none() {
+        tracing::warn!(routine = %scene.name, %reply, "routines: silent routine had problems");
+        return;
+    }
+    if pi_voice.send(reply).is_err() {
+        tracing::warn!(routine = %scene.name, "routines: Pi voice is gone; problems not spoken");
     }
 }
 

@@ -176,6 +176,10 @@ pub struct SceneAction {
     /// like "apaga las luces") and [`DeviceKind::Plug`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all: Option<DeviceKind>,
+    /// With `all`: devices of the group left out ("todas menos la
+    /// lámpara"). Devices added later are still included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except: Vec<String>,
     /// Whether the scene turns it on (`true`) or off.
     pub on: bool,
 }
@@ -183,7 +187,26 @@ pub struct SceneAction {
 impl SceneAction {
     /// Switch one device.
     pub fn device(device: impl Into<String>, on: bool) -> Self {
-        Self { device: device.into(), all: None, on }
+        Self { device: device.into(), all: None, except: Vec::new(), on }
+    }
+}
+
+/// Where a routine's own reply is heard ("Escucha a BMO desde").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeakOn {
+    /// Where the order came from: the web page, Telegram or the Pi's
+    /// microphone. A routine that runs by itself has no such place and
+    /// speaks on the Pi.
+    #[default]
+    Source,
+    /// Always the Pi's speaker, wherever the order came from.
+    Pi,
+}
+
+impl SpeakOn {
+    fn is_source(&self) -> bool {
+        *self == SpeakOn::Source
     }
 }
 
@@ -261,6 +284,9 @@ pub struct Scene {
     /// Device changes that run it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub device_triggers: Vec<DeviceTrigger>,
+    /// Where its `reply` is heard.
+    #[serde(default, skip_serializing_if = "SpeakOn::is_source")]
+    pub speak_on: SpeakOn,
 }
 
 impl Default for Scene {
@@ -274,6 +300,7 @@ impl Default for Scene {
             enabled: true,
             schedules: Vec::new(),
             device_triggers: Vec::new(),
+            speak_on: SpeakOn::Source,
         }
     }
 }
@@ -453,12 +480,19 @@ impl Catalog {
             }
             for action in &scene.actions {
                 match action.all {
-                    Some(DeviceKind::Light | DeviceKind::Plug) if action.device.is_empty() => {}
+                    Some(DeviceKind::Light | DeviceKind::Plug) if action.device.is_empty() => {
+                        if action.except.len() > MAX_SCENE_ACTIONS {
+                            return Err(invalid(format!("«{}» deja fuera demasiados dispositivos", scene.name)));
+                        }
+                    }
                     Some(_) => {
                         return Err(invalid(format!("«{}»: solo se puede elegir todas las luces o todos los enchufes", scene.name)));
                     }
                     None if action.device.trim().is_empty() => {
                         return Err(invalid(format!("«{}» tiene una acción sin dispositivo", scene.name)));
+                    }
+                    None if !action.except.is_empty() => {
+                        return Err(invalid(format!("«{}»: solo se pueden dejar fuera dispositivos de «todas»", scene.name)));
                     }
                     None => {}
                 }
@@ -655,6 +689,7 @@ impl CatalogStore {
             }
             for scene in &mut catalog.scenes {
                 scene.actions.retain(|a| a.all.is_some() || a.device != name);
+                scene.actions.iter_mut().for_each(|a| a.except.retain(|d| d != name));
                 scene.device_triggers.retain(|t| t.device != name);
             }
             catalog.scenes.retain(|s| !s.actions.is_empty() || s.reply.is_some());
@@ -1005,6 +1040,27 @@ mod tests {
         let json = serde_json::to_value(&scene).expect("json");
         assert_eq!(json["enabled"], false);
         let back: Scene = serde_json::from_str(r#"{"name":"x","actions":[]}"#).expect("old scene");
-        assert!(back.enabled);
+        assert!(back.enabled);        assert_eq!(back.speak_on, SpeakOn::Source);
+        assert!(json.get("speak_on").is_none(), "the default is not stored");
+    }
+
+    #[test]
+    fn only_all_actions_leave_devices_out_and_pi_is_stored() {
+        let with = |action: SceneAction| Catalog {
+            scenes: vec![Scene { name: "salir".into(), actions: vec![action], ..Scene::default() }],
+            ..Catalog::default()
+        };
+        let all_but = SceneAction {
+            all: Some(DeviceKind::Light),
+            except: vec!["lampara".into()],
+            on: false,
+            ..SceneAction::default()
+        };
+        assert!(with(all_but).validate(Some(&known(&["lampara"]))).is_ok());
+        let one_but = SceneAction { except: vec!["lampara".into()], ..SceneAction::device("tele", false) };
+        assert!(with(one_but).validate(Some(&known(&["lampara", "tele"]))).is_err());
+
+        let scene = Scene { name: "x".into(), speak_on: SpeakOn::Pi, ..Scene::default() };
+        assert_eq!(serde_json::to_value(&scene).expect("json")["speak_on"], "pi");
     }
 }

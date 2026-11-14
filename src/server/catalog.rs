@@ -195,7 +195,12 @@ async fn put_scene(
             .scene
             .actions
             .into_iter()
-            .map(|a| SceneAction { device: a.device.trim().to_string(), all: a.all, on: a.on })
+            .map(|a| SceneAction {
+                device: a.device.trim().to_string(),
+                except: if a.all.is_some() { clean_list(a.except) } else { Vec::new() },
+                all: a.all,
+                on: a.on,
+            })
             .collect(),
         enabled: body.scene.enabled,
         schedules: body
@@ -215,6 +220,7 @@ async fn put_scene(
             .into_iter()
             .map(|t| DeviceTrigger { device: t.device.trim().to_string(), on: t.on })
             .collect(),
+        speak_on: body.scene.speak_on,
     };
     let (_, known) = known_devices(&state).await;
     let previous = body.previous.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());

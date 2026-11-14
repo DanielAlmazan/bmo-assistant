@@ -1,15 +1,45 @@
 # CHANGELOG — BMO Home AI Assistant
 
-## 2026-11-14 — Rutinas: «todas menos una»
+## 2026-11-14 — Rutinas: «todas menos…» y «Escucha a BMO desde»
 
-En la pantalla de luces o enchufes de una rutina, con «Todas las luces»
-marcado, ahora se puede desmarcar una de la lista. La casilla de «Todas»
-se apaga y las demás siguen marcadas, así que «todas menos una» son dos
-toques. Desde ese momento la rutina guarda una lista fija; una nota debajo
-avisa de que las luces que se añadan más adelante no entrarán. «Todas las
-luces» sin desmarcar nada sigue calculándose al ejecutar la rutina e incluye
-también las luces nuevas. Solo cambia `web/rutinas.html`; no hace falta
-recompilar.
+### «Todas las luces» menos algunas
+
+Con «Todas las luces» (o «Todos los enchufes») marcado, ahora se puede
+desmarcar cualquier luz de la lista. La rutina guarda las que quedan fuera
+(`SceneAction.except`), no las que entran. Al ejecutarse sigue calculando el
+grupo, así que una luz nueva entra sola y solo se quedan fuera las
+desmarcadas. En la lista de la rutina sale como «Todas las luces menos
+lámpara».
+
+En pantalla:
+- la casilla «Todas» queda a medias mientras haya alguna desmarcada;
+- tocar «Todas» vuelve a meterlas todas;
+- quitar «Todas» deja elegir luces sueltas, que forman una lista fija (una
+  nota lo avisa).
+
+De paso se ha arreglado un fallo: «activa <rutina>» no sabía ejecutar
+«Todas las luces». Ahora usa la misma expansión que los disparadores
+(`commands::scene_steps`).
+
+### «Escucha a BMO desde»
+
+Una rutina con «BMO dice» elige dónde se oye la respuesta, como en Alexa
+(`Scene.speak_on`):
+- **El dispositivo al que le hablas** (por defecto): la web, Telegram o el
+  micrófono de la Pi, por donde llegó la orden.
+- **Raspberry Pi**: siempre por el altavoz de la Pi, aunque la orden llegue
+  desde el móvil.
+
+Cómo funciona por dentro:
+- `control_device` deja la frase en una cola de voz de la Pi
+  (`routines::spawn_pi_voice`) cuando terminan las órdenes. El canal que
+  dio la orden recibe «✓», o los problemas si los hubo.
+- Las rutinas que se lanzan solas (por hora o por dispositivo) hablan
+  siempre en la Pi y usan la misma cola, así que dos respuestas no se pisan.
+- «Ejecutar ahora» de una rutina en «Raspberry Pi» se oye en la Pi.
+
+En la web, la sección sale debajo de las acciones cuando la rutina dice
+algo. Al tocarla se abre la hoja «BMO responderá desde», como en Alexa.
 
 ## 2026-11-14 — Rutinas con el mismo flujo que la app de Alexa
 
