@@ -124,6 +124,7 @@ impl AppServer {
             .route_service("/live", self.page("directo.html"))
             .route_service("/review", self.page("grabaciones.html"))
             .route_service("/rutinas", self.page("rutinas.html"))
+            .route_service("/dispositivos", self.page("dispositivos.html"))
             .route_service("/ajustes", self.page("ajustes.html"))
             .nest_service("/api/live", ServeDir::new("data/live"))
             .with_state(state)
@@ -768,7 +769,7 @@ mod tests {
         use tower::ServiceExt;
         let config = ServerConfig { host: "127.0.0.1".into(), port: 0, web_dir: std::path::PathBuf::from("web") };
         let server = AppServer::new(config, Arc::new(AppState::new()));
-        for (uri, marker) in [("/rutinas", "BMO · Rutinas"), ("/ajustes", "BMO · Ajustes"), ("/live", "BMO · Directo"), ("/review", "BMO · Grabaciones")] {
+        for (uri, marker) in [("/rutinas", "BMO · Rutinas"), ("/dispositivos", "BMO · Dispositivos"), ("/ajustes", "BMO · Ajustes"), ("/live", "BMO · Directo"), ("/review", "BMO · Grabaciones")] {
             let request = axum::http::Request::builder().uri(uri).body(Body::empty()).expect("request");
             let response = server.router().oneshot(request).await.expect("response");
             assert_eq!(response.status(), StatusCode::OK, "{uri}");

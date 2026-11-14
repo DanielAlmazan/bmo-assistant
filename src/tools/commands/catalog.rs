@@ -39,6 +39,8 @@ const MAX_SCENE_ACTIONS: usize = 50;
 const MAX_ROOMS: usize = 50;
 const MAX_TRIGGER_PATTERNS: usize = 20;
 const MAX_REPLY_CHARS: usize = 300;
+/// Most time triggers, and most device triggers, per routine.
+const MAX_TRIGGERS: usize = 8;
 
 /// Phrases with a fixed meaning ("every device") that no entry may take.
 pub const RESERVED_PHRASES: &[&str] = &[
@@ -171,9 +173,52 @@ pub struct SceneAction {
     pub on: bool,
 }
 
+/// "At this time" trigger of a routine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    /// Local time, `HH:MM`.
+    pub at: String,
+    /// Days it applies, 1 = Monday … 7 = Sunday; empty means every day.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<u8>,
+}
+
+impl Schedule {
+    /// Whether it fires at local `time` (to the minute) on ISO `weekday`
+    /// (1 = Monday).
+    pub fn fires_at(&self, time: chrono::NaiveTime, weekday: u8) -> bool {
+        use chrono::Timelike;
+        let Some(at) = crate::settings::parse_hhmm(&self.at) else { return false };
+        at.hour() == time.hour()
+            && at.minute() == time.minute()
+            && (self.days.is_empty() || self.days.contains(&weekday))
+    }
+}
+
+/// "When this device turns on/off" trigger of a routine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceTrigger {
+    /// Zigbee2MQTT friendly name of the device.
+    pub device: String,
+    /// Fires when it turns on (`true`) or off.
+    pub on: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// A named group of actions run together ("modo noche"); a "rutina" in
 /// the UI.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// It runs on "activa <name>" and on its triggers, like an Alexa routine:
+/// saying one of its phrases, a time of day, or a device turning on or
+/// off. A routine may have several triggers of each kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scene {
     /// Scene name as spoken after "activa".
     pub name: String,
@@ -192,6 +237,31 @@ pub struct Scene {
     /// the routine is a fixed answer to its phrases.
     #[serde(default)]
     pub actions: Vec<SceneAction>,
+    /// Off: its triggers (phrases, times, devices) are ignored. "activa
+    /// <name>" still runs it, since that is an explicit order.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    /// Times of day it runs by itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<Schedule>,
+    /// Device changes that run it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_triggers: Vec<DeviceTrigger>,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            aliases: Vec::new(),
+            phrases: Vec::new(),
+            reply: None,
+            actions: Vec::new(),
+            enabled: true,
+            schedules: Vec::new(),
+            device_triggers: Vec::new(),
+        }
+    }
 }
 
 /// The whole catalogue.
@@ -254,11 +324,11 @@ impl Catalog {
     }
 
     /// Every trigger phrase (expanded and [`patterns::strip_wrappers`]ed)
-    /// with the index of its scene. Patterns that do not expand are
-    /// skipped; [`Catalog::validate`] reports them.
+    /// of the enabled scenes, with the index of its scene. Patterns that do
+    /// not expand are skipped; [`Catalog::validate`] reports them.
     pub fn trigger_phrases(&self) -> Vec<(String, usize)> {
         let mut out = Vec::new();
-        for (index, scene) in self.scenes.iter().enumerate() {
+        for (index, scene) in self.scenes.iter().enumerate().filter(|(_, s)| s.enabled) {
             for pattern in &scene.phrases {
                 for phrase in patterns::expand(pattern).unwrap_or_default() {
                     out.push((patterns::strip_wrappers(&phrase), index));
@@ -375,12 +445,24 @@ impl Catalog {
             for alias in &scene.aliases {
                 claim(alias, owner.clone())?;
             }
+            if scene.schedules.len() > MAX_TRIGGERS || scene.device_triggers.len() > MAX_TRIGGERS {
+                return Err(invalid(format!("como mucho {MAX_TRIGGERS} horas y {MAX_TRIGGERS} dispositivos por rutina")));
+            }
+            for schedule in &scene.schedules {
+                if crate::settings::parse_hhmm(&schedule.at).is_none() {
+                    return Err(invalid(format!("«{}» no es una hora válida en «{}»", schedule.at, scene.name)));
+                }
+                if schedule.days.iter().any(|d| !(1..=7).contains(d)) {
+                    return Err(invalid(format!("días de la semana inválidos en «{}»", scene.name)));
+                }
+            }
             if let Some(known) = known_devices {
-                for action in &scene.actions {
-                    if !known.iter().any(|name| *name == action.device) {
+                let devices = scene.actions.iter().map(|a| &a.device).chain(scene.device_triggers.iter().map(|t| &t.device));
+                for device in devices {
+                    if !known.iter().any(|name| name == device) {
                         return Err(invalid(format!(
                             "la rutina «{}» usa «{}», que no es un dispositivo conocido",
-                            scene.name, action.device
+                            scene.name, device
                         )));
                     }
                 }
@@ -542,6 +624,7 @@ impl CatalogStore {
             }
             for scene in &mut catalog.scenes {
                 scene.actions.retain(|a| a.device != name);
+                scene.device_triggers.retain(|t| t.device != name);
             }
             catalog.scenes.retain(|s| !s.actions.is_empty() || s.reply.is_some());
             Ok(())
@@ -859,5 +942,38 @@ mod tests {
         assert!(after.rooms.is_empty());
         assert!(after.devices.iter().all(|d| d.room.is_none()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn routine_triggers_are_validated_and_disabled_ones_stay_quiet() {
+        let on = |device: &str| SceneAction { device: device.into(), on: true };
+        let mut scene = Scene {
+            name: "despertar".into(),
+            phrases: vec!["buenos dias".into()],
+            actions: vec![on("lampara")],
+            schedules: vec![Schedule { at: "07:30".into(), days: vec![1, 5] }],
+            device_triggers: vec![DeviceTrigger { device: "puerta".into(), on: true }],
+            ..Scene::default()
+        };
+        let with = |scene: &Scene| Catalog { scenes: vec![scene.clone()], ..Catalog::default() };
+        assert!(with(&scene).validate(Some(&known(&["lampara", "puerta"]))).is_ok());
+        // Trigger devices must exist too.
+        assert!(with(&scene).validate(Some(&known(&["lampara"]))).is_err());
+        assert_eq!(with(&scene).trigger_phrases().len(), 1);
+
+        scene.schedules[0].at = "25:00".into();
+        assert!(with(&scene).validate(None).is_err());
+        scene.schedules[0] = Schedule { at: "07:30".into(), days: vec![8] };
+        assert!(with(&scene).validate(None).is_err());
+
+        // Off: its phrases no longer trigger it; "enabled" is only stored
+        // when false, so old files stay the same.
+        scene.schedules.clear();
+        scene.enabled = false;
+        assert!(with(&scene).trigger_phrases().is_empty());
+        let json = serde_json::to_value(&scene).expect("json");
+        assert_eq!(json["enabled"], false);
+        let back: Scene = serde_json::from_str(r#"{"name":"x","actions":[]}"#).expect("old scene");
+        assert!(back.enabled);
     }
 }

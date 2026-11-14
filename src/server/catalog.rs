@@ -19,7 +19,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::state::AppState;
-use crate::tools::commands::catalog::{Catalog, CatalogError, DeviceEntry, Room, Scene, SceneAction};
+use crate::tools::commands::catalog::{Catalog, CatalogError, DeviceEntry, DeviceTrigger, Room, Scene, SceneAction};
 use crate::tools::commands::{self, LiveDevice, Resolution, patterns};
 
 /// Routes mounted by [`super::AppServer::router`].
@@ -31,6 +31,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/catalog/rooms", put(put_room).delete(delete_room))
         .route("/api/catalog/devices", put(put_device).delete(delete_device))
         .route("/api/catalog/scenes", put(put_scene).delete(delete_scene))
+        .route("/api/catalog/scenes/enabled", put(put_scene_enabled))
+        .route("/api/catalog/scenes/run", post(run_scene))
         .route("/api/catalog/expand", post(expand_pattern))
         .route("/api/catalog/try", post(try_sentence))
 }
@@ -195,6 +197,24 @@ async fn put_scene(
             .into_iter()
             .map(|a| SceneAction { device: a.device.trim().to_string(), on: a.on })
             .collect(),
+        enabled: body.scene.enabled,
+        schedules: body
+            .scene
+            .schedules
+            .into_iter()
+            .map(|mut s| {
+                s.at = s.at.trim().to_string();
+                s.days.sort_unstable();
+                s.days.dedup();
+                s
+            })
+            .collect(),
+        device_triggers: body
+            .scene
+            .device_triggers
+            .into_iter()
+            .map(|t| DeviceTrigger { device: t.device.trim().to_string(), on: t.on })
+            .collect(),
     };
     let (_, known) = known_devices(&state).await;
     let previous = body.previous.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
@@ -205,6 +225,61 @@ async fn put_scene(
         .await
         .map_err(api_error)?;
     Ok(view(&state, catalog).await)
+}
+
+#[derive(Deserialize)]
+struct EnabledBody {
+    name: String,
+    enabled: bool,
+}
+
+/// Switch a routine on or off (the toggle in the list).
+async fn put_scene_enabled(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<EnabledBody>,
+) -> Result<Json<CatalogView>, ApiError> {
+    let (_, known) = known_devices(&state).await;
+    tracing::info!(scene = %body.name, enabled = body.enabled, "catalog: scene toggled");
+    let catalog = state
+        .catalog
+        .update(&known, |catalog| {
+            let scene = catalog
+                .scenes
+                .iter_mut()
+                .find(|s| s.name == body.name)
+                .ok_or_else(|| CatalogError::NotFound(body.name.clone()))?;
+            scene.enabled = body.enabled;
+            Ok(())
+        })
+        .await
+        .map_err(api_error)?;
+    Ok(view(&state, catalog).await)
+}
+
+#[derive(Serialize)]
+struct RunResult {
+    /// What BMO answered (`✓` when the routine ran in silence).
+    reply: String,
+}
+
+/// Run a routine now, as if one of its triggers fired ("Ejecutar" in the
+/// editor). Nothing is spoken: the reply comes back to the page.
+async fn run_scene(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<NameQuery>,
+) -> Result<Json<RunResult>, ApiError> {
+    let ctx = state.tools.command_context().await;
+    let scene = ctx
+        .catalog
+        .scenes
+        .iter()
+        .find(|s| s.name == query.name)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no existe la rutina «{}»", query.name)))?;
+    let plan = commands::routine_plan(&state.tools, &ctx, scene, "ejecutar desde la web")
+        .ok_or_else(|| (StatusCode::SERVICE_UNAVAILABLE, "no hay herramienta de domótica".to_string()))?;
+    tracing::info!(scene = %scene.name, "catalog: scene run from the web");
+    let reply = commands::run(&plan).await;
+    Ok(Json(RunResult { reply }))
 }
 
 async fn delete_scene(

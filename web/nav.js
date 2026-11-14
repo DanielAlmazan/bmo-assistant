@@ -30,8 +30,10 @@
       svg: icon('<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3"/>') },
     { href: '/review', match: ['/review'], label: 'Grabaciones', hint: 'Vídeos y gatos', color: 'var(--bmo-yellow,#f2c94c)',
       svg: icon('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4"/>') },
-    { href: '/rutinas', match: ['/rutinas', '/comandos'], label: 'Rutinas', hint: 'Estancias, dispositivos y frases', color: 'var(--bmo-blue,#5aa6e0)',
+    { href: '/rutinas', match: ['/rutinas', '/comandos'], label: 'Rutinas', hint: 'Voz, horas y automatismos', color: 'var(--bmo-blue,#5aa6e0)',
       svg: icon('<path d="M4 6h16M4 12h10M4 18h6"/><path d="m16 15 3 3-3 3"/>') },
+    { href: '/dispositivos', match: ['/dispositivos'], label: 'Dispositivos', hint: 'Estancias, tipos y alias', color: 'var(--bmo-green,#7ccf72)',
+      svg: icon('<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V18h6v-1.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/>') },
     { href: '/ajustes', match: ['/ajustes'], label: 'Ajustes', hint: 'Gatos y avisos', color: 'var(--bmo-teal,#5fc4ae)',
       svg: icon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>') },
   ];

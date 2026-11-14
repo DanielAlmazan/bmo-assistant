@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{RwLock, watch};
+use tokio::sync::{RwLock, broadcast, watch};
 
 use super::SetError;
 
@@ -62,12 +62,26 @@ struct Shared {
     seq: u64,
 }
 
+/// A device switched state ("ON" → "OFF"), as reported by Zigbee2MQTT.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateChange {
+    /// Friendly name.
+    pub device: String,
+    /// Whether it is on now.
+    pub on: bool,
+}
+
+/// How many state changes a slow listener may fall behind.
+const CHANGES_CAPACITY: usize = 64;
+
 /// Device states plus a channel that ticks on every change, so waiters
-/// wake up without polling.
+/// wake up without polling, and a broadcast of on/off changes for
+/// routines.
 #[derive(Clone)]
 struct Tracker {
     shared: Arc<RwLock<Shared>>,
     updates: Arc<watch::Sender<u64>>,
+    changes: broadcast::Sender<StateChange>,
 }
 
 impl Tracker {
@@ -75,6 +89,7 @@ impl Tracker {
         Self {
             shared: Arc::new(RwLock::new(Shared::default())),
             updates: Arc::new(watch::channel(0).0),
+            changes: broadcast::channel(CHANGES_CAPACITY).0,
         }
     }
 
@@ -85,6 +100,7 @@ impl Tracker {
     /// Record one MQTT message.
     async fn handle(&self, topic: &str, payload: &str) {
         let parts: Vec<&str> = topic.split('/').collect();
+        let mut change = None;
         let mut shared = self.shared.write().await;
         shared.seq += 1;
         let seq = shared.seq;
@@ -95,6 +111,11 @@ impl Tracker {
             [BASE, name] => {
                 let device = device_entry(&mut shared, name);
                 if let Some(state) = parse_state(payload) {
+                    // Only a real switch counts: not the first report, not
+                    // a repeat of the same state.
+                    if device.state.as_deref().is_some_and(|old| !old.eq_ignore_ascii_case(&state)) {
+                        change = Some(StateChange { device: name.to_string(), on: state.eq_ignore_ascii_case("ON") });
+                    }
                     device.state = Some(state);
                     device.state_seq = seq;
                 }
@@ -106,6 +127,10 @@ impl Tracker {
         }
         drop(shared);
         self.updates.send_replace(seq);
+        if let Some(change) = change {
+            // No receivers just means no routine listens yet.
+            let _ = self.changes.send(change);
+        }
     }
 
     /// Wait until every order in `orders` is confirmed by a state report
@@ -276,6 +301,11 @@ impl ZigbeeClient {
         Ok(())
     }
 
+    /// On/off changes from now on (see [`StateChange`]).
+    pub fn subscribe_changes(&self) -> broadcast::Receiver<StateChange> {
+        self.tracker.changes.subscribe()
+    }
+
     /// Known devices.
     pub async fn list_devices(&self) -> Vec<Device> {
         self.tracker.shared.read().await.devices.values().cloned().collect()
@@ -340,6 +370,18 @@ mod tests {
         assert_eq!(parse_online("online"), Some(true));
         assert_eq!(parse_online("offline\n"), Some(false));
         assert_eq!(parse_online("{}"), None);
+    }
+
+    #[tokio::test]
+    async fn only_real_switches_are_broadcast() {
+        let tracker = Tracker::new();
+        let mut changes = tracker.changes.subscribe();
+        tracker.handle("zigbee2mqtt/salon", r#"{"state":"OFF"}"#).await; // first report
+        tracker.handle("zigbee2mqtt/salon", r#"{"state":"OFF"}"#).await; // repeat
+        tracker.handle("zigbee2mqtt/salon", r#"{"state":"ON","brightness":3}"#).await;
+        tracker.handle("zigbee2mqtt/salon", r#"{"brightness":9}"#).await; // no state
+        assert_eq!(changes.try_recv().ok(), Some(StateChange { device: "salon".into(), on: true }));
+        assert!(changes.try_recv().is_err());
     }
 
     #[tokio::test]

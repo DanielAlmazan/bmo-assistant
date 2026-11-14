@@ -37,7 +37,7 @@ use tokio::sync::RwLock;
 use super::intents::{contains_phrase, normalize};
 use super::{Tool, ToolRegistry};
 use crate::domotics::Domotics;
-pub use catalog::{Backend, Catalog, CatalogStore, DeviceKind};
+pub use catalog::{Backend, Catalog, CatalogStore, DeviceKind, Scene};
 
 /// Shared, late-filled handle to the domotics layer: tools are built
 /// before the MQTT connection is up, `main.rs` fills it afterwards.
@@ -628,6 +628,15 @@ pub fn resolve_trigger(registry: &ToolRegistry, ctx: &ResolveContext, message: &
     }
     let (_, index) = ctx.catalog.trigger_phrases().into_iter().find(|(phrase, _)| *phrase == key)?;
     let scene = ctx.catalog.scenes.get(index)?;
+    tracing::info!(target: "bmo_ai::tools", routine = %scene.name, "trigger phrase matched");
+    routine_plan(registry, ctx, scene, message.trim()).map(Resolution::Plan)
+}
+
+/// The plan that runs routine `scene` (its actions, then its reply):
+/// used by trigger phrases, time and device triggers and "run now".
+/// `clause` names what started it, for the logs. `None` without the
+/// control tool.
+pub fn routine_plan(registry: &ToolRegistry, ctx: &ResolveContext, scene: &Scene, clause: &str) -> Option<Plan> {
     let tool = registry.get(CONTROL_TOOL)?;
     let args = serde_json::json!({
         "actions": scene
@@ -643,9 +652,8 @@ pub fn resolve_trigger(registry: &ToolRegistry, ctx: &ResolveContext, message: &
         // Only a reply the user wrote is spoken.
         "speak": scene.reply.is_some(),
     });
-    tracing::info!(target: "bmo_ai::tools", routine = %scene.name, "trigger phrase matched");
-    let calls = vec![PlannedCall { tool, args: args.to_string(), clause: message.trim().to_string() }];
-    Some(Resolution::Plan(Plan { calls, unknown: Vec::new() }))
+    let calls = vec![PlannedCall { tool, args: args.to_string(), clause: clause.to_string() }];
+    Some(Plan { calls, unknown: Vec::new() })
 }
 
 /// Resolve `message` against every tool in `registry`.

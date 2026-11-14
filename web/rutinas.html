@@ -6,99 +6,108 @@
   <title>BMO · Rutinas</title>
   <link rel="stylesheet" href="/theme.css">
   <style>
-    .item + .item { border-top: 1px solid var(--bmo-line); }
-    .item > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; padding: .75rem 1.6rem .75rem 0; position: relative; }
-    .item > summary::-webkit-details-marker { display: none; }
-    .item > summary::after { content: ""; position: absolute; right: .35rem; top: 50%; width: .5rem; height: .5rem; border-right: 2px solid var(--bmo-muted); border-bottom: 2px solid var(--bmo-muted); transform: translateY(-70%) rotate(45deg); transition: transform .2s; }
-    .item[open] > summary::after { transform: translateY(-30%) rotate(-135deg); }
-    .item > summary strong { font-size: 1.02rem; margin-right: .2rem; }
-    .item-body { padding: 0 0 1rem; }
-    .grid { display: grid; grid-template-columns: 7.5rem 1fr; gap: .5rem .8rem; align-items: center; }
-    .grid > label { color: var(--bmo-muted); font-size: .92rem; }
-    .grid input[type=text], .grid select, .grid textarea { width: 100%; }
-    @media (max-width: 520px) { .grid { grid-template-columns: 1fr; } .grid > label { margin-top: .3rem; } }
-    .actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .7rem; }
-    .members { display: flex; flex-wrap: wrap; gap: .35rem .9rem; }
-    .members label { display: inline-flex; align-items: center; gap: .35rem; font-size: .94rem; }
-    .step { display: grid; grid-template-columns: 1fr 8rem 2.6rem; gap: .4rem; margin: .3rem 0; }
-    .badge { font-size: .75rem; padding: .1rem .5rem; border-radius: 999px; background: var(--bmo-surface-2); border: 1px solid var(--bmo-line); color: var(--bmo-muted); }
-    .badge.on { background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; }
-    .badge.wifi { border-style: dashed; color: var(--bmo-blue); border-color: var(--bmo-blue); }
-    .try { display: flex; gap: .5rem; }
-    .try input { flex: 1; }
-    #try-result { margin-top: .7rem; }
-    #try-result:empty { display: none; }
-    #try-result ol { margin: .3rem 0; padding-left: 1.3rem; }
-    .expansions { font-size: .85rem; margin-top: .3rem; }
+    /* ---- List ---- */
+    .head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    .fab { width: 3.2rem; height: 3.2rem; padding: 0; justify-content: center; font-size: 1.8rem; line-height: 1; flex: none;
+      background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; box-shadow: var(--bmo-shadow); }
+    .tools { display: flex; flex-direction: column; gap: .6rem; margin: .8rem 0 1rem; }
+    .tools input[type=search] { width: 100%; padding: .65rem .9rem; border-radius: 999px; }
+    .filters { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+    .filter { padding: .3rem .8rem; font-size: .9rem; }
+    .filter[aria-pressed="true"] { background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; }
+    .filters select { margin-left: auto; padding: .3rem .6rem; border-radius: 999px; font-size: .9rem; }
+    @media (max-width: 520px) { .filters select { margin-left: 0; width: 100%; } }
+    .routine { display: flex; align-items: center; gap: .85rem; padding: .85rem 1rem; margin: .55rem 0; cursor: pointer;
+      background: var(--bmo-surface); border: 1px solid var(--bmo-line); border-radius: var(--bmo-radius); box-shadow: var(--bmo-shadow); }
+    .routine:hover { border-color: var(--bmo-teal); }
+    .routine.off { opacity: .55; }
+    .routine-text { flex: 1; min-width: 0; }
+    .routine-text strong { display: block; font-size: 1.04rem; }
+    .routine-text span { display: block; color: var(--bmo-muted); font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .icon { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; flex: none; border-radius: 14px; font-size: 1.25rem;
+      background: color-mix(in srgb, var(--c, var(--bmo-teal)) 22%, transparent); color: var(--c, var(--bmo-teal)); }
+    .t-voice { --c: var(--bmo-blue); } .t-time { --c: var(--bmo-yellow); } .t-device { --c: var(--bmo-green); } .t-none { --c: var(--bmo-muted); }
+    .t-say { --c: var(--bmo-red); }
+    .empty { color: var(--bmo-muted); font-style: italic; padding: 1rem 0; }
+
+    /* ---- Editor ---- */
+    .back { padding: .35rem .8rem .35rem .6rem; margin-bottom: .6rem; }
+    .editor h1 input { font: inherit; width: 100%; background: transparent; border: 0; border-bottom: 2px solid var(--bmo-line); border-radius: 0; padding: .2rem 0; color: var(--bmo-text); }
+    .editor h1 input:focus { border-bottom-color: var(--bmo-teal); }
+    .block-title { display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin: 1.4rem 0 .5rem; }
+    .block-title h2 { margin: 0; }
+    .step { display: flex; gap: .75rem; align-items: flex-start; padding: .8rem .9rem; margin: .5rem 0;
+      background: var(--bmo-surface); border: 1px solid var(--bmo-line); border-radius: var(--bmo-radius); }
+    .step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .45rem; }
+    .step-body > strong { font-size: .95rem; }
+    .step-row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+    .step-row select, .step-row input[type=text] { flex: 1; min-width: 9rem; }
+    .step .remove { padding: .25rem .55rem; flex: none; }
+    .days { display: flex; gap: .3rem; flex-wrap: wrap; }
+    .days button { width: 2.3rem; height: 2.3rem; padding: 0; justify-content: center; font-size: .9rem; }
+    .days button[aria-pressed="true"] { background: var(--bmo-yellow); border-color: var(--bmo-yellow); color: #2a2205; font-weight: 700; }
+    .add { width: 100%; justify-content: center; border-style: dashed; color: var(--bmo-teal); background: transparent; padding: .7rem; }
+    .picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .5rem; margin: .5rem 0;
+      padding: .7rem; border-radius: var(--bmo-radius); background: var(--bmo-surface-2); border: 1px solid var(--bmo-line); }
+    .picker button { flex-direction: column; align-items: flex-start; gap: .25rem; border-radius: var(--bmo-radius-sm); padding: .7rem .8rem; text-align: left; }
+    .picker button small { color: var(--bmo-muted); }
+    .picker .icon { width: 2.2rem; height: 2.2rem; font-size: 1.05rem; }
+    .expansions { font-size: .85rem; }
     .expansions.error { color: var(--bmo-red); }
-    details.help { margin: .4rem 0 .9rem; color: var(--bmo-muted); font-size: .9rem; }
+    details.more { margin-top: 1.2rem; }
+    details.more summary { cursor: pointer; color: var(--bmo-teal); }
+    details.help { color: var(--bmo-muted); font-size: .88rem; }
     details.help summary { cursor: pointer; color: var(--bmo-teal); }
-    details.help ul { margin: .4rem 0; padding-left: 1.2rem; }
-    .screen input[type=text] { background: #eef8eb; color: var(--bmo-screen-ink); border-color: #8fbf9f; }
-    .screen button { background: var(--bmo-teal-strong); color: #fff; border-color: var(--bmo-teal-strong); }
-    .empty { color: var(--bmo-muted); font-style: italic; }
-    #status { position: sticky; bottom: 0; padding: .5rem 0; background: var(--bmo-bg); }
+    details.help ul { margin: .3rem 0; padding-left: 1.2rem; }
+    .footer { position: sticky; bottom: 0; display: flex; gap: .5rem; flex-wrap: wrap; padding: .8rem 0; margin-top: 1rem; background: var(--bmo-bg); border-top: 1px solid var(--bmo-line); }
+    .footer .spacer { flex: 1; }
+    #status:empty { display: none; }
   </style>
 </head>
 <body>
-<main>
-  <h1>Rutinas</h1>
-  <p class="lead">Cómo entiende BMO «enciende el monitor y la luz del despacho», «apaga los enchufes» o «buenas noches». Los cambios se aplican al momento en el chat, Telegram y la voz, sin pasar por el modelo.</p>
-
-  <section class="screen">
-    <h2>Probar una frase</h2>
-    <p class="hint">Muestra qué haría BMO, sin ejecutar nada.</p>
-    <form class="try" id="try-form">
-      <input type="text" id="try-text" placeholder="enciende el monitor y la luz del despacho" autocomplete="off">
-      <button type="submit">Probar</button>
-    </form>
-    <div id="try-result" aria-live="polite"></div>
-  </section>
-
-  <section>
-    <h2 class="dot dot-yellow">Estancias</h2>
-    <p class="hint">«Enciende el despacho» enciende todos sus dispositivos. Con los tipos puestos, «la luz del despacho» o «los enchufes del despacho» eligen solo esos.</p>
-    <div id="rooms"></div>
-    <div class="actions"><button type="button" id="new-room">Nueva estancia</button></div>
-  </section>
-
-  <section>
-    <h2 class="dot dot-blue">Dispositivos</h2>
-    <p class="hint">Los Zigbee aparecen solos. El tipo dice si es una luz, un interruptor o un enchufe: «apaga las luces» nunca apaga un enchufe. Un enchufe llamado «enchufe monitor» responde también a «el monitor». Alias separados por comas.</p>
-    <div id="devices"></div>
-    <div class="actions"><button type="button" id="new-wifi">Añadir dispositivo wifi</button></div>
-  </section>
-
-  <section>
-    <h2 class="dot dot-red">Rutinas</h2>
-    <p class="hint">Un grupo de acciones con nombre. Se lanza con «activa <em>nombre</em>» o diciendo exactamente una de sus frases, como en Alexa. La domótica funciona en silencio: BMO solo habla si la rutina tiene respuesta. Si solo tiene respuesta, es una contestación fija.</p>
-    <details class="help">
-      <summary>Cómo escribir frases</summary>
-      <ul>
-        <li><code>(a|b)</code>: una de las opciones. <code>(me voy|me marcho) a dormir</code></li>
-        <li><code>[x]</code>: opcional. <code>buenas noches [bmo]</code></li>
-        <li>Da igual mayúsculas, tildes y signos. «Oye BMO» y «por favor» alrededor de la frase también.</li>
-        <li>Una frase por línea; cada una puede generar hasta 64 variantes.</li>
-      </ul>
-    </details>
-    <div id="scenes"></div>
-    <div class="actions"><button type="button" id="new-scene">Nueva rutina</button></div>
-  </section>
-
-  <p id="status" class="status" role="status"></p>
-</main>
+<main id="app"></main>
+<p id="status" class="status" role="status" style="width:min(100% - 32px,760px);margin:0 auto 1rem"></p>
 
 <script>
 const $ = id => document.getElementById(id);
-const KINDS = [['', 'Sin tipo'], ['light', 'Luz'], ['switch', 'Interruptor'], ['plug', 'Enchufe'], ['other', 'Otro']];
+const DAYS = [[1, 'L', 'lunes'], [2, 'M', 'martes'], [3, 'X', 'miércoles'], [4, 'J', 'jueves'], [5, 'V', 'viernes'], [6, 'S', 'sábado'], [7, 'D', 'domingo']];
+// Line icons (inline SVG: emoji fonts are missing on the Pi's browser).
+const svg = paths => {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  node.setAttribute('viewBox', '0 0 24 24');
+  node.setAttribute('width', '22');
+  node.setAttribute('height', '22');
+  node.setAttribute('fill', 'none');
+  node.setAttribute('stroke', 'currentColor');
+  node.setAttribute('stroke-width', '2');
+  node.setAttribute('stroke-linecap', 'round');
+  node.setAttribute('stroke-linejoin', 'round');
+  node.innerHTML = paths;
+  return node;
+};
+const ICONS = {
+  voice: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/>',
+  time: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  device: '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V18h6v-1.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/>',
+  say: '<path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.9-.9L3 20l1.1-4.4A8.4 8.4 0 0 1 3 11.5 8.5 8.5 0 0 1 12 3a8.5 8.5 0 0 1 9 8.5z"/>',
+  none: '<path d="m8 5 11 7-11 7z"/>',
+};
+const icon = (type, extra = '') => el('span', {class: `icon t-${type}${extra}`, 'aria-hidden': 'true'}, svg(ICONS[type]));
+const TYPES = {
+  voice: {label: 'Voz', hint: 'Cuando digas una frase'},
+  time: {label: 'Hora', hint: 'A una hora concreta'},
+  device: {label: 'Dispositivo', hint: 'Cuando se encienda o se apague'},
+  none: {label: 'Sin disparador', hint: ''},
+};
 let data = {catalog: {rooms: [], devices: [], scenes: []}, devices: []};
+const filters = {text: '', type: 'all', room: ''};
 
 function setStatus(text, error = false) {
   $('status').textContent = text;
   $('status').className = error ? 'status error' : 'status';
 }
 
-// Build an element: el('div', {class: 'x', onclick: f}, child, 'text', ...).
+// el('div', {class: 'x', onclick: f}, child, 'text', ...)
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
@@ -116,9 +125,8 @@ function el(tag, attrs = {}, ...children) {
 }
 const list = text => text.split(',').map(s => s.trim()).filter(Boolean);
 const lines = text => text.split('\n').map(s => s.trim()).filter(Boolean);
-const field = (label, input, id) => [el('label', {for: id}, label), input];
-let uid = 0;
-const nextId = () => `f${++uid}`;
+const norm = text => text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 async function api(method, url, body) {
   const response = await fetch(url, {
@@ -131,180 +139,152 @@ async function api(method, url, body) {
   return response.json();
 }
 
-async function load() {
-  try {
-    data = await api('GET', '/api/catalog');
-    render();
-    setStatus('');
-  } catch (error) {
-    setStatus('No se pudo cargar el catálogo.', true);
-  }
-}
-
-async function save(method, url, body, done) {
-  setStatus('Guardando…');
-  try {
-    data = await api(method, url, body);
-    render();
-    setStatus(done);
-  } catch (error) {
-    setStatus(`No se pudo guardar: ${error.message}`, true);
-  }
-}
-
 // Every device commands may use: Zigbee ones reported now plus the catalogue's.
-function allDevices() {
-  const byName = new Map();
-  for (const live of data.devices) byName.set(live.name, {name: live.name, state: live.state, live: true});
-  for (const entry of data.catalog.devices) {
-    byName.set(entry.name, {...(byName.get(entry.name) || {name: entry.name}), entry});
+function deviceNames() {
+  const names = new Set(data.devices.map(d => d.name));
+  for (const entry of data.catalog.devices) names.add(entry.name);
+  return [...names].sort((a, b) => a.localeCompare(b, 'es'));
+}
+const roomOf = device => (data.catalog.devices.find(d => d.name === device) || {}).room || null;
+
+// ---- What a routine is about ------------------------------------------------
+function triggerTypes(scene) {
+  const types = [];
+  if ((scene.phrases || []).length) types.push('voice');
+  if ((scene.schedules || []).length) types.push('time');
+  if ((scene.device_triggers || []).length) types.push('device');
+  return types.length ? types : ['none'];
+}
+
+function routineRooms(scene) {
+  const devices = [...scene.actions.map(a => a.device), ...(scene.device_triggers || []).map(t => t.device)];
+  return new Set(devices.map(roomOf).filter(Boolean));
+}
+
+function daysText(days) {
+  const set = [...new Set(days || [])].sort();
+  if (!set.length || set.length === 7) return 'todos los días';
+  if (set.join() === '1,2,3,4,5') return 'de lunes a viernes';
+  if (set.join() === '6,7') return 'los fines de semana';
+  return set.map(d => DAYS[d - 1][2]).join(', ');
+}
+
+// The plainest phrase a pattern stands for: first option, no optional parts.
+const plainPhrase = pattern => pattern.replace(/\[[^\]]*\]/g, '').replace(/\(([^|)]*)[^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
+
+function triggerText(scene) {
+  const parts = [];
+  if ((scene.phrases || []).length) parts.push(`Cuando digas «${plainPhrase(scene.phrases[0])}»${scene.phrases.length > 1 ? ` y ${plural(scene.phrases.length - 1, 'frase más', 'frases más')}` : ''}`);
+  for (const s of scene.schedules || []) parts.push(`A las ${s.at}, ${daysText(s.days)}`);
+  for (const t of scene.device_triggers || []) parts.push(`Cuando «${t.device}» se ${t.on ? 'encienda' : 'apague'}`);
+  if (!parts.length) parts.push(`Al decir «activa ${scene.name}»`);
+  return parts.join(' · o ');
+}
+
+function actionText(scene) {
+  const parts = [];
+  if (scene.actions.length) parts.push(plural(scene.actions.length, 'acción', 'acciones'));
+  if (scene.reply) parts.push(`dice «${scene.reply}»`);
+  return parts.join(', ');
+}
+
+// ---- List -----------------------------------------------------------------------
+function matches(scene) {
+  if (filters.text) {
+    const text = norm(filters.text);
+    if (![scene.name, ...scene.aliases].some(name => norm(name).includes(text))) return false;
   }
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  if (filters.type !== 'all' && !triggerTypes(scene).includes(filters.type)) return false;
+  if (filters.room && !routineRooms(scene).has(filters.room)) return false;
+  return true;
 }
 
-function render() {
-  renderRooms();
-  renderDevices();
-  renderScenes();
+function renderList() {
+  document.title = 'BMO · Rutinas';
+  const app = $('app');
+  const search = el('input', {type: 'search', placeholder: 'Buscar rutina', value: filters.text, 'aria-label': 'Buscar rutina',
+    oninput: event => { filters.text = event.target.value; drawItems(); }});
+  const filterButtons = el('div', {class: 'filters', role: 'group', 'aria-label': 'Tipo de disparador'},
+    [['all', 'Todas'], ['voice', 'Voz'], ['time', 'Hora'], ['device', 'Dispositivo'], ['none', 'Sin disparador']].map(([type, label]) =>
+      el('button', {type: 'button', class: 'filter', 'aria-pressed': String(filters.type === type),
+        onclick: () => { filters.type = type; renderList(); }}, label)),
+    el('select', {'aria-label': 'Estancia', onchange: event => { filters.room = event.target.value; drawItems(); }},
+      el('option', {value: ''}, 'Todas las estancias'),
+      data.catalog.rooms.map(room => el('option', {value: room.name, selected: room.name === filters.room}, room.name))));
+  const items = el('div', {id: 'items'});
+  app.replaceChildren(
+    el('div', {class: 'head'},
+      el('h1', {}, 'Rutinas'),
+      el('button', {type: 'button', class: 'fab', title: 'Nueva rutina', 'aria-label': 'Nueva rutina', onclick: () => go('#/nueva')}, '+')),
+    el('p', {class: 'lead'}, 'Qué hace BMO cuando dices una frase, a una hora o cuando cambia un dispositivo. Toca una rutina para editarla.'),
+    el('div', {class: 'tools'}, search, filterButtons),
+    items);
+  drawItems();
 }
 
-// ---- Rooms ----------------------------------------------------------------
-function renderRooms() {
-  const box = $('rooms');
-  box.replaceChildren();
-  if (!data.catalog.rooms.length) box.append(el('p', {class: 'empty'}, 'Aún no hay estancias.'));
-  for (const room of data.catalog.rooms) box.append(roomCard(room));
-}
-
-function roomCard(room, isNew = false) {
-  const nameId = nextId(), aliasId = nextId();
-  const name = el('input', {type: 'text', id: nameId, value: room.name, placeholder: 'despacho'});
-  const aliases = el('input', {type: 'text', id: aliasId, value: room.aliases.join(', '), placeholder: 'estudio, oficina'});
-  const members = el('div', {class: 'members'});
-  const devices = allDevices();
-  if (!devices.length) members.append(el('span', {class: 'empty'}, 'No hay dispositivos todavía.'));
-  for (const device of devices) {
-    const inside = device.entry && device.entry.room === room.name && !isNew;
-    members.append(el('label', {}, el('input', {type: 'checkbox', value: device.name, checked: inside}), device.name));
+function drawItems() {
+  const items = $('items');
+  if (!items) return;
+  const scenes = data.catalog.scenes.filter(matches);
+  items.replaceChildren();
+  if (!data.catalog.scenes.length) {
+    items.append(el('p', {class: 'empty'}, 'Aún no hay rutinas. Pulsa «+» para crear la primera.'));
+    return;
   }
-  const count = isNew ? 0 : devices.filter(d => d.entry && d.entry.room === room.name).length;
-  const card = el('details', {class: 'item', open: isNew},
-    el('summary', {}, el('strong', {}, isNew ? 'Nueva estancia' : room.name),
-      isNew ? null : el('span', {class: 'badge'}, count === 1 ? '1 dispositivo' : `${count} dispositivos`),
-      room.aliases.map(alias => el('span', {class: 'chip'}, alias))),
-    el('div', {class: 'item-body'},
-    el('div', {class: 'grid'},
-      field('Nombre', name, nameId),
-      field('Alias', aliases, aliasId),
-      el('label', {}, 'Dispositivos'), members),
-    el('div', {class: 'actions'},
-      el('button', {type: 'button', class: 'primary', onclick: () => save('PUT', '/api/catalog/rooms', {
-        previous: isNew ? null : room.name,
-        room: {name: name.value, aliases: list(aliases.value)},
-        members: [...members.querySelectorAll('input:checked')].map(input => input.value),
-      }, 'Estancia guardada ✓')}, 'Guardar'),
-      isNew
-        ? el('button', {type: 'button', onclick: () => card.remove()}, 'Cancelar')
-        : el('button', {type: 'button', class: 'danger', onclick: () => {
-            if (confirm(`¿Borrar la estancia «${room.name}»? Sus dispositivos se quedan sin estancia.`))
-              save('DELETE', `/api/catalog/rooms?name=${encodeURIComponent(room.name)}`, null, 'Estancia borrada');
-          }}, 'Borrar'))));
-  return card;
+  if (!scenes.length) items.append(el('p', {class: 'empty'}, 'Ninguna rutina coincide con la búsqueda.'));
+  for (const scene of scenes) {
+    const type = triggerTypes(scene)[0];
+    const toggle = el('input', {type: 'checkbox', checked: scene.enabled !== false, 'aria-label': `Activar «${scene.name}»`,
+      onclick: event => event.stopPropagation(),
+      onchange: event => setEnabled(scene.name, event.target.checked)});
+    items.append(el('div', {class: `routine${scene.enabled === false ? ' off' : ''}`, role: 'button', tabindex: '0',
+      onclick: () => go(`#/editar/${encodeURIComponent(scene.name)}`),
+      onkeydown: event => { if (event.key === 'Enter') go(`#/editar/${encodeURIComponent(scene.name)}`); }},
+      icon(type),
+      el('div', {class: 'routine-text'},
+        el('strong', {}, scene.name),
+        el('span', {}, triggerText(scene)),
+        el('span', {}, actionText(scene))),
+      el('span', {class: 'switch', onclick: event => event.stopPropagation()}, toggle, el('span'))));
+  }
 }
 
-$('new-room').addEventListener('click', () => {
-  $('rooms').querySelector('.empty')?.remove();
-  const card = roomCard({name: '', aliases: []}, true);
-  $('rooms').append(card);
-  card.querySelector('input').focus();
-});
+async function setEnabled(name, enabled) {
+  try {
+    data = await api('PUT', '/api/catalog/scenes/enabled', {name, enabled});
+    setStatus(enabled ? `«${name}» activada` : `«${name}» desactivada: sus disparadores no harán nada`);
+    drawItems();
+  } catch (error) {
+    setStatus(`No se pudo cambiar: ${error.message}`, true);
+    drawItems();
+  }
+}
 
-// ---- Devices ----------------------------------------------------------------
-function roomSelect(id, value) {
-  const select = el('select', {id}, el('option', {value: ''}, 'Sin estancia'));
-  for (const room of data.catalog.rooms) select.append(el('option', {value: room.name, selected: room.name === value}, room.name));
+// ---- Editor ---------------------------------------------------------------------
+function deviceSelect(value) {
+  const select = el('select', {'aria-label': 'Dispositivo'});
+  const names = deviceNames();
+  if (value && !names.includes(value)) names.push(value);
+  for (const name of names) {
+    const room = roomOf(name);
+    select.append(el('option', {value: name, selected: name === value}, room ? `${name} · ${room}` : name));
+  }
   return select;
 }
 
-function kindSelect(id, value) {
-  const select = el('select', {id});
-  for (const [kind, label] of KINDS) select.append(el('option', {value: kind, selected: (value || '') === kind}, label));
-  return select;
+function onOffSelect(on, words) {
+  return el('select', {'aria-label': 'Estado'},
+    el('option', {value: 'on', selected: on}, words[0]),
+    el('option', {value: 'off', selected: !on}, words[1]));
 }
 
-function renderDevices() {
-  const box = $('devices');
-  box.replaceChildren();
-  const devices = allDevices();
-  if (!devices.length) {
-    box.append(el('p', {class: 'empty'}, 'Zigbee no ha informado de ningún dispositivo y no hay dispositivos wifi.'));
-  }
-  for (const device of devices) box.append(deviceCard(device));
-}
-
-function deviceCard(device, isNew = false) {
-  const entry = device.entry || {name: device.name, aliases: [], room: null};
-  const wifi = isNew || entry.backend === 'wifi';
-  const ids = {name: nextId(), kind: nextId(), room: nextId(), alias: nextId()};
-  const name = el('input', {type: 'text', id: ids.name, value: entry.name, placeholder: 'ventilador'});
-  const kind = kindSelect(ids.kind, entry.kind);
-  const room = roomSelect(ids.room, entry.room);
-  const aliases = el('input', {type: 'text', id: ids.alias, value: entry.aliases.join(', '), placeholder: 'otros nombres, separados por comas'});
-  const state = device.state ? el('span', {class: device.state.toUpperCase() === 'ON' ? 'badge on' : 'badge'}, device.state.toUpperCase() === 'ON' ? 'encendido' : 'apagado') : null;
-  const kindLabel = (KINDS.find(([k]) => k === (entry.kind || '')) || KINDS[0])[1];
-  const head = el('summary', {},
-    el('strong', {}, isNew ? 'Nuevo dispositivo wifi' : device.name),
-    wifi ? el('span', {class: 'badge wifi'}, 'wifi') : el('span', {class: 'badge'}, device.live ? 'Zigbee' : 'Zigbee · sin conexión'),
-    state,
-    isNew ? null : el('span', {class: `chip kind-${entry.kind || 'none'}`}, kindLabel),
-    !isNew && entry.room ? el('span', {class: 'chip'}, entry.room) : null);
-  const grid = el('div', {class: 'grid'});
-  if (isNew) grid.append(...field('Nombre', name, ids.name));
-  grid.append(...field('Tipo', kind, ids.kind), ...field('Estancia', room, ids.room), ...field('Alias', aliases, ids.alias));
-  const card = el('details', {class: 'item', open: isNew}, head, el('div', {class: 'item-body'}, grid,
-    el('div', {class: 'actions'},
-      el('button', {type: 'button', class: 'primary', onclick: () => save('PUT', '/api/catalog/devices', {
-        name: isNew ? name.value : entry.name,
-        aliases: list(aliases.value),
-        room: room.value || null,
-        kind: kind.value || null,
-        backend: wifi ? 'wifi' : 'zigbee',
-      }, 'Dispositivo guardado ✓')}, 'Guardar'),
-      isNew ? el('button', {type: 'button', onclick: () => card.remove()}, 'Cancelar') : null,
-      !isNew && device.entry ? el('button', {type: 'button', class: 'danger', onclick: () => {
-        const what = wifi ? `¿Borrar el dispositivo wifi «${entry.name}»? Sale también de las rutinas.` : `¿Quitar el tipo, la estancia y los alias de «${entry.name}»?`;
-        if (confirm(what)) save('DELETE', `/api/catalog/devices?name=${encodeURIComponent(entry.name)}`, null, wifi ? 'Dispositivo borrado' : 'Datos quitados');
-      }}, wifi ? 'Borrar' : 'Quitar datos') : null)));
+function stepCard(type, title, body, onRemove) {
+  const card = el('div', {class: 'step'},
+    icon(type),
+    el('div', {class: 'step-body'}, el('strong', {}, title), body),
+    el('button', {type: 'button', class: 'remove danger small', title: 'Quitar', 'aria-label': `Quitar ${title}`,
+      onclick: () => { card.remove(); onRemove && onRemove(); }}, '✕'));
   return card;
-}
-
-$('new-wifi').addEventListener('click', () => {
-  $('devices').querySelector('.empty')?.remove();
-  const card = deviceCard({name: '', entry: null}, true);
-  $('devices').append(card);
-  card.querySelector('input').focus();
-});
-
-// ---- Routines -------------------------------------------------------------
-function renderScenes() {
-  const box = $('scenes');
-  box.replaceChildren();
-  if (!data.catalog.scenes.length) box.append(el('p', {class: 'empty'}, 'Aún no hay rutinas.'));
-  for (const scene of data.catalog.scenes) box.append(sceneCard(scene));
-}
-
-function stepRow(step) {
-  const device = el('select', {'aria-label': 'Dispositivo'});
-  const names = allDevices().map(d => d.name);
-  if (step.device && !names.includes(step.device)) names.push(step.device);
-  for (const name of names) device.append(el('option', {value: name, selected: name === step.device}, name));
-  const on = el('select', {'aria-label': 'Acción'},
-    el('option', {value: 'on', selected: step.on}, 'Encender'),
-    el('option', {value: 'off', selected: !step.on}, 'Apagar'));
-  const row = el('div', {class: 'step'}, device, on,
-    el('button', {type: 'button', class: 'danger small', title: 'Quitar', 'aria-label': 'Quitar acción', onclick: () => row.remove()}, '✕'));
-  row.read = () => ({device: device.value, on: on.value === 'on'});
-  return row;
 }
 
 // Show what the trigger patterns expand to, as the user types.
@@ -317,7 +297,7 @@ function previewPhrases(textarea, output) {
       const all = [];
       for (const pattern of patterns) all.push(...(await api('POST', '/api/catalog/expand', {pattern})).phrases);
       output.className = 'expansions muted';
-      output.replaceChildren(`${all.length} ${all.length === 1 ? 'frase' : 'frases'}: `, el('span', {}, all.slice(0, 12).map(p => `«${p}»`).join(', ')), all.length > 12 ? '…' : '');
+      output.replaceChildren(`${plural(all.length, 'frase', 'frases')}: `, all.slice(0, 12).map(p => `«${p}»`).join(', '), all.length > 12 ? '…' : '');
     } catch (error) {
       output.className = 'expansions error';
       output.textContent = error.message;
@@ -327,103 +307,206 @@ function previewPhrases(textarea, output) {
   run();
 }
 
-function sceneCard(scene, isNew = false) {
-  const ids = {name: nextId(), alias: nextId(), phrases: nextId(), reply: nextId()};
-  const name = el('input', {type: 'text', id: ids.name, value: scene.name, placeholder: 'modo noche'});
-  const aliases = el('input', {type: 'text', id: ids.alias, value: scene.aliases.join(', '), placeholder: 'noche'});
-  const phrases = el('textarea', {id: ids.phrases, rows: 2, placeholder: '(buenas noches|me voy a dormir) [bmo]'});
-  phrases.value = (scene.phrases || []).join('\n');
-  const expansions = el('div', {class: 'expansions muted'});
-  const reply = el('input', {type: 'text', id: ids.reply, value: scene.reply || '', placeholder: '¡Buenas noches! Apago las luces.'});
-  const steps = el('div');
-  for (const step of scene.actions) steps.append(stepRow(step));
-  const card = el('details', {class: 'item', open: isNew},
-    el('summary', {}, el('strong', {}, isNew ? 'Nueva rutina' : scene.name),
-      isNew ? null : el('span', {class: 'badge'}, scene.actions.length === 1 ? '1 acción' : `${scene.actions.length} acciones`),
-      (scene.phrases || []).map(phrase => el('span', {class: 'chip'}, `«${phrase}»`))),
-    el('div', {class: 'item-body'},
-    el('div', {class: 'grid'},
-      field('Nombre', name, ids.name),
-      field('Alias', aliases, ids.alias),
-      el('label', {for: ids.phrases}, 'Frases'), el('div', {}, phrases, expansions),
-      field('Respuesta', reply, ids.reply),
-      el('label', {}, 'Acciones'), steps),
-    el('div', {class: 'actions'},
-      el('button', {type: 'button', onclick: () => {
-        const names = allDevices();
-        steps.append(stepRow({device: names[0] ? names[0].name : '', on: true}));
-      }}, 'Añadir acción'),
-      el('button', {type: 'button', class: 'primary', onclick: () => save('PUT', '/api/catalog/scenes', {
-        previous: isNew ? null : scene.name,
-        scene: {
-          name: name.value,
-          aliases: list(aliases.value),
-          phrases: lines(phrases.value),
-          reply: reply.value.trim() || null,
-          actions: [...steps.children].map(row => row.read()),
-        },
-      }, 'Rutina guardada ✓')}, 'Guardar'),
-      isNew
-        ? el('button', {type: 'button', onclick: () => card.remove()}, 'Cancelar')
-        : el('button', {type: 'button', class: 'danger', onclick: () => {
-            if (confirm(`¿Borrar la rutina «${scene.name}»?`))
-              save('DELETE', `/api/catalog/scenes?name=${encodeURIComponent(scene.name)}`, null, 'Rutina borrada');
-          }}, 'Borrar'))));
-  previewPhrases(phrases, expansions);
-  return card;
-}
+function renderEditor(original) {
+  const isNew = !original;
+  setStatus('');
+  const scene = original || {name: '', aliases: [], phrases: [], reply: null, actions: [], schedules: [], device_triggers: [], enabled: true};
+  document.title = isNew ? 'BMO · Nueva rutina' : `BMO · ${scene.name}`;
+  const app = $('app');
+  const name = el('input', {type: 'text', value: scene.name, placeholder: 'Nombre de la rutina', 'aria-label': 'Nombre de la rutina', maxlength: 60});
+  const triggers = el('div');
+  const actions = el('div');
+  const readers = {voice: null, say: null, times: new Set(), devices: new Set(), actions: new Set()};
 
-$('new-scene').addEventListener('click', () => {
-  $('scenes').querySelector('.empty')?.remove();
-  const card = sceneCard({name: '', aliases: [], phrases: [], reply: null, actions: []}, true);
-  $('scenes').append(card);
-  card.querySelector('input').focus();
-});
-
-// ---- Dry run --------------------------------------------------------------
-const TOOL_LABELS = {
-  control_device: 'Dispositivos',
-  device_status: 'Estado',
-  bmo_settings: 'Ajustes de BMO',
-  get_weather: 'Tiempo',
-  get_time: 'Hora',
-};
-
-function describeCall(call) {
-  const label = TOOL_LABELS[call.tool] || call.tool;
-  if (call.tool === 'control_device') {
-    const actions = (call.args.actions || []).map(a => `${a.on ? 'encender' : 'apagar'} ${a.device}${a.backend === 'wifi' ? ' (wifi)' : ''}`);
-    const said = call.args.speak ? ` → dirá «${call.args.reply}»` : ' (en silencio)';
-    return `${label}: ${actions.length ? actions.join(', ') : 'solo responde'}${said}`;
+  // -- Triggers ("Cuando ocurra esto")
+  function addVoice(phrases = []) {
+    const textarea = el('textarea', {rows: 2, placeholder: '(buenas noches|me voy a dormir) [bmo]', 'aria-label': 'Frases'});
+    textarea.value = phrases.join('\n');
+    const output = el('div', {class: 'expansions muted'});
+    const card = stepCard('voice', 'Cuando digas', [textarea, output,
+      el('details', {class: 'help'}, el('summary', {}, 'Cómo escribir frases'),
+        el('ul', {},
+          el('li', {}, 'Una frase por línea.'),
+          el('li', {}, el('code', {}, '(a|b)'), ': una de las opciones. ', el('code', {}, '(me voy|me marcho) a dormir')),
+          el('li', {}, el('code', {}, '[x]'), ': opcional. ', el('code', {}, 'buenas noches [bmo]')),
+          el('li', {}, 'Da igual mayúsculas, tildes y signos, y «oye BMO» o «por favor» alrededor.')))],
+      () => { readers.voice = null; });
+    readers.voice = () => lines(textarea.value);
+    previewPhrases(textarea, output);
+    triggers.append(card);
+    return textarea;
   }
-  if (call.tool === 'device_status') {
-    return `${label}: ${(call.args.devices || []).join(', ') || 'lista de dispositivos'}`;
+  function addTime(schedule = {at: '08:00', days: []}) {
+    const time = el('input', {type: 'time', value: schedule.at, 'aria-label': 'Hora', step: 60});
+    const chosen = new Set(schedule.days || []);
+    const summary = el('span', {class: 'hint'});
+    const refresh = () => { summary.textContent = daysText([...chosen]); };
+    const days = el('div', {class: 'days', role: 'group', 'aria-label': 'Días'}, DAYS.map(([n, letter, full]) =>
+      el('button', {type: 'button', title: full, 'aria-label': full, 'aria-pressed': String(chosen.has(n)), onclick: event => {
+        chosen.has(n) ? chosen.delete(n) : chosen.add(n);
+        event.currentTarget.setAttribute('aria-pressed', String(chosen.has(n)));
+        refresh();
+      }}, letter)));
+    refresh();
+    const read = () => ({at: time.value, days: [...chosen].sort()});
+    readers.times.add(read);
+    triggers.append(stepCard('time', 'A una hora', [el('div', {class: 'step-row'}, time, summary), days], () => readers.times.delete(read)));
   }
-  return `${label} (${call.clause})`;
-}
+  function addDeviceTrigger(trigger = {device: deviceNames()[0] || '', on: true}) {
+    const device = deviceSelect(trigger.device);
+    const state = onOffSelect(trigger.on, ['se encienda', 'se apague']);
+    const read = () => ({device: device.value, on: state.value === 'on'});
+    readers.devices.add(read);
+    triggers.append(stepCard('device', 'Cuando un dispositivo cambie', el('div', {class: 'step-row'}, device, state), () => readers.devices.delete(read)));
+  }
+  if ((scene.phrases || []).length) addVoice(scene.phrases);
+  for (const schedule of scene.schedules || []) addTime(schedule);
+  for (const trigger of scene.device_triggers || []) addDeviceTrigger(trigger);
 
-$('try-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  const text = $('try-text').value.trim();
-  if (!text) return;
-  const out = $('try-result');
-  out.textContent = 'Probando…';
-  try {
-    const result = await api('POST', '/api/catalog/try', {text});
-    if (result.outcome === 'llm') out.replaceChildren('No es una orden: lo contestaría el modelo.');
-    else if (result.outcome === 'rejected') out.replaceChildren(el('strong', {}, 'No haría nada. '), result.reply);
-    else {
-      const items = result.calls.map(call => el('li', {}, describeCall(call)));
-      const unknown = result.unknown || [];
-      if (unknown.length) items.push(el('li', {}, `Después diría que no sabe lo que es ${unknown.map(n => `«${n}»`).join(', ')}`));
-      out.replaceChildren(el('ol', {}, items));
+  // -- Actions ("BMO hará")
+  function addDeviceAction(action = {device: deviceNames()[0] || '', on: true}) {
+    const device = deviceSelect(action.device);
+    const state = onOffSelect(action.on, ['Encender', 'Apagar']);
+    const read = () => ({device: device.value, on: state.value === 'on'});
+    readers.actions.add(read);
+    actions.append(stepCard('device', 'Dispositivo', el('div', {class: 'step-row'}, state, device), () => readers.actions.delete(read)));
+  }
+  function addSay(text = '') {
+    const input = el('input', {type: 'text', value: text, placeholder: '¡Buenas noches! Apago las luces.', 'aria-label': 'Lo que dirá BMO', maxlength: 300});
+    readers.say = () => input.value.trim();
+    actions.append(stepCard('say', 'BMO dirá', [input, el('span', {class: 'hint'}, 'Lo dice después de las acciones. Sin esto, la rutina va en silencio (suena el tilín si lo tienes activado).')], () => { readers.say = null; }));
+    return input;
+  }
+  for (const action of scene.actions) addDeviceAction(action);
+  if (scene.reply) addSay(scene.reply);
+
+  // -- Pickers
+  function picker(options, done) {
+    const box = el('div', {class: 'picker'});
+    for (const option of options) {
+      box.append(el('button', {type: 'button', disabled: option.disabled, onclick: () => { box.remove(); option.add(); done && done(); }},
+        icon(option.type),
+        el('strong', {}, option.label), el('small', {}, option.hint)));
     }
-  } catch (error) {
-    out.textContent = `Error: ${error.message}`;
+    box.append(el('button', {type: 'button', onclick: () => box.remove()}, el('strong', {}, 'Cancelar')));
+    return box;
   }
-});
+  const addTrigger = el('button', {type: 'button', class: 'add', onclick: () => {
+    if (addTrigger.nextElementSibling && addTrigger.nextElementSibling.classList.contains('picker')) return;
+    addTrigger.after(picker([
+      {type: 'voice', label: 'Voz', hint: readers.voice ? 'Ya tiene frases: añádelas en su tarjeta' : 'Cuando digas una frase', disabled: !!readers.voice,
+        add: () => addVoice().focus()},
+      {type: 'time', label: 'Hora', hint: 'A una hora y unos días', add: () => addTime()},
+      {type: 'device', label: 'Dispositivo', hint: 'Cuando se encienda o se apague', disabled: !deviceNames().length, add: () => addDeviceTrigger()},
+    ]));
+  }}, '+ Añadir disparador');
+  const addAction = el('button', {type: 'button', class: 'add', onclick: () => {
+    if (addAction.nextElementSibling && addAction.nextElementSibling.classList.contains('picker')) return;
+    addAction.after(picker([
+      {type: 'device', label: 'Dispositivo', hint: 'Encender o apagar', disabled: !deviceNames().length, add: () => addDeviceAction()},
+      {type: 'say', label: 'BMO dirá', hint: readers.say ? 'Ya tiene una respuesta' : 'Una frase al terminar', disabled: !!readers.say, add: () => addSay().focus()},
+    ]));
+  }}, '+ Añadir acción');
 
-load();
+  const aliases = el('input', {type: 'text', value: scene.aliases.join(', '), placeholder: 'noche, modo nocturno', 'aria-label': 'Otros nombres'});
+
+  function read() {
+    return {
+      name: name.value.trim(),
+      aliases: list(aliases.value),
+      phrases: readers.voice ? readers.voice() : [],
+      reply: readers.say ? (readers.say() || null) : null,
+      actions: [...readers.actions].map(r => r()),
+      schedules: [...readers.times].map(r => r()),
+      device_triggers: [...readers.devices].map(r => r()),
+      enabled: scene.enabled !== false,
+    };
+  }
+
+  async function save() {
+    const next = read();
+    if (!next.name) { setStatus('Ponle un nombre a la rutina.', true); name.focus(); return; }
+    if (!next.actions.length && !next.reply) { setStatus('Añade al menos una acción.', true); return; }
+    setStatus('Guardando…');
+    try {
+      data = await api('PUT', '/api/catalog/scenes', {previous: isNew ? null : scene.name, scene: next});
+      setStatus(`Rutina «${next.name}» guardada ✓`);
+      go('#/');
+    } catch (error) {
+      setStatus(`No se pudo guardar: ${error.message}`, true);
+    }
+  }
+
+  async function runNow() {
+    setStatus('Ejecutando…');
+    try {
+      const result = await api('POST', `/api/catalog/scenes/run?name=${encodeURIComponent(scene.name)}`);
+      setStatus(result.reply === '✓' ? 'Hecho ✓' : `BMO: ${result.reply}`);
+    } catch (error) {
+      setStatus(`No se pudo ejecutar: ${error.message}`, true);
+    }
+  }
+
+  async function remove() {
+    if (!confirm(`¿Borrar la rutina «${scene.name}»?`)) return;
+    try {
+      data = await api('DELETE', `/api/catalog/scenes?name=${encodeURIComponent(scene.name)}`);
+      setStatus(`Rutina «${scene.name}» borrada`);
+      go('#/');
+    } catch (error) {
+      setStatus(`No se pudo borrar: ${error.message}`, true);
+    }
+  }
+
+  app.replaceChildren(el('div', {class: 'editor'},
+    el('button', {type: 'button', class: 'back small', onclick: () => go('#/')}, '‹ Rutinas'),
+    el('h1', {}, name),
+    el('div', {class: 'block-title'}, el('h2', {class: 'dot dot-blue'}, 'Cuando ocurra esto')),
+    el('p', {class: 'hint'}, `Sin disparadores, se lanza diciendo «activa ${scene.name || 'nombre'}». Puedes añadir varios: basta con que ocurra uno.`),
+    triggers, addTrigger,
+    el('div', {class: 'block-title'}, el('h2', {class: 'dot dot-red'}, 'BMO hará')),
+    actions, addAction,
+    el('details', {class: 'more'}, el('summary', {}, 'Más opciones'),
+      el('div', {class: 'step-body', style: 'margin-top:.6rem'},
+        el('label', {}, 'Otros nombres para «activa …»', el('span', {class: 'hint'}, 'Separados por comas.')), aliases)),
+    el('div', {class: 'footer'},
+      el('button', {type: 'button', class: 'primary', onclick: save}, 'Guardar'),
+      isNew ? null : el('button', {type: 'button', onclick: runNow, title: 'Ejecuta la rutina guardada'}, '▶ Ejecutar ahora'),
+      el('span', {class: 'spacer'}),
+      isNew ? el('button', {type: 'button', onclick: () => go('#/')}, 'Cancelar')
+        : el('button', {type: 'button', class: 'danger', onclick: remove}, 'Borrar'))));
+  if (isNew) name.focus();
+}
+
+// ---- Routing --------------------------------------------------------------------
+function go(hash) {
+  if (location.hash === hash) route();
+  else location.hash = hash;
+}
+
+function route() {
+  const hash = location.hash || '#/';
+  if (hash === '#/nueva') return renderEditor(null);
+  if (hash.startsWith('#/editar/')) {
+    const name = decodeURIComponent(hash.slice('#/editar/'.length));
+    const scene = data.catalog.scenes.find(s => s.name === name);
+    if (scene) return renderEditor(scene);
+    setStatus(`No existe la rutina «${name}».`, true);
+  }
+  renderList();
+  window.scrollTo(0, 0);
+}
+
+window.addEventListener('hashchange', route);
+
+(async () => {
+  try {
+    data = await api('GET', '/api/catalog');
+    route();
+  } catch (error) {
+    setStatus('No se pudieron cargar las rutinas.', true);
+  }
+})();
 </script>
 <script src="/nav.js" defer></script>
 </body>

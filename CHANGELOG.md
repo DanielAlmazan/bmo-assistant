@@ -1,5 +1,68 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Rutinas al estilo Alexa
+
+`/rutinas` se rehace siguiendo el flujo de Alexa, con disparadores por hora
+y por dispositivo que se ejecutan solos.
+
+### Interfaz
+
+- **Lista:**
+  - buscador por nombre (y alias);
+  - filtros por tipo de disparador (Voz, Hora, Dispositivo, Sin disparador)
+    y por estancia (la de sus dispositivos);
+  - cada rutina con su icono, un resumen («A las 07:30, de lunes a
+    viernes») y un interruptor para activarla o desactivarla;
+  - botón «+» para crear una.
+- **Editor (`#/nueva`, `#/editar/<nombre>`):**
+  - empieza vacío;
+  - «Cuando ocurra esto» → «Añadir disparador»: Voz (frases con vista
+    previa), Hora (hora y días L–D) o Dispositivo (se enciende o se apaga).
+    Se pueden poner varios y basta con que ocurra uno;
+  - «BMO hará» → «Añadir acción»: Dispositivo (encender o apagar) o «BMO
+    dirá»;
+  - «Más opciones» con los alias, y botones Guardar, ▶ Ejecutar ahora y
+    Borrar.
+- Iconos en SVG, porque al Firefox de la Pi le faltan los emoji.
+- **Nueva página `/dispositivos`:** estancias, dispositivos y «Probar una
+  frase», que antes estaban en `/rutinas`. Tiene su entrada en el menú
+  lateral.
+
+### Motor
+
+- `Scene` gana tres campos:
+  - `enabled` (solo se guarda si es `false`, así que los ficheros viejos no
+    cambian);
+  - `schedules` (`HH:MM` y días ISO; sin días, todos los días);
+  - `device_triggers`.
+  - Se validan las horas, los días y que los dispositivos existan.
+- Nuevo `src/routines.rs`:
+  - un bucle que se despierta al empezar cada minuto;
+  - un oyente de `ZigbeeClient::subscribe_changes`, que solo avisa de
+    cambios reales (ni el primer estado ni las repeticiones);
+  - una rutina disparada por un dispositivo no se repite en 5 s, para que
+    dos rutinas no se lancen una a otra en bucle;
+  - las dos vías usan `commands::routine_plan`, igual que las frases.
+- Una rutina que se lanza sola solo habla si tiene respuesta propia, por el
+  altavoz de la Pi. Si no, va en silencio y sus fallos quedan en el log.
+- Una rutina desactivada ignora sus frases, horas y dispositivos, pero
+  «activa <nombre>» la sigue ejecutando.
+- API nueva:
+  - `PUT /api/catalog/scenes/enabled`;
+  - `POST /api/catalog/scenes/run?name=` (ejecuta la rutina y devuelve la
+    respuesta, sin hablar).
+
+### Prueba en la Pi
+
+Con una rutina temporal, borrada después (el `comandos.json` quedó igual que
+antes):
+
+- La hora programada se lanzó a las 02:10:00.
+- El dispositivo simulado por MQTT la lanzó, y el segundo cambio, 1 s
+  después, se ignoró por la pausa.
+- «Ejecutar ahora» respondió.
+- Capturas de la lista y del editor en móvil y escritorio, en tema oscuro.
+
 ## 2026-11-14 — Lo desconocido ya no cancela la orden
 
 Antes, un nombre desconocido cancelaba la frase entera. Ahora BMO hace lo

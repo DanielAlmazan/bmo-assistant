@@ -5,6 +5,7 @@ mod lipsync;
 mod llm;
 mod orchestrator;
 mod recording;
+mod routines;
 mod server;
 // Alert gating and detection thresholds are only consumed by the vision
 // runtime; builds without `hailo-vision` still need the store for the UI.
@@ -196,6 +197,11 @@ async fn main() -> anyhow::Result<()> {
     if let Some(ref d) = _domotics {
         *app_state.domotics.write().await = Some(std::sync::Arc::new(d.clone()));
     }
+    // Routines that run by themselves (time of day, device changes).
+    routines::spawn(
+        app_state.clone(),
+        config.audio.output_device.clone().unwrap_or_else(|| "hdmi_stereo".to_string()),
+    );
     let server = server::AppServer::new(config.server.clone(), app_state.clone());
     let telegram = telegram::TelegramBot::new(app_state.clone());
 

@@ -10,7 +10,7 @@ mod ewelink;
 mod zigbee2mqtt;
 
 pub use ewelink::EwelinkClient;
-pub use zigbee2mqtt::{Device as ZigbeeDevice, ZigbeeClient};
+pub use zigbee2mqtt::{Device as ZigbeeDevice, StateChange, ZigbeeClient};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -98,6 +98,15 @@ impl Domotics {
                 }))
                 .await
             }
+        }
+    }
+
+    /// On/off changes of Zigbee devices, for routines; `None` without
+    /// Zigbee.
+    pub fn subscribe_changes(&self) -> Option<tokio::sync::broadcast::Receiver<StateChange>> {
+        match self {
+            Self::Zigbee(z) | Self::Both { zigbee: z, .. } => Some(z.subscribe_changes()),
+            Self::Ewelink(_) => None,
         }
     }
 
