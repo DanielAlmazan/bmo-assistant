@@ -305,3 +305,24 @@ expect = "llm"
 [[case]]
 text = "Dime una cosa: enciende la entrada"
 expect = ["control_device luz pasillo=on"]
+
+# Varias órdenes en una frase, con y sin comas (Whisper no siempre las pone).
+[[case]]
+text = "Enciende el pasillo, la luz del despacho y apaga la luz del salón"
+expect = ["control_device luz pasillo=on", "control_device interruptor despacho=on", "control_device lampara=off tira led=off"]
+
+[[case]]
+text = "Enciende el pasillo la luz del despacho y apaga la luz del salón"
+expect = ["control_device interruptor despacho=on luz pasillo=on", "control_device lampara=off tira led=off"]
+
+[[case]]
+text = "enciende el pasillo y la luz del despacho y luego apaga la luz del salón"
+expect = ["control_device luz pasillo=on", "control_device interruptor despacho=on", "control_device lampara=off tira led=off"]
+
+[[case]]
+text = "Bimo enciende el pasillo, la luz del despacho y apaga la del salón."
+expect = ["control_device luz pasillo=on", "control_device interruptor despacho=on", "control_device lampara=off tira led=off"]
+
+[[case]]
+text = "enciende la luz del pasillo la lampara"
+expect = ["control_device luz pasillo=on lampara=on"]

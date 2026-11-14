@@ -441,8 +441,8 @@ impl ResolveContext {
 }
 
 /// Indices of `words` covering `phrase`: as a contiguous run, or else
-/// every non-stopword of the phrase somewhere in the clause. Words
-/// already claimed by a longer phrase are skipped.
+/// the non-stopwords of the phrase in the same order with only stopwords
+/// between them. Words already claimed by a longer phrase are skipped.
 fn find_words(words: &[&str], used: &[bool], phrase: &str) -> Option<Vec<usize>> {
     let parts: Vec<&str> = phrase.split(' ').filter(|w| !w.is_empty()).collect();
     if parts.is_empty() {
@@ -465,12 +465,28 @@ fn find_words(words: &[&str], used: &[bool], phrase: &str) -> Option<Vec<usize>>
     if meaningful.len() < 2 {
         return None;
     }
-    let mut span = Vec::new();
-    for part in meaningful {
-        let index = (0..words.len()).find(|&i| !used[i] && words[i] == part && !span.contains(&i))?;
-        span.push(index);
+    // In order, with only articles and "del" in between: "luz del salon"
+    // ~ "luz salon", but "el pasillo la luz del despacho" must not read
+    // "luz pasillo" out of the words around it.
+    'start: for start in 0..words.len() {
+        if used[start] || words[start] != meaningful[0] {
+            continue;
+        }
+        let mut span = vec![start];
+        let mut at = start;
+        for part in &meaningful[1..] {
+            at += 1;
+            while at < words.len() && NAME_STOPWORDS.contains(&words[at]) && words[at] != *part {
+                at += 1;
+            }
+            if at >= words.len() || used[at] || words[at] != *part {
+                continue 'start;
+            }
+            span.push(at);
+        }
+        return Some(span);
     }
-    Some(span)
+    None
 }
 
 /// A tool's answer for one clause.

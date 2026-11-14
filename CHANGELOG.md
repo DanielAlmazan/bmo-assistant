@@ -1,5 +1,33 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Varias órdenes en una frase sin comas
+
+«Enciende el pasillo la luz del despacho y apaga la luz del salón», sin la
+coma que Whisper a veces no pone, encendía todo el despacho, enchufes
+incluidos.
+
+### Causa
+
+Para entender «la luz del salón» como «luz salón», BMO aceptaba las palabras
+de un nombre en cualquier orden y en cualquier sitio del trozo. Así,
+«pasillo … luz» encajaba con el dispositivo «luz pasillo» y le quitaba la
+palabra «luz» a «la luz del despacho».
+
+### Cambios
+
+- `find_words` solo acepta ahora las palabras de un nombre en su orden, con
+  artículos o «del» entre medias: «luz del salón» sí, «pasillo la luz» no.
+- Cinco frases nuevas en el corpus, con y sin comas, con «luego» y con «la
+  del salón».
+
+### Pendiente
+
+- En la Pi solo se ha probado que las frases de siempre siguen resolviendo,
+  porque el catálogo real solo tiene el pasillo.
+- Si un trozo menciona algo conocido y algo desconocido sin coma entre ellos
+  («enciende el pasillo la lámpara del salón», sin lámpara en el catálogo),
+  lo desconocido se ignora en silencio. Ya pasaba antes.
+
 ## 2026-11-14 — «¡Mecachis!» cuando algo falla
 
 Las respuestas de error de las órdenes empiezan ahora con una exclamación al
