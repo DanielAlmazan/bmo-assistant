@@ -164,13 +164,27 @@ pub struct DeviceEntry {
     pub backend: Backend,
 }
 
-/// One step of a scene.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One step of a scene: one device, or every light / every plug.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SceneAction {
-    /// Zigbee2MQTT friendly name of the device.
+    /// Zigbee2MQTT friendly name of the device; empty when `all` is set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub device: String,
+    /// "Todas las luces" / "Todos los enchufes": every device of that
+    /// group when the routine runs, so devices added later are included.
+    /// Only [`DeviceKind::Light`] (lights, switches and untyped devices,
+    /// like "apaga las luces") and [`DeviceKind::Plug`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<DeviceKind>,
     /// Whether the scene turns it on (`true`) or off.
     pub on: bool,
+}
+
+impl SceneAction {
+    /// Switch one device.
+    pub fn device(device: impl Into<String>, on: bool) -> Self {
+        Self { device: device.into(), all: None, on }
+    }
 }
 
 /// "At this time" trigger of a routine.
@@ -437,6 +451,18 @@ impl Catalog {
                     )));
                 }
             }
+            for action in &scene.actions {
+                match action.all {
+                    Some(DeviceKind::Light | DeviceKind::Plug) if action.device.is_empty() => {}
+                    Some(_) => {
+                        return Err(invalid(format!("«{}»: solo se puede elegir todas las luces o todos los enchufes", scene.name)));
+                    }
+                    None if action.device.trim().is_empty() => {
+                        return Err(invalid(format!("«{}» tiene una acción sin dispositivo", scene.name)));
+                    }
+                    None => {}
+                }
+            }
             if scene.actions.len() > MAX_SCENE_ACTIONS {
                 return Err(invalid(format!("como mucho {MAX_SCENE_ACTIONS} acciones por escena")));
             }
@@ -457,7 +483,12 @@ impl Catalog {
                 }
             }
             if let Some(known) = known_devices {
-                let devices = scene.actions.iter().map(|a| &a.device).chain(scene.device_triggers.iter().map(|t| &t.device));
+                let devices = scene
+                    .actions
+                    .iter()
+                    .filter(|a| a.all.is_none())
+                    .map(|a| &a.device)
+                    .chain(scene.device_triggers.iter().map(|t| &t.device));
                 for device in devices {
                     if !known.iter().any(|name| name == device) {
                         return Err(invalid(format!(
@@ -623,7 +654,7 @@ impl CatalogStore {
                 return Ok(());
             }
             for scene in &mut catalog.scenes {
-                scene.actions.retain(|a| a.device != name);
+                scene.actions.retain(|a| a.all.is_some() || a.device != name);
                 scene.device_triggers.retain(|t| t.device != name);
             }
             catalog.scenes.retain(|s| !s.actions.is_empty() || s.reply.is_some());
@@ -841,7 +872,7 @@ mod tests {
         let scene = |device: &str| Scene {
             name: "modo noche".into(),
             aliases: vec!["noche".into()],
-            actions: vec![SceneAction { device: device.into(), on: false }],
+            actions: vec![SceneAction::device(device, false)],
             ..Scene::default()
         };
         let with = |scene: Scene| Catalog { scenes: vec![scene], ..Catalog::default() };
@@ -930,7 +961,7 @@ mod tests {
         store
             .upsert_scene(&live, None, Scene {
                 name: "calor".into(),
-                actions: vec![SceneAction { device: "ventilador".into(), on: true }],
+                actions: vec![SceneAction::device("ventilador", true)],
                 ..Scene::default()
             })
             .await
@@ -946,7 +977,7 @@ mod tests {
 
     #[test]
     fn routine_triggers_are_validated_and_disabled_ones_stay_quiet() {
-        let on = |device: &str| SceneAction { device: device.into(), on: true };
+        let on = |device: &str| SceneAction::device(device, true);
         let mut scene = Scene {
             name: "despertar".into(),
             phrases: vec!["buenos dias".into()],

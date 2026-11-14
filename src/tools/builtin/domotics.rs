@@ -496,7 +496,7 @@ mod tests {
                 devices: vec![DeviceEntry { name: "luz pasillo".into(), room: Some("pasillo".into()), ..DeviceEntry::default() }],
                 scenes: vec![Scene {
                     name: "modo noche".into(),
-                    actions: vec![SceneAction { device: "luz pasillo".into(), on: false }],
+                    actions: vec![SceneAction::device("luz pasillo", false)],
                     ..Scene::default()
                 }],
             },

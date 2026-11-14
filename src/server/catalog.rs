@@ -195,7 +195,7 @@ async fn put_scene(
             .scene
             .actions
             .into_iter()
-            .map(|a| SceneAction { device: a.device.trim().to_string(), on: a.on })
+            .map(|a| SceneAction { device: a.device.trim().to_string(), all: a.all, on: a.on })
             .collect(),
         enabled: body.scene.enabled,
         schedules: body

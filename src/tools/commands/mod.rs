@@ -638,14 +638,28 @@ pub fn resolve_trigger(registry: &ToolRegistry, ctx: &ResolveContext, message: &
 /// control tool.
 pub fn routine_plan(registry: &ToolRegistry, ctx: &ResolveContext, scene: &Scene, clause: &str) -> Option<Plan> {
     let tool = registry.get(CONTROL_TOOL)?;
+    // "Todas las luces" is resolved now, so it covers today's devices. A
+    // device named twice keeps its last order.
+    let names = ctx.device_names();
+    let mut steps: Vec<(String, bool)> = Vec::new();
+    for action in &scene.actions {
+        let devices = match action.all {
+            Some(DeviceKind::Light) => ctx.lights(&names),
+            Some(kind) => ctx.of_kind(&names, kind),
+            None => vec![action.device.clone()],
+        };
+        for device in devices {
+            steps.retain(|(d, _)| *d != device);
+            steps.push((device, action.on));
+        }
+    }
     let args = serde_json::json!({
-        "actions": scene
-            .actions
+        "actions": steps
             .iter()
-            .map(|a| serde_json::json!({
-                "device": a.device,
-                "on": a.on,
-                "backend": ctx.backend_of(&a.device),
+            .map(|(device, on)| serde_json::json!({
+                "device": device,
+                "on": on,
+                "backend": ctx.backend_of(device),
             }))
             .collect::<Vec<_>>(),
         "reply": scene.reply.clone().unwrap_or_else(|| format!("He activado «{}».", scene.name)),
@@ -870,7 +884,7 @@ mod tests {
                 scenes: vec![Scene {
                     name: "modo noche".into(),
                     aliases: vec!["buenas noches".into()],
-                    actions: vec![SceneAction { device: "lampara".into(), on: false }],
+                    actions: vec![SceneAction::device("lampara", false)],
                     ..Scene::default()
                 }],
             },
@@ -937,7 +951,7 @@ mod tests {
         };
         let typed = |name: &str, room: &str, kind: DeviceKind| DeviceEntry { kind: Some(kind), ..device(name, &[], room) };
         let room = |name: &str, aliases: &[&str]| Room { name: name.into(), aliases: aliases.iter().map(|a| a.to_string()).collect() };
-        let off = |device: &str| SceneAction { device: device.into(), on: false };
+        let off = |device: &str| SceneAction::device(device, false);
         let mut catalog = Catalog {
             rooms: vec![room("despacho", &["estudio"])],
             devices: vec![
@@ -1097,6 +1111,35 @@ mod tests {
         let reply = run(&routine).await;
         assert!(reply.starts_with("¡Soy BMO! ¡"), "{reply}");
         assert!(reply.ends_with("! No sé lo que es «nevera»."), "{reply}");
+    }
+
+    #[test]
+    fn routine_groups_expand_when_the_routine_runs() {
+        let registry = corpus_registry();
+        let ctx = corpus_ctx();
+        let scene = Scene {
+            name: "salir".into(),
+            actions: vec![
+                SceneAction { all: Some(DeviceKind::Light), on: false, ..SceneAction::default() },
+                SceneAction { all: Some(DeviceKind::Plug), on: false, ..SceneAction::default() },
+                // A later order for one device wins.
+                SceneAction::device("enchufe monitor", true),
+            ],
+            ..Scene::default()
+        };
+        let plan = routine_plan(&registry, &ctx, &scene, "prueba").expect("plan");
+        let args: serde_json::Value = serde_json::from_str(&plan.calls[0].args).expect("json");
+        let steps: Vec<String> = args["actions"]
+            .as_array()
+            .expect("actions")
+            .iter()
+            .map(|a| format!("{}={}", a["device"].as_str().unwrap_or("?"), if a["on"] == true { "on" } else { "off" }))
+            .collect();
+        assert!(steps.contains(&"lampara=off".to_string()), "{steps:?}");
+        assert!(steps.contains(&"interruptor despacho=off".to_string()), "{steps:?}");
+        assert!(steps.contains(&"enchufe impresora=off".to_string()), "{steps:?}");
+        assert_eq!(steps.last().map(String::as_str), Some("enchufe monitor=on"), "{steps:?}");
+        assert_eq!(steps.iter().filter(|s| s.starts_with("enchufe monitor")).count(), 1);
     }
 
     #[test]

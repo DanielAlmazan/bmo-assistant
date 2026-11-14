@@ -1,5 +1,58 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Rutinas con el mismo flujo que la app de Alexa
+
+El dueño mandó capturas de la app de Alexa: la primera versión «se parecía, pero
+no lo suficiente». `/rutinas` va ahora por pantallas, como Alexa.
+
+### Pantallas
+
+1. **Rutinas:**
+   - buscador y botón de filtro (tipo de evento y estancia);
+   - cada rutina con su icono, un resumen y un botón ▶ para ejecutarla;
+   - botón «+».
+2. **Nueva rutina:**
+   - nombre con «Cambiar nombre»;
+   - bloque **CUANDO** con «Añade un evento»;
+   - bloque **BMO HARÁ LO SIGUIENTE** con «Añade una acción»;
+   - botón Guardar abajo.
+   - Si la rutina ya existe, también lleva el interruptor «Activada»,
+     «Ejecutar ahora» y «Borrar rutina».
+3. **Cuando:** Voz · Horario · Hogar digital.
+   - **Cuando digo…:** «BMO, …» con «Añadir otra frase», la vista previa de
+     las variantes y ejemplos. Como en Alexa, la primera frase da nombre a
+     la rutina si no le has puesto uno.
+   - **Horario:** repetir (todos los días, de lunes a viernes, fines de
+     semana o días concretos) y la hora.
+   - **Hogar digital:** «Se encienda» o «Se apague» y el dispositivo,
+     agrupados en luces y enchufes.
+4. **Añadir:** Hogar digital · BMO dice.
+   - **Dispositivos:** Luces y Enchufes, con el número de cada uno.
+   - **Luces:** «Todas las luces» o «Elegir luces específicas», marcando
+     casillas.
+   - **Encendido:** Encender o Apagar.
+5. Los pasos se pueden tocar para editarlos y quitar con ⊖. El botón
+   «atrás» del navegador vuelve a la pantalla anterior.
+
+### Backend
+
+- `SceneAction.all` (`light` | `plug`) guarda «Todas las luces» y «Todos los
+  enchufes». Se resuelve al ejecutar (`commands::routine_plan`), así que
+  incluye los dispositivos añadidos después.
+  - Las luces son las mismas que en «apaga las luces»: luces, interruptores
+    y dispositivos sin tipo.
+  - Si un dispositivo aparece dos veces, manda su última orden.
+- `SceneAction::device(nombre, on)` para las acciones de un dispositivo
+  concreto.
+
+### Prueba
+
+- En la Pi, una rutina temporal con «todas las luces» y «todos los
+  enchufes» apagó `luz pasillo` (el único que hay) y después se borró. El
+  `comandos.json` quedó como estaba.
+- Capturas de cada pantalla en móvil, en tema oscuro, con un catálogo de
+  ejemplo.
+
 ## 2026-11-14 — Rutinas al estilo Alexa
 
 `/rutinas` se rehace siguiendo el flujo de Alexa, con disparadores por hora

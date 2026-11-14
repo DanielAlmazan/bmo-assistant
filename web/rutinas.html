@@ -6,61 +6,85 @@
   <title>BMO · Rutinas</title>
   <link rel="stylesheet" href="/theme.css">
   <style>
-    /* ---- List ---- */
-    .head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-    .fab { width: 3.2rem; height: 3.2rem; padding: 0; justify-content: center; font-size: 1.8rem; line-height: 1; flex: none;
-      background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; box-shadow: var(--bmo-shadow); }
-    .tools { display: flex; flex-direction: column; gap: .6rem; margin: .8rem 0 1rem; }
-    .tools input[type=search] { width: 100%; padding: .65rem .9rem; border-radius: 999px; }
-    .filters { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
-    .filter { padding: .3rem .8rem; font-size: .9rem; }
-    .filter[aria-pressed="true"] { background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; }
-    .filters select { margin-left: auto; padding: .3rem .6rem; border-radius: 999px; font-size: .9rem; }
-    @media (max-width: 520px) { .filters select { margin-left: 0; width: 100%; } }
-    .routine { display: flex; align-items: center; gap: .85rem; padding: .85rem 1rem; margin: .55rem 0; cursor: pointer;
-      background: var(--bmo-surface); border: 1px solid var(--bmo-line); border-radius: var(--bmo-radius); box-shadow: var(--bmo-shadow); }
-    .routine:hover { border-color: var(--bmo-teal); }
-    .routine.off { opacity: .55; }
-    .routine-text { flex: 1; min-width: 0; }
-    .routine-text strong { display: block; font-size: 1.04rem; }
-    .routine-text span { display: block; color: var(--bmo-muted); font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .icon { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; flex: none; border-radius: 14px; font-size: 1.25rem;
-      background: color-mix(in srgb, var(--c, var(--bmo-teal)) 22%, transparent); color: var(--c, var(--bmo-teal)); }
-    .t-voice { --c: var(--bmo-blue); } .t-time { --c: var(--bmo-yellow); } .t-device { --c: var(--bmo-green); } .t-none { --c: var(--bmo-muted); }
-    .t-say { --c: var(--bmo-red); }
-    .empty { color: var(--bmo-muted); font-style: italic; padding: 1rem 0; }
+    main { margin-top: .6rem; }
+    /* Screen header: left action, centred title, right action (Alexa style). */
+    .bar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: .5rem; min-height: 2.8rem; margin-bottom: .6rem; }
+    .bar h1 { font-size: 1.12rem; margin: 0; text-align: center; }
+    .bar .left { justify-self: start; } .bar .right { justify-self: end; }
+    .link { background: none; border: 0; padding: .4rem .2rem; color: var(--bmo-teal); font-weight: 600; border-radius: 8px; }
+    .link:hover { text-decoration: underline; }
+    .link:disabled { color: var(--bmo-muted); text-decoration: none; }
+    .iconbtn { background: none; border: 0; padding: .35rem; color: var(--bmo-text); border-radius: 10px; }
+    .iconbtn svg { width: 24px; height: 24px; }
+    .fab { width: 2.7rem; height: 2.7rem; padding: 0; justify-content: center; background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; }
+    .fab svg { width: 24px; height: 24px; }
 
-    /* ---- Editor ---- */
-    .back { padding: .35rem .8rem .35rem .6rem; margin-bottom: .6rem; }
-    .editor h1 input { font: inherit; width: 100%; background: transparent; border: 0; border-bottom: 2px solid var(--bmo-line); border-radius: 0; padding: .2rem 0; color: var(--bmo-text); }
-    .editor h1 input:focus { border-bottom-color: var(--bmo-teal); }
-    .block-title { display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin: 1.4rem 0 .5rem; }
-    .block-title h2 { margin: 0; }
-    .step { display: flex; gap: .75rem; align-items: flex-start; padding: .8rem .9rem; margin: .5rem 0;
-      background: var(--bmo-surface); border: 1px solid var(--bmo-line); border-radius: var(--bmo-radius); }
-    .step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .45rem; }
-    .step-body > strong { font-size: .95rem; }
-    .step-row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
-    .step-row select, .step-row input[type=text] { flex: 1; min-width: 9rem; }
-    .step .remove { padding: .25rem .55rem; flex: none; }
-    .days { display: flex; gap: .3rem; flex-wrap: wrap; }
-    .days button { width: 2.3rem; height: 2.3rem; padding: 0; justify-content: center; font-size: .9rem; }
+    /* Rows */
+    .rows { display: flex; flex-direction: column; }
+    .row-btn { display: flex; align-items: center; gap: .85rem; width: 100%; text-align: left; padding: .85rem .9rem; border-radius: 0;
+      background: transparent; border: 0; border-bottom: 1px solid var(--bmo-line); color: var(--bmo-text); }
+    .row-btn:hover { background: var(--bmo-surface-2); }
+    .row-btn:active { transform: none; }
+    .row-btn .grow { flex: 1; min-width: 0; }
+    .row-btn .grow small { display: block; color: var(--bmo-muted); font-size: .84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lead-icon { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; flex: none; border-radius: 12px; background: var(--bmo-surface-2); }
+    .lead-icon svg { width: 22px; height: 22px; color: var(--c, var(--bmo-teal)); }
+    .t-voice { --c: var(--bmo-blue); } .t-time { --c: var(--bmo-yellow); } .t-device, .t-light { --c: var(--bmo-green); }
+    .t-say { --c: var(--bmo-red); } .t-plug { --c: var(--bmo-teal); } .t-none { --c: var(--bmo-muted); }
+    .chev svg { width: 18px; height: 18px; color: var(--bmo-muted); }
+
+    /* Routine list */
+    .routine { background: var(--bmo-surface); border: 1px solid var(--bmo-line); border-radius: var(--bmo-radius); margin: .5rem 0; display: flex; align-items: center; }
+    .routine .row-btn { border: 0; border-radius: var(--bmo-radius); flex: 1; min-width: 0; }
+    .filters[hidden] { display: none; }
+    .routine.off .grow strong { color: var(--bmo-muted); }
+    .tag { font-size: .72rem; padding: .05rem .45rem; border-radius: 999px; border: 1px solid var(--bmo-line); color: var(--bmo-muted); margin-left: .4rem; vertical-align: .1em; font-weight: 400; }
+    .play { margin-right: .7rem; width: 2.3rem; height: 2.3rem; padding: 0; justify-content: center; flex: none; color: var(--bmo-teal); }
+    .play svg { width: 18px; height: 18px; }
+    .search { display: flex; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+    .search input { flex: 1; border-radius: 999px; padding: .6rem .9rem; }
+    .search .iconbtn[aria-pressed="true"] { color: var(--bmo-teal); background: var(--bmo-surface-2); }
+    .filters { display: flex; flex-wrap: wrap; gap: .4rem; margin: .3rem 0 .8rem; }
+    .filters button[aria-pressed="true"] { background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; }
+    .filters select { border-radius: 999px; }
+    .count { color: var(--bmo-muted); font-size: .85rem; margin: .2rem .2rem .4rem; }
+
+    /* Routine editor */
+    .name-row { display: flex; align-items: center; justify-content: space-between; gap: .8rem; margin: .4rem 0 1rem; }
+    .name-row strong { font-size: 1.25rem; overflow-wrap: anywhere; }
+    .panel { background: var(--bmo-surface); border: 1px solid var(--bmo-line); border-radius: var(--bmo-radius-sm); overflow: hidden; margin-bottom: 1rem; }
+    .panel-head { background: var(--bmo-surface-2); padding: .45rem .9rem; font-size: .78rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--bmo-muted); }
+    .item { display: flex; align-items: center; gap: .3rem; border-bottom: 1px solid var(--bmo-line); }
+    .item .row-btn { border: 0; }
+    .item .minus { flex: none; margin-right: .5rem; color: var(--bmo-red); }
+    .add-link { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: .85rem .9rem; background: none; border: 0; border-radius: 0; color: var(--bmo-teal); font-weight: 600; }
+    .add-link svg { width: 22px; height: 22px; }
+    .add-link:hover { background: var(--bmo-surface-2); }
+    .save { width: 100%; justify-content: center; padding: .8rem; font-size: 1.02rem; }
+    .bottom { position: sticky; bottom: 0; padding: .8rem 0; background: var(--bmo-bg); }
+    .danger-link { color: var(--bmo-red); }
+
+    /* Form screens */
+    .field { display: flex; flex-direction: column; gap: .3rem; margin: .6rem 0; }
+    .field label, .section-label { color: var(--bmo-muted); font-size: .85rem; }
+    .section-label { margin: 1.1rem 0 .3rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; font-size: .76rem; }
+    .phrase { flex-direction: row; gap: .4rem; align-items: center; }
+    .phrase span { color: var(--bmo-muted); }
+    .phrase input { flex: 1; }
+    .examples { margin-top: 1.4rem; color: var(--bmo-muted); font-size: .88rem; }
+    .examples strong { display: block; font-size: .76rem; letter-spacing: .05em; text-transform: uppercase; margin-bottom: .3rem; }
+    .check-row { display: flex; align-items: center; gap: .85rem; padding: .8rem .2rem; border-bottom: 1px solid var(--bmo-line); cursor: pointer; }
+    .check-row .grow { flex: 1; min-width: 0; }
+    .check-row .grow small { display: block; color: var(--bmo-muted); font-size: .84rem; }
+    .check-row input[type=checkbox], .check-row input[type=radio] { width: 1.3rem; height: 1.3rem; accent-color: var(--bmo-teal-strong); flex: none; }
+    .check-row.disabled { opacity: .5; cursor: default; }
+    .days { display: flex; gap: .3rem; flex-wrap: wrap; margin: .5rem 0; }
+    .days button { width: 2.4rem; height: 2.4rem; padding: 0; justify-content: center; }
     .days button[aria-pressed="true"] { background: var(--bmo-yellow); border-color: var(--bmo-yellow); color: #2a2205; font-weight: 700; }
-    .add { width: 100%; justify-content: center; border-style: dashed; color: var(--bmo-teal); background: transparent; padding: .7rem; }
-    .picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .5rem; margin: .5rem 0;
-      padding: .7rem; border-radius: var(--bmo-radius); background: var(--bmo-surface-2); border: 1px solid var(--bmo-line); }
-    .picker button { flex-direction: column; align-items: flex-start; gap: .25rem; border-radius: var(--bmo-radius-sm); padding: .7rem .8rem; text-align: left; }
-    .picker button small { color: var(--bmo-muted); }
-    .picker .icon { width: 2.2rem; height: 2.2rem; font-size: 1.05rem; }
-    .expansions { font-size: .85rem; }
+    .note { color: var(--bmo-muted); font-size: .86rem; margin-top: 1rem; }
+    .expansions { font-size: .84rem; color: var(--bmo-muted); }
     .expansions.error { color: var(--bmo-red); }
-    details.more { margin-top: 1.2rem; }
-    details.more summary { cursor: pointer; color: var(--bmo-teal); }
-    details.help { color: var(--bmo-muted); font-size: .88rem; }
-    details.help summary { cursor: pointer; color: var(--bmo-teal); }
-    details.help ul { margin: .3rem 0; padding-left: 1.2rem; }
-    .footer { position: sticky; bottom: 0; display: flex; gap: .5rem; flex-wrap: wrap; padding: .8rem 0; margin-top: 1rem; background: var(--bmo-bg); border-top: 1px solid var(--bmo-line); }
-    .footer .spacer { flex: 1; }
+    .empty { color: var(--bmo-muted); font-style: italic; padding: 1rem .2rem; }
     #status:empty { display: none; }
   </style>
 </head>
@@ -69,45 +93,27 @@
 <p id="status" class="status" role="status" style="width:min(100% - 32px,760px);margin:0 auto 1rem"></p>
 
 <script>
+// Routines, following the Alexa app's flow: list → routine (Cuando / BMO
+// hará lo siguiente) → one screen per step (event type, phrases, time,
+// device category, devices, on/off). Screens are a stack; the browser's
+// back button pops it.
 const $ = id => document.getElementById(id);
 const DAYS = [[1, 'L', 'lunes'], [2, 'M', 'martes'], [3, 'X', 'miércoles'], [4, 'J', 'jueves'], [5, 'V', 'viernes'], [6, 'S', 'sábado'], [7, 'D', 'domingo']];
-// Line icons (inline SVG: emoji fonts are missing on the Pi's browser).
-const svg = paths => {
-  const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  node.setAttribute('viewBox', '0 0 24 24');
-  node.setAttribute('width', '22');
-  node.setAttribute('height', '22');
-  node.setAttribute('fill', 'none');
-  node.setAttribute('stroke', 'currentColor');
-  node.setAttribute('stroke-width', '2');
-  node.setAttribute('stroke-linecap', 'round');
-  node.setAttribute('stroke-linejoin', 'round');
-  node.innerHTML = paths;
-  return node;
-};
-const ICONS = {
-  voice: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/>',
-  time: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  device: '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V18h6v-1.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/>',
-  say: '<path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.9-.9L3 20l1.1-4.4A8.4 8.4 0 0 1 3 11.5 8.5 8.5 0 0 1 12 3a8.5 8.5 0 0 1 9 8.5z"/>',
-  none: '<path d="m8 5 11 7-11 7z"/>',
-};
-const icon = (type, extra = '') => el('span', {class: `icon t-${type}${extra}`, 'aria-hidden': 'true'}, svg(ICONS[type]));
-const TYPES = {
-  voice: {label: 'Voz', hint: 'Cuando digas una frase'},
-  time: {label: 'Hora', hint: 'A una hora concreta'},
-  device: {label: 'Dispositivo', hint: 'Cuando se encienda o se apague'},
-  none: {label: 'Sin disparador', hint: ''},
+const GROUPS = {
+  light: {title: 'Luces', all: 'Todas las luces', pick: 'Elegir luces específicas', allHint: 'Incluye interruptores y las que añadas más adelante'},
+  plug: {title: 'Enchufes', all: 'Todos los enchufes', pick: 'Elegir enchufes específicos', allHint: 'Incluye los que añadas más adelante'},
 };
 let data = {catalog: {rooms: [], devices: [], scenes: []}, devices: []};
-const filters = {text: '', type: 'all', room: ''};
+let stack = [];        // screens: {id, ...params}
+let draft = null;      // routine being edited
+const filters = {text: '', type: 'all', room: '', open: false};
 
+// ---- Helpers ---------------------------------------------------------------------
 function setStatus(text, error = false) {
   $('status').textContent = text;
   $('status').className = error ? 'status error' : 'status';
 }
 
-// el('div', {class: 'x', onclick: f}, child, 'text', ...)
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
@@ -123,44 +129,100 @@ function el(tag, attrs = {}, ...children) {
   }
   return node;
 }
-const list = text => text.split(',').map(s => s.trim()).filter(Boolean);
-const lines = text => text.split('\n').map(s => s.trim()).filter(Boolean);
+
+const PATHS = {
+  voice: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/>',
+  time: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  device: '<path d="m3 11 9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-5h4v5"/>',
+  light: '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V18h6v-1.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/>',
+  plug: '<path d="M9 2v6M15 2v6"/><path d="M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
+  say: '<path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.9-.9L3 20l1.1-4.4A8.4 8.4 0 0 1 3 11.5 8.5 8.5 0 0 1 12 3a8.5 8.5 0 0 1 9 8.5z"/>',
+  none: '<path d="m8 5 11 7-11 7z"/>',
+  play: '<path d="m8 5 11 7-11 7z" fill="currentColor"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  chev: '<path d="m9 18 6-6-6-6"/>',
+  plus: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
+  minus: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+  add: '<path d="M12 5v14M5 12h14"/>',
+  filter: '<path d="M3 5h18l-7 8v6l-4-2v-4z"/>',
+};
+function svg(name) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [k, v] of Object.entries({viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true'})) node.setAttribute(k, v);
+  node.innerHTML = PATHS[name];
+  return node;
+}
+const leadIcon = type => el('span', {class: `lead-icon t-${type}`}, svg(type));
+
 const norm = text => text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const plainPhrase = pattern => pattern.replace(/\[[^\]]*\]/g, '').replace(/\(([^|)]*)[^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
+const capital = text => text ? text[0].toUpperCase() + text.slice(1) : text;
+const joinNames = names => names.length <= 1 ? (names[0] || '') : `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
 
 async function api(method, url, body) {
   const response = await fetch(url, {
-    method,
-    headers: body ? {'Content-Type': 'application/json'} : {},
-    body: body ? JSON.stringify(body) : undefined,
-    cache: 'no-store',
+    method, headers: body ? {'Content-Type': 'application/json'} : {},
+    body: body ? JSON.stringify(body) : undefined, cache: 'no-store',
   });
   if (!response.ok) throw new Error((await response.text()) || response.statusText);
   return response.json();
 }
 
-// Every device commands may use: Zigbee ones reported now plus the catalogue's.
+// ---- Devices -----------------------------------------------------------------------
 function deviceNames() {
   const names = new Set(data.devices.map(d => d.name));
   for (const entry of data.catalog.devices) names.add(entry.name);
   return [...names].sort((a, b) => a.localeCompare(b, 'es'));
 }
-const roomOf = device => (data.catalog.devices.find(d => d.name === device) || {}).room || null;
+const entryOf = name => data.catalog.devices.find(d => d.name === name) || {};
+// Same groups as the server: lights include switches and untyped devices.
+function groupOf(name) {
+  const kind = entryOf(name).kind;
+  if (kind === 'plug') return 'plug';
+  if (kind === 'other') return null;
+  return 'light';
+}
+const devicesIn = group => deviceNames().filter(name => groupOf(name) === group);
 
-// ---- What a routine is about ------------------------------------------------
-function triggerTypes(scene) {
-  const types = [];
-  if ((scene.phrases || []).length) types.push('voice');
-  if ((scene.schedules || []).length) types.push('time');
-  if ((scene.device_triggers || []).length) types.push('device');
-  return types.length ? types : ['none'];
+// ---- Routine <-> draft -----------------------------------------------------------
+function draftFrom(scene) {
+  const triggers = [];
+  if ((scene.phrases || []).length) triggers.push({type: 'voice', phrases: [...scene.phrases]});
+  for (const s of scene.schedules || []) triggers.push({type: 'time', at: s.at, days: [...(s.days || [])]});
+  for (const t of scene.device_triggers || []) triggers.push({type: 'device', device: t.device, on: t.on});
+  // Consecutive single-device orders of one group and state read as one
+  // step, like Alexa's "Lámpara y tira led · Apagar".
+  const actions = [];
+  for (const action of scene.actions || []) {
+    if (action.all) { actions.push({type: 'devices', group: action.all, all: true, devices: [], on: action.on}); continue; }
+    const group = groupOf(action.device) || 'light';
+    const last = actions[actions.length - 1];
+    if (last && last.type === 'devices' && !last.all && last.group === group && last.on === action.on) last.devices.push(action.device);
+    else actions.push({type: 'devices', group, all: false, devices: [action.device], on: action.on});
+  }
+  if (scene.reply) actions.push({type: 'say', text: scene.reply});
+  return {original: scene.name ? scene : null, name: scene.name || '', named: !!scene.name, aliases: [...(scene.aliases || [])],
+    enabled: scene.enabled !== false, triggers, actions};
 }
 
-function routineRooms(scene) {
-  const devices = [...scene.actions.map(a => a.device), ...(scene.device_triggers || []).map(t => t.device)];
-  return new Set(devices.map(roomOf).filter(Boolean));
+function sceneFrom(d) {
+  const voice = d.triggers.find(t => t.type === 'voice');
+  const actions = [];
+  for (const a of d.actions.filter(a => a.type === 'devices')) {
+    if (a.all) actions.push({all: a.group, on: a.on});
+    else for (const device of a.devices) actions.push({device, on: a.on});
+  }
+  const say = d.actions.find(a => a.type === 'say');
+  return {
+    name: d.name.trim(), aliases: d.aliases, enabled: d.enabled,
+    phrases: voice ? voice.phrases : [],
+    schedules: d.triggers.filter(t => t.type === 'time').map(t => ({at: t.at, days: t.days})),
+    device_triggers: d.triggers.filter(t => t.type === 'device').map(t => ({device: t.device, on: t.on})),
+    actions, reply: say ? say.text : null,
+  };
 }
 
+// ---- Texts -----------------------------------------------------------------------------
 function daysText(days) {
   const set = [...new Set(days || [])].sort();
   if (!set.length || set.length === 7) return 'todos los días';
@@ -168,344 +230,398 @@ function daysText(days) {
   if (set.join() === '6,7') return 'los fines de semana';
   return set.map(d => DAYS[d - 1][2]).join(', ');
 }
-
-// The plainest phrase a pattern stands for: first option, no optional parts.
-const plainPhrase = pattern => pattern.replace(/\[[^\]]*\]/g, '').replace(/\(([^|)]*)[^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
-
-function triggerText(scene) {
-  const parts = [];
-  if ((scene.phrases || []).length) parts.push(`Cuando digas «${plainPhrase(scene.phrases[0])}»${scene.phrases.length > 1 ? ` y ${plural(scene.phrases.length - 1, 'frase más', 'frases más')}` : ''}`);
-  for (const s of scene.schedules || []) parts.push(`A las ${s.at}, ${daysText(s.days)}`);
-  for (const t of scene.device_triggers || []) parts.push(`Cuando «${t.device}» se ${t.on ? 'encienda' : 'apague'}`);
-  if (!parts.length) parts.push(`Al decir «activa ${scene.name}»`);
-  return parts.join(' · o ');
+function triggerText(t) {
+  if (t.type === 'voice') return `Cuando digas «BMO, ${t.phrases.map(plainPhrase).join('» o «BMO, ')}»`;
+  if (t.type === 'time') return `A las ${t.at}, ${daysText(t.days)}`;
+  return `Cuando ${t.device} se ${t.on ? 'encienda' : 'apague'}`;
+}
+function actionText(a) {
+  if (a.type === 'say') return [`BMO dice «${a.text}»`, ''];
+  const what = a.all ? GROUPS[a.group].all : capital(joinNames(a.devices));
+  return [what, a.on ? 'Encender' : 'Apagar'];
+}
+function sceneTypes(scene) {
+  const types = [];
+  if ((scene.phrases || []).length) types.push('voice');
+  if ((scene.schedules || []).length) types.push('time');
+  if ((scene.device_triggers || []).length) types.push('device');
+  return types.length ? types : ['none'];
+}
+function sceneRooms(scene) {
+  const names = [];
+  for (const a of scene.actions || []) names.push(...(a.all ? devicesIn(a.all) : [a.device]));
+  names.push(...(scene.device_triggers || []).map(t => t.device));
+  return new Set(names.map(n => entryOf(n).room).filter(Boolean));
+}
+function sceneSummary(scene) {
+  const d = draftFrom(scene);
+  if (!d.triggers.length) return `Al decir «activa ${scene.name}»`;
+  return triggerText(d.triggers[0]) + (d.triggers.length > 1 ? ` y ${d.triggers.length - 1} más` : '');
 }
 
-function actionText(scene) {
-  const parts = [];
-  if (scene.actions.length) parts.push(plural(scene.actions.length, 'acción', 'acciones'));
-  if (scene.reply) parts.push(`dice «${scene.reply}»`);
-  return parts.join(', ');
-}
-
-// ---- List -----------------------------------------------------------------------
-function matches(scene) {
-  if (filters.text) {
-    const text = norm(filters.text);
-    if (![scene.name, ...scene.aliases].some(name => norm(name).includes(text))) return false;
-  }
-  if (filters.type !== 'all' && !triggerTypes(scene).includes(filters.type)) return false;
-  if (filters.room && !routineRooms(scene).has(filters.room)) return false;
-  return true;
-}
-
-function renderList() {
-  document.title = 'BMO · Rutinas';
-  const app = $('app');
-  const search = el('input', {type: 'search', placeholder: 'Buscar rutina', value: filters.text, 'aria-label': 'Buscar rutina',
-    oninput: event => { filters.text = event.target.value; drawItems(); }});
-  const filterButtons = el('div', {class: 'filters', role: 'group', 'aria-label': 'Tipo de disparador'},
-    [['all', 'Todas'], ['voice', 'Voz'], ['time', 'Hora'], ['device', 'Dispositivo'], ['none', 'Sin disparador']].map(([type, label]) =>
-      el('button', {type: 'button', class: 'filter', 'aria-pressed': String(filters.type === type),
-        onclick: () => { filters.type = type; renderList(); }}, label)),
-    el('select', {'aria-label': 'Estancia', onchange: event => { filters.room = event.target.value; drawItems(); }},
-      el('option', {value: ''}, 'Todas las estancias'),
-      data.catalog.rooms.map(room => el('option', {value: room.name, selected: room.name === filters.room}, room.name))));
-  const items = el('div', {id: 'items'});
-  app.replaceChildren(
-    el('div', {class: 'head'},
-      el('h1', {}, 'Rutinas'),
-      el('button', {type: 'button', class: 'fab', title: 'Nueva rutina', 'aria-label': 'Nueva rutina', onclick: () => go('#/nueva')}, '+')),
-    el('p', {class: 'lead'}, 'Qué hace BMO cuando dices una frase, a una hora o cuando cambia un dispositivo. Toca una rutina para editarla.'),
-    el('div', {class: 'tools'}, search, filterButtons),
-    items);
-  drawItems();
-}
-
-function drawItems() {
-  const items = $('items');
-  if (!items) return;
-  const scenes = data.catalog.scenes.filter(matches);
-  items.replaceChildren();
-  if (!data.catalog.scenes.length) {
-    items.append(el('p', {class: 'empty'}, 'Aún no hay rutinas. Pulsa «+» para crear la primera.'));
-    return;
-  }
-  if (!scenes.length) items.append(el('p', {class: 'empty'}, 'Ninguna rutina coincide con la búsqueda.'));
-  for (const scene of scenes) {
-    const type = triggerTypes(scene)[0];
-    const toggle = el('input', {type: 'checkbox', checked: scene.enabled !== false, 'aria-label': `Activar «${scene.name}»`,
-      onclick: event => event.stopPropagation(),
-      onchange: event => setEnabled(scene.name, event.target.checked)});
-    items.append(el('div', {class: `routine${scene.enabled === false ? ' off' : ''}`, role: 'button', tabindex: '0',
-      onclick: () => go(`#/editar/${encodeURIComponent(scene.name)}`),
-      onkeydown: event => { if (event.key === 'Enter') go(`#/editar/${encodeURIComponent(scene.name)}`); }},
-      icon(type),
-      el('div', {class: 'routine-text'},
-        el('strong', {}, scene.name),
-        el('span', {}, triggerText(scene)),
-        el('span', {}, actionText(scene))),
-      el('span', {class: 'switch', onclick: event => event.stopPropagation()}, toggle, el('span'))));
-  }
-}
-
-async function setEnabled(name, enabled) {
-  try {
-    data = await api('PUT', '/api/catalog/scenes/enabled', {name, enabled});
-    setStatus(enabled ? `«${name}» activada` : `«${name}» desactivada: sus disparadores no harán nada`);
-    drawItems();
-  } catch (error) {
-    setStatus(`No se pudo cambiar: ${error.message}`, true);
-    drawItems();
-  }
-}
-
-// ---- Editor ---------------------------------------------------------------------
-function deviceSelect(value) {
-  const select = el('select', {'aria-label': 'Dispositivo'});
-  const names = deviceNames();
-  if (value && !names.includes(value)) names.push(value);
-  for (const name of names) {
-    const room = roomOf(name);
-    select.append(el('option', {value: name, selected: name === value}, room ? `${name} · ${room}` : name));
-  }
-  return select;
-}
-
-function onOffSelect(on, words) {
-  return el('select', {'aria-label': 'Estado'},
-    el('option', {value: 'on', selected: on}, words[0]),
-    el('option', {value: 'off', selected: !on}, words[1]));
-}
-
-function stepCard(type, title, body, onRemove) {
-  const card = el('div', {class: 'step'},
-    icon(type),
-    el('div', {class: 'step-body'}, el('strong', {}, title), body),
-    el('button', {type: 'button', class: 'remove danger small', title: 'Quitar', 'aria-label': `Quitar ${title}`,
-      onclick: () => { card.remove(); onRemove && onRemove(); }}, '✕'));
-  return card;
-}
-
-// Show what the trigger patterns expand to, as the user types.
-function previewPhrases(textarea, output) {
-  let timer = null;
-  const run = async () => {
-    const patterns = lines(textarea.value);
-    if (!patterns.length) { output.replaceChildren(); return; }
-    try {
-      const all = [];
-      for (const pattern of patterns) all.push(...(await api('POST', '/api/catalog/expand', {pattern})).phrases);
-      output.className = 'expansions muted';
-      output.replaceChildren(`${plural(all.length, 'frase', 'frases')}: `, all.slice(0, 12).map(p => `«${p}»`).join(', '), all.length > 12 ? '…' : '');
-    } catch (error) {
-      output.className = 'expansions error';
-      output.textContent = error.message;
-    }
-  };
-  textarea.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 350); });
-  run();
-}
-
-function renderEditor(original) {
-  const isNew = !original;
-  setStatus('');
-  const scene = original || {name: '', aliases: [], phrases: [], reply: null, actions: [], schedules: [], device_triggers: [], enabled: true};
-  document.title = isNew ? 'BMO · Nueva rutina' : `BMO · ${scene.name}`;
-  const app = $('app');
-  const name = el('input', {type: 'text', value: scene.name, placeholder: 'Nombre de la rutina', 'aria-label': 'Nombre de la rutina', maxlength: 60});
-  const triggers = el('div');
-  const actions = el('div');
-  const readers = {voice: null, say: null, times: new Set(), devices: new Set(), actions: new Set()};
-
-  // -- Triggers ("Cuando ocurra esto")
-  function addVoice(phrases = []) {
-    const textarea = el('textarea', {rows: 2, placeholder: '(buenas noches|me voy a dormir) [bmo]', 'aria-label': 'Frases'});
-    textarea.value = phrases.join('\n');
-    const output = el('div', {class: 'expansions muted'});
-    const card = stepCard('voice', 'Cuando digas', [textarea, output,
-      el('details', {class: 'help'}, el('summary', {}, 'Cómo escribir frases'),
-        el('ul', {},
-          el('li', {}, 'Una frase por línea.'),
-          el('li', {}, el('code', {}, '(a|b)'), ': una de las opciones. ', el('code', {}, '(me voy|me marcho) a dormir')),
-          el('li', {}, el('code', {}, '[x]'), ': opcional. ', el('code', {}, 'buenas noches [bmo]')),
-          el('li', {}, 'Da igual mayúsculas, tildes y signos, y «oye BMO» o «por favor» alrededor.')))],
-      () => { readers.voice = null; });
-    readers.voice = () => lines(textarea.value);
-    previewPhrases(textarea, output);
-    triggers.append(card);
-    return textarea;
-  }
-  function addTime(schedule = {at: '08:00', days: []}) {
-    const time = el('input', {type: 'time', value: schedule.at, 'aria-label': 'Hora', step: 60});
-    const chosen = new Set(schedule.days || []);
-    const summary = el('span', {class: 'hint'});
-    const refresh = () => { summary.textContent = daysText([...chosen]); };
-    const days = el('div', {class: 'days', role: 'group', 'aria-label': 'Días'}, DAYS.map(([n, letter, full]) =>
-      el('button', {type: 'button', title: full, 'aria-label': full, 'aria-pressed': String(chosen.has(n)), onclick: event => {
-        chosen.has(n) ? chosen.delete(n) : chosen.add(n);
-        event.currentTarget.setAttribute('aria-pressed', String(chosen.has(n)));
-        refresh();
-      }}, letter)));
-    refresh();
-    const read = () => ({at: time.value, days: [...chosen].sort()});
-    readers.times.add(read);
-    triggers.append(stepCard('time', 'A una hora', [el('div', {class: 'step-row'}, time, summary), days], () => readers.times.delete(read)));
-  }
-  function addDeviceTrigger(trigger = {device: deviceNames()[0] || '', on: true}) {
-    const device = deviceSelect(trigger.device);
-    const state = onOffSelect(trigger.on, ['se encienda', 'se apague']);
-    const read = () => ({device: device.value, on: state.value === 'on'});
-    readers.devices.add(read);
-    triggers.append(stepCard('device', 'Cuando un dispositivo cambie', el('div', {class: 'step-row'}, device, state), () => readers.devices.delete(read)));
-  }
-  if ((scene.phrases || []).length) addVoice(scene.phrases);
-  for (const schedule of scene.schedules || []) addTime(schedule);
-  for (const trigger of scene.device_triggers || []) addDeviceTrigger(trigger);
-
-  // -- Actions ("BMO hará")
-  function addDeviceAction(action = {device: deviceNames()[0] || '', on: true}) {
-    const device = deviceSelect(action.device);
-    const state = onOffSelect(action.on, ['Encender', 'Apagar']);
-    const read = () => ({device: device.value, on: state.value === 'on'});
-    readers.actions.add(read);
-    actions.append(stepCard('device', 'Dispositivo', el('div', {class: 'step-row'}, state, device), () => readers.actions.delete(read)));
-  }
-  function addSay(text = '') {
-    const input = el('input', {type: 'text', value: text, placeholder: '¡Buenas noches! Apago las luces.', 'aria-label': 'Lo que dirá BMO', maxlength: 300});
-    readers.say = () => input.value.trim();
-    actions.append(stepCard('say', 'BMO dirá', [input, el('span', {class: 'hint'}, 'Lo dice después de las acciones. Sin esto, la rutina va en silencio (suena el tilín si lo tienes activado).')], () => { readers.say = null; }));
-    return input;
-  }
-  for (const action of scene.actions) addDeviceAction(action);
-  if (scene.reply) addSay(scene.reply);
-
-  // -- Pickers
-  function picker(options, done) {
-    const box = el('div', {class: 'picker'});
-    for (const option of options) {
-      box.append(el('button', {type: 'button', disabled: option.disabled, onclick: () => { box.remove(); option.add(); done && done(); }},
-        icon(option.type),
-        el('strong', {}, option.label), el('small', {}, option.hint)));
-    }
-    box.append(el('button', {type: 'button', onclick: () => box.remove()}, el('strong', {}, 'Cancelar')));
-    return box;
-  }
-  const addTrigger = el('button', {type: 'button', class: 'add', onclick: () => {
-    if (addTrigger.nextElementSibling && addTrigger.nextElementSibling.classList.contains('picker')) return;
-    addTrigger.after(picker([
-      {type: 'voice', label: 'Voz', hint: readers.voice ? 'Ya tiene frases: añádelas en su tarjeta' : 'Cuando digas una frase', disabled: !!readers.voice,
-        add: () => addVoice().focus()},
-      {type: 'time', label: 'Hora', hint: 'A una hora y unos días', add: () => addTime()},
-      {type: 'device', label: 'Dispositivo', hint: 'Cuando se encienda o se apague', disabled: !deviceNames().length, add: () => addDeviceTrigger()},
-    ]));
-  }}, '+ Añadir disparador');
-  const addAction = el('button', {type: 'button', class: 'add', onclick: () => {
-    if (addAction.nextElementSibling && addAction.nextElementSibling.classList.contains('picker')) return;
-    addAction.after(picker([
-      {type: 'device', label: 'Dispositivo', hint: 'Encender o apagar', disabled: !deviceNames().length, add: () => addDeviceAction()},
-      {type: 'say', label: 'BMO dirá', hint: readers.say ? 'Ya tiene una respuesta' : 'Una frase al terminar', disabled: !!readers.say, add: () => addSay().focus()},
-    ]));
-  }}, '+ Añadir acción');
-
-  const aliases = el('input', {type: 'text', value: scene.aliases.join(', '), placeholder: 'noche, modo nocturno', 'aria-label': 'Otros nombres'});
-
-  function read() {
-    return {
-      name: name.value.trim(),
-      aliases: list(aliases.value),
-      phrases: readers.voice ? readers.voice() : [],
-      reply: readers.say ? (readers.say() || null) : null,
-      actions: [...readers.actions].map(r => r()),
-      schedules: [...readers.times].map(r => r()),
-      device_triggers: [...readers.devices].map(r => r()),
-      enabled: scene.enabled !== false,
-    };
-  }
-
-  async function save() {
-    const next = read();
-    if (!next.name) { setStatus('Ponle un nombre a la rutina.', true); name.focus(); return; }
-    if (!next.actions.length && !next.reply) { setStatus('Añade al menos una acción.', true); return; }
-    setStatus('Guardando…');
-    try {
-      data = await api('PUT', '/api/catalog/scenes', {previous: isNew ? null : scene.name, scene: next});
-      setStatus(`Rutina «${next.name}» guardada ✓`);
-      go('#/');
-    } catch (error) {
-      setStatus(`No se pudo guardar: ${error.message}`, true);
-    }
-  }
-
-  async function runNow() {
-    setStatus('Ejecutando…');
-    try {
-      const result = await api('POST', `/api/catalog/scenes/run?name=${encodeURIComponent(scene.name)}`);
-      setStatus(result.reply === '✓' ? 'Hecho ✓' : `BMO: ${result.reply}`);
-    } catch (error) {
-      setStatus(`No se pudo ejecutar: ${error.message}`, true);
-    }
-  }
-
-  async function remove() {
-    if (!confirm(`¿Borrar la rutina «${scene.name}»?`)) return;
-    try {
-      data = await api('DELETE', `/api/catalog/scenes?name=${encodeURIComponent(scene.name)}`);
-      setStatus(`Rutina «${scene.name}» borrada`);
-      go('#/');
-    } catch (error) {
-      setStatus(`No se pudo borrar: ${error.message}`, true);
-    }
-  }
-
-  app.replaceChildren(el('div', {class: 'editor'},
-    el('button', {type: 'button', class: 'back small', onclick: () => go('#/')}, '‹ Rutinas'),
-    el('h1', {}, name),
-    el('div', {class: 'block-title'}, el('h2', {class: 'dot dot-blue'}, 'Cuando ocurra esto')),
-    el('p', {class: 'hint'}, `Sin disparadores, se lanza diciendo «activa ${scene.name || 'nombre'}». Puedes añadir varios: basta con que ocurra uno.`),
-    triggers, addTrigger,
-    el('div', {class: 'block-title'}, el('h2', {class: 'dot dot-red'}, 'BMO hará')),
-    actions, addAction,
-    el('details', {class: 'more'}, el('summary', {}, 'Más opciones'),
-      el('div', {class: 'step-body', style: 'margin-top:.6rem'},
-        el('label', {}, 'Otros nombres para «activa …»', el('span', {class: 'hint'}, 'Separados por comas.')), aliases)),
-    el('div', {class: 'footer'},
-      el('button', {type: 'button', class: 'primary', onclick: save}, 'Guardar'),
-      isNew ? null : el('button', {type: 'button', onclick: runNow, title: 'Ejecuta la rutina guardada'}, '▶ Ejecutar ahora'),
-      el('span', {class: 'spacer'}),
-      isNew ? el('button', {type: 'button', onclick: () => go('#/')}, 'Cancelar')
-        : el('button', {type: 'button', class: 'danger', onclick: remove}, 'Borrar'))));
-  if (isNew) name.focus();
-}
-
-// ---- Routing --------------------------------------------------------------------
-function go(hash) {
-  if (location.hash === hash) route();
-  else location.hash = hash;
-}
-
-function route() {
-  const hash = location.hash || '#/';
-  if (hash === '#/nueva') return renderEditor(null);
-  if (hash.startsWith('#/editar/')) {
-    const name = decodeURIComponent(hash.slice('#/editar/'.length));
-    const scene = data.catalog.scenes.find(s => s.name === name);
-    if (scene) return renderEditor(scene);
-    setStatus(`No existe la rutina «${name}».`, true);
-  }
-  renderList();
+// ---- Navigation ----------------------------------------------------------------------
+function push(screen) {
+  stack.push(screen);
+  history.pushState({depth: stack.length}, '');
+  render();
   window.scrollTo(0, 0);
 }
+function back(count = 1) {
+  if (count > 0) history.go(-count);   // popstate trims the stack and renders
+}
+function backTo(id) {
+  const index = stack.map(s => s.id).lastIndexOf(id);
+  back(stack.length - 1 - index);
+}
+window.addEventListener('popstate', event => {
+  const depth = (event.state && event.state.depth) || 1;
+  stack = stack.slice(0, Math.max(1, depth));
+  if (stack[stack.length - 1].id === 'list') draft = null;
+  render();
+});
 
-window.addEventListener('hashchange', route);
+function bar(left, title, right) {
+  return el('div', {class: 'bar'}, el('div', {class: 'left'}, left || ''), el('h1', {}, title), el('div', {class: 'right'}, right || ''));
+}
+const backButton = () => el('button', {type: 'button', class: 'iconbtn', 'aria-label': 'Atrás', onclick: () => back()}, svg('back'));
+const nextButton = (label, onclick, disabled = false) => el('button', {type: 'button', class: 'link', disabled, onclick}, label);
+
+function render() {
+  const screen = stack[stack.length - 1];
+  $('app').replaceChildren(...[SCREENS[screen.id](screen)].flat(Infinity).filter(Boolean));
+}
+
+// ---- Screens ---------------------------------------------------------------------------
+const SCREENS = {
+  // Your routines, with search and filters.
+  list() {
+    document.title = 'BMO · Rutinas';
+    const items = el('div');
+    const draw = () => {
+      const scenes = data.catalog.scenes.filter(scene => {
+        if (filters.text && ![scene.name, ...(scene.aliases || [])].some(n => norm(n).includes(norm(filters.text)))) return false;
+        if (filters.type !== 'all' && !sceneTypes(scene).includes(filters.type)) return false;
+        if (filters.room && !sceneRooms(scene).has(filters.room)) return false;
+        return true;
+      });
+      items.replaceChildren(
+        el('p', {class: 'count'}, `${scenes.length} ${scenes.length === 1 ? 'resultado' : 'resultados'}`),
+        ...(scenes.length ? [] : [el('p', {class: 'empty'}, data.catalog.scenes.length ? 'Ninguna rutina coincide.' : 'Aún no hay rutinas. Pulsa «+» para crear la primera.')]),
+        ...scenes.map(scene => el('div', {class: `routine${scene.enabled === false ? ' off' : ''}`},
+          el('button', {type: 'button', class: 'row-btn', onclick: () => { draft = draftFrom(scene); push({id: 'routine'}); }},
+            leadIcon(sceneTypes(scene)[0]),
+            el('span', {class: 'grow'}, el('strong', {}, scene.name, scene.enabled === false ? el('span', {class: 'tag'}, 'desactivada') : null),
+              el('small', {}, sceneSummary(scene)))),
+          el('button', {type: 'button', class: 'play', title: 'Ejecutar ahora', 'aria-label': `Ejecutar «${scene.name}»`, onclick: () => runNow(scene.name)}, svg('play')))));
+    };
+    const active = filters.type !== 'all' || !!filters.room;
+    const filterPanel = el('div', {class: 'filters', hidden: !filters.open},
+      [['all', 'Todas'], ['voice', 'Voz'], ['time', 'Horario'], ['device', 'Hogar digital'], ['none', 'Sin evento']].map(([type, label]) =>
+        el('button', {type: 'button', class: 'small', 'aria-pressed': String(filters.type === type), onclick: () => { filters.type = type; render(); }}, label)),
+      el('select', {'aria-label': 'Estancia', class: 'small', onchange: e => { filters.room = e.target.value; render(); }},
+        el('option', {value: ''}, 'Todas las estancias'),
+        data.catalog.rooms.map(r => el('option', {value: r.name, selected: r.name === filters.room}, r.name))));
+    draw();
+    return [
+      bar(null, 'Rutinas', el('button', {type: 'button', class: 'fab', title: 'Nueva rutina', 'aria-label': 'Nueva rutina',
+        onclick: () => { draft = draftFrom({}); push({id: 'routine'}); }}, svg('add'))),
+      el('div', {class: 'search'},
+        el('input', {type: 'search', placeholder: 'Buscar rutina', value: filters.text, 'aria-label': 'Buscar rutina',
+          oninput: e => { filters.text = e.target.value; draw(); }}),
+        el('button', {type: 'button', class: 'iconbtn', title: 'Filtrar', 'aria-label': 'Filtrar', 'aria-pressed': String(filters.open || active),
+          onclick: () => { filters.open = !filters.open; render(); }}, svg('filter'))),
+      filterPanel, items,
+    ];
+  },
+
+  // The routine: name, "Cuando", "BMO hará lo siguiente", save.
+  routine() {
+    const isNew = !draft.original;
+    document.title = isNew ? 'BMO · Nueva rutina' : `BMO · ${draft.original.name}`;
+    const removeRow = (list, index) => el('button', {type: 'button', class: 'iconbtn minus', 'aria-label': 'Quitar',
+      onclick: () => { list.splice(index, 1); render(); }}, svg('minus'));
+    const triggerRows = draft.triggers.map((t, i) => el('div', {class: 'item'},
+      el('button', {type: 'button', class: 'row-btn', onclick: () => push({id: t.type === 'voice' ? 'voice' : t.type === 'time' ? 'time' : 'trigger', index: i})},
+        leadIcon(t.type), el('span', {class: 'grow'}, triggerText(t))),
+      removeRow(draft.triggers, i)));
+    const actionRows = draft.actions.map((a, i) => {
+      const [what, how] = actionText(a);
+      const open = a.type === 'say' ? {id: 'say', index: i} : {id: 'pick', group: a.group, index: i};
+      return el('div', {class: 'item'},
+        el('button', {type: 'button', class: 'row-btn', onclick: () => push(open)},
+          leadIcon(a.type === 'say' ? 'say' : a.group), el('span', {class: 'grow'}, what, how ? el('small', {}, how) : null)),
+        removeRow(draft.actions, i));
+    });
+    return [
+      bar(isNew ? el('button', {type: 'button', class: 'link', onclick: () => back()}, 'Cancelar') : backButton(),
+        isNew ? 'Nueva rutina' : 'Editar rutina', null),
+      el('div', {class: 'name-row'}, el('strong', {}, draft.name || 'Nueva rutina'),
+        el('button', {type: 'button', class: 'link', onclick: () => push({id: 'rename'})}, 'Cambiar nombre')),
+      el('div', {class: 'panel'}, el('div', {class: 'panel-head'}, 'Cuando'), triggerRows,
+        el('button', {type: 'button', class: 'add-link', onclick: () => push({id: 'when'})}, draft.triggers.length ? 'Añade otro evento' : 'Añade un evento', svg('plus'))),
+      el('div', {class: 'panel'}, el('div', {class: 'panel-head'}, 'BMO hará lo siguiente'), actionRows,
+        el('button', {type: 'button', class: 'add-link', onclick: () => push({id: 'add'})}, 'Añade una acción', svg('plus'))),
+      draft.triggers.length ? null : el('p', {class: 'note'}, `Sin eventos, se lanza diciendo «activa ${draft.name || 'nombre de la rutina'}».`),
+      isNew ? null : el('div', {class: 'panel'},
+        el('label', {class: 'check-row', style: 'padding:.8rem .9rem'},
+          el('span', {class: 'grow'}, 'Activada', el('small', {}, 'Desactivada, ignora sus eventos («activa …» sigue funcionando).')),
+          el('span', {class: 'switch'}, el('input', {type: 'checkbox', checked: draft.enabled, onchange: e => { draft.enabled = e.target.checked; }}), el('span'))),
+        el('button', {type: 'button', class: 'add-link', onclick: () => runNow(draft.original.name)}, 'Ejecutar ahora', svg('play')),
+        el('button', {type: 'button', class: 'add-link danger-link', onclick: removeRoutine}, 'Borrar rutina', svg('minus'))),
+      el('div', {class: 'bottom'}, el('button', {type: 'button', class: 'primary save', disabled: !draft.actions.length, onclick: saveRoutine}, 'Guardar')),
+    ];
+  },
+
+  rename() {
+    const input = el('input', {type: 'text', value: draft.name, maxlength: 60, placeholder: 'Buenas noches', 'aria-label': 'Nombre de la rutina'});
+    const done = () => { draft.name = input.value.trim(); draft.named = !!draft.name; back(); };
+    setTimeout(() => input.focus(), 0);
+    return [bar(backButton(), 'Nombre de la rutina', nextButton('Hecho', done)),
+      el('div', {class: 'field'}, input, el('span', {class: 'hint'}, 'También sirve para lanzarla diciendo «activa …».')),
+      el('div', {class: 'field'}, el('label', {}, 'Otros nombres, separados por comas'),
+        el('input', {type: 'text', value: draft.aliases.join(', '), placeholder: 'modo noche, noche',
+          oninput: e => { draft.aliases = e.target.value.split(',').map(s => s.trim()).filter(Boolean); }}))];
+  },
+
+  // "Cuando": event types.
+  when() {
+    const voiceIndex = draft.triggers.findIndex(t => t.type === 'voice');
+    const option = (type, label, hint, screen) => el('button', {type: 'button', class: 'row-btn', onclick: () => push(screen)},
+      leadIcon(type), el('span', {class: 'grow'}, label, el('small', {}, hint)), el('span', {class: 'chev'}, svg('chev')));
+    return [bar(backButton(), 'Cuando', null),
+      el('p', {class: 'section-label'}, 'Selecciona un evento'),
+      el('div', {class: 'rows'},
+        option('voice', 'Voz', voiceIndex >= 0 ? 'Añade más frases a las que ya tiene' : 'Cuando digas una frase', {id: 'voice', index: voiceIndex}),
+        option('time', 'Horario', 'A una hora, unos días', {id: 'time', index: -1}),
+        option('device', 'Hogar digital', 'Cuando una luz o un enchufe se encienda o se apague', {id: 'trigger', index: -1}))];
+  },
+
+  // "Cuando digo…": phrases.
+  voice(screen) {
+    const existing = screen.index >= 0 ? draft.triggers[screen.index] : null;
+    if (!screen.phrases) screen.phrases = existing ? [...existing.phrases] : [''];
+    const phrases = screen.phrases;
+    const box = el('div');
+    const preview = el('div', {class: 'expansions'});
+    let timer = null;
+    const refresh = () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const patterns = phrases.map(p => p.trim()).filter(Boolean);
+        if (!patterns.some(p => /[()[\]|]/.test(p))) { preview.replaceChildren(); return; }
+        try {
+          const all = [];
+          for (const pattern of patterns) all.push(...(await api('POST', '/api/catalog/expand', {pattern})).phrases);
+          preview.className = 'expansions';
+          preview.textContent = `Responde a ${all.length} frases: ${all.slice(0, 10).map(p => `«${p}»`).join(', ')}${all.length > 10 ? '…' : ''}`;
+        } catch (error) { preview.className = 'expansions error'; preview.textContent = error.message; }
+      }, 350);
+    };
+    const draw = () => {
+      box.replaceChildren(...phrases.map((value, i) => el('div', {class: 'phrase field'},
+        el('span', {}, 'BMO,'),
+        el('input', {type: 'text', value, placeholder: i ? 'otra frase' : 'buenas noches', 'aria-label': `Frase ${i + 1}`, maxlength: 120,
+          oninput: e => { phrases[i] = e.target.value; refresh(); }}),
+        phrases.length > 1 ? el('button', {type: 'button', class: 'iconbtn minus', 'aria-label': 'Quitar frase', onclick: () => { phrases.splice(i, 1); draw(); refresh(); }}, svg('minus')) : null)));
+    };
+    draw();
+    refresh();
+    const next = () => {
+      const clean = phrases.map(p => p.trim()).filter(Boolean);
+      if (!clean.length) { setStatus('Escribe al menos una frase.', true); return; }
+      if (existing) existing.phrases = clean; else draft.triggers.unshift({type: 'voice', phrases: clean});
+      if (!draft.named) draft.name = capital(plainPhrase(clean[0]));
+      setStatus('');
+      backTo('routine');
+    };
+    setTimeout(() => { const input = box.querySelector('input'); if (input) input.focus(); }, 0);
+    return [bar(backButton(), 'Cuando digo…', nextButton('Siguiente', next)),
+      box,
+      el('button', {type: 'button', class: 'add-link', style: 'padding-left:0', onclick: () => { phrases.push(''); draw(); box.lastChild.querySelector('input').focus(); }}, 'Añadir otra frase', svg('plus')),
+      preview,
+      el('details', {class: 'note'}, el('summary', {}, 'Frases con variantes'),
+        el('p', {}, el('code', {}, '(a|b)'), ' es una de las opciones y ', el('code', {}, '[x]'), ' es opcional: ',
+          el('code', {}, '(me voy|me marcho) a dormir [ya]'), '. Da igual mayúsculas, tildes y «por favor» alrededor.')),
+      el('div', {class: 'examples'}, el('strong', {}, 'Ejemplos'), '«Buenas noches» · «Me voy a dormir» · «Hora de trabajar»')];
+  },
+
+  // "Horario": repeat + time.
+  time(screen) {
+    const existing = screen.index >= 0 ? draft.triggers[screen.index] : null;
+    if (!screen.value) screen.value = existing ? {at: existing.at, days: [...existing.days]} : {at: '08:00', days: []};
+    const value = screen.value;
+    const presets = [['every', 'Todos los días', []], ['week', 'De lunes a viernes', [1, 2, 3, 4, 5]], ['weekend', 'Fines de semana', [6, 7]], ['custom', 'Días concretos', null]];
+    const same = (a, b) => [...a].sort().join() === [...b].sort().join();
+    if (!screen.mode) screen.mode = (presets.find(([, , days]) => days && same(days, value.days)) || ['custom'])[0];
+    const next = () => {
+      if (!/^\d{2}:\d{2}$/.test(value.at)) { setStatus('Elige una hora.', true); return; }
+      if (screen.mode === 'custom' && !value.days.length) { setStatus('Elige al menos un día.', true); return; }
+      const trigger = {type: 'time', at: value.at, days: value.days};
+      if (existing) Object.assign(existing, trigger); else draft.triggers.push(trigger);
+      setStatus('');
+      backTo('routine');
+    };
+    return [bar(backButton(), 'Horario', nextButton('Siguiente', next)),
+      el('p', {class: 'section-label'}, 'Repetir'),
+      presets.map(([id, label, days]) => el('label', {class: 'check-row'},
+        el('span', {class: 'grow'}, label),
+        el('input', {type: 'radio', name: 'repeat', checked: screen.mode === id, onchange: () => { screen.mode = id; if (days) value.days = [...days]; render(); }}))),
+      screen.mode !== 'custom' ? null : el('div', {class: 'days', role: 'group', 'aria-label': 'Días'}, DAYS.map(([n, letter, full]) =>
+        el('button', {type: 'button', title: full, 'aria-label': full, 'aria-pressed': String(value.days.includes(n)), onclick: () => {
+          value.days = value.days.includes(n) ? value.days.filter(d => d !== n) : [...value.days, n].sort();
+          render();
+        }}, letter))),
+      el('p', {class: 'section-label'}, 'A las'),
+      el('input', {type: 'time', value: value.at, step: 60, 'aria-label': 'Hora', oninput: e => { value.at = e.target.value; }})];
+  },
+
+  // "Hogar digital" as an event: which device, and on or off.
+  trigger(screen) {
+    const existing = screen.index >= 0 ? draft.triggers[screen.index] : null;
+    if (!screen.value) screen.value = existing ? {device: existing.device, on: existing.on} : {device: '', on: true};
+    const value = screen.value;
+    const next = () => {
+      if (!value.device) { setStatus('Elige un dispositivo.', true); return; }
+      const trigger = {type: 'device', device: value.device, on: value.on};
+      if (existing) Object.assign(existing, trigger); else draft.triggers.push(trigger);
+      setStatus('');
+      backTo('routine');
+    };
+    const groups = ['light', 'plug'].filter(group => devicesIn(group).length);
+    return [bar(backButton(), 'Hogar digital', nextButton('Siguiente', next)),
+      el('p', {class: 'section-label'}, 'Cuando…'),
+      [['on', 'Se encienda'], ['off', 'Se apague']].map(([id, label]) => el('label', {class: 'check-row'},
+        el('span', {class: 'grow'}, label),
+        el('input', {type: 'radio', name: 'state', checked: value.on === (id === 'on'), onchange: () => { value.on = id === 'on'; }}))),
+      groups.length ? groups.map(group => [el('p', {class: 'section-label'}, GROUPS[group].title), devicesIn(group).map(name => el('label', {class: 'check-row'},
+        leadIcon(group), el('span', {class: 'grow'}, name, entryOf(name).room ? el('small', {}, entryOf(name).room) : null),
+        el('input', {type: 'radio', name: 'device', checked: value.device === name, onchange: () => { value.device = name; }})))])
+        : el('p', {class: 'empty'}, 'No hay luces ni enchufes todavía.')];
+  },
+
+  // "Añadir": action types.
+  add() {
+    const hasSay = draft.actions.some(a => a.type === 'say');
+    const option = (type, label, hint, screen, disabled) => el('button', {type: 'button', class: 'row-btn', disabled, onclick: () => push(screen)},
+      leadIcon(type), el('span', {class: 'grow'}, label, el('small', {}, hint)), el('span', {class: 'chev'}, svg('chev')));
+    return [bar(backButton(), 'Añadir', null),
+      el('div', {class: 'rows'},
+        option('device', 'Hogar digital', 'Encender o apagar luces y enchufes', {id: 'categories'}),
+        option('say', 'BMO dice', hasSay ? 'Esta rutina ya dice algo' : 'Una frase al terminar', {id: 'say', index: -1}, hasSay))];
+  },
+
+  // "Dispositivos": categories.
+  categories() {
+    return [bar(backButton(), 'Dispositivos', null),
+      el('div', {class: 'rows'}, ['light', 'plug'].map(group => {
+        const count = devicesIn(group).length;
+        return el('button', {type: 'button', class: 'row-btn', disabled: !count, onclick: () => push({id: 'pick', group, index: -1})},
+          leadIcon(group), el('span', {class: 'grow'}, GROUPS[group].title, el('small', {}, count ? `${count} ${count === 1 ? 'dispositivo' : 'dispositivos'}` : 'Ninguno todavía')),
+          el('span', {class: 'chev'}, svg('chev')));
+      }))];
+  },
+
+  // "Luces" / "Enchufes": all, or some.
+  pick(screen) {
+    const g = GROUPS[screen.group];
+    if (!screen.value) {
+      const existing = screen.index >= 0 ? draft.actions[screen.index] : null;
+      screen.value = existing ? {all: existing.all, devices: [...existing.devices], on: existing.on} : {all: false, devices: [], on: true};
+    }
+    const value = screen.value;
+    const ready = value.all || value.devices.length > 0;
+    const row = (label, hint, checked, disabled, onchange) => el('label', {class: `check-row${disabled ? ' disabled' : ''}`},
+      leadIcon(screen.group), el('span', {class: 'grow'}, label, hint ? el('small', {}, hint) : null),
+      el('input', {type: 'checkbox', checked, disabled, onchange}));
+    return [bar(backButton(), g.title, nextButton('Siguiente', () => push({id: 'state', group: screen.group, index: screen.index, value}), !ready)),
+      row(g.all, g.allHint, value.all, false, e => { value.all = e.target.checked; render(); }),
+      el('p', {class: 'section-label'}, g.pick),
+      devicesIn(screen.group).map(name => row(name, entryOf(name).room, value.all || value.devices.includes(name), value.all, e => {
+        value.devices = e.target.checked ? [...value.devices, name] : value.devices.filter(n => n !== name);
+        render();
+      }))];
+  },
+
+  // On or off for the chosen devices.
+  state(screen) {
+    const g = GROUPS[screen.group];
+    const value = screen.value;
+    const done = () => {
+      const devices = value.all ? [] : deviceNames().filter(n => value.devices.includes(n));
+      const action = {type: 'devices', group: screen.group, all: value.all, devices, on: value.on};
+      if (screen.index >= 0) draft.actions[screen.index] = action; else draft.actions.push(action);
+      backTo('routine');
+    };
+    return [bar(backButton(), g.title, nextButton('Siguiente', done)),
+      el('p', {class: 'section-label'}, 'Encendido'),
+      [['on', 'Encender'], ['off', 'Apagar']].map(([id, label]) => el('label', {class: 'check-row'},
+        el('span', {class: 'grow'}, label),
+        el('input', {type: 'radio', name: 'on', checked: value.on === (id === 'on'), onchange: () => { value.on = id === 'on'; }}))),
+      el('p', {class: 'note'}, 'El brillo y el color llegarán más adelante.')];
+  },
+
+  // "BMO dice".
+  say(screen) {
+    const existing = screen.index >= 0 ? draft.actions[screen.index] : null;
+    const input = el('textarea', {rows: 3, maxlength: 300, placeholder: '¡Buenas noches! Apago las luces.', 'aria-label': 'Lo que dirá BMO'});
+    input.value = existing ? existing.text : '';
+    const next = () => {
+      const text = input.value.trim();
+      if (!text) { setStatus('Escribe lo que dirá BMO.', true); return; }
+      if (existing) existing.text = text; else draft.actions.push({type: 'say', text});
+      setStatus('');
+      backTo('routine');
+    };
+    setTimeout(() => input.focus(), 0);
+    return [bar(backButton(), 'BMO dice', nextButton('Siguiente', next)), input,
+      el('p', {class: 'note'}, 'Lo dice al terminar. Sin esto la rutina va en silencio: suena el «tilín» si lo tienes activado, salvo cuando se lanza sola.')];
+  },
+};
+
+// ---- Actions -----------------------------------------------------------------------------
+async function saveRoutine() {
+  if (!draft.name.trim()) { setStatus('Ponle un nombre a la rutina.', true); push({id: 'rename'}); return; }
+  setStatus('Guardando…');
+  try {
+    data = await api('PUT', '/api/catalog/scenes', {previous: draft.original ? draft.original.name : null, scene: sceneFrom(draft)});
+    setStatus(`Rutina «${draft.name}» guardada ✓`);
+    backTo('list');
+  } catch (error) {
+    setStatus(`No se pudo guardar: ${error.message}`, true);
+  }
+}
+
+async function removeRoutine() {
+  const name = draft.original.name;
+  if (!confirm(`¿Borrar la rutina «${name}»?`)) return;
+  try {
+    data = await api('DELETE', `/api/catalog/scenes?name=${encodeURIComponent(name)}`);
+    setStatus(`Rutina «${name}» borrada`);
+    backTo('list');
+  } catch (error) {
+    setStatus(`No se pudo borrar: ${error.message}`, true);
+  }
+}
+
+async function runNow(name) {
+  setStatus(`Ejecutando «${name}»…`);
+  try {
+    const result = await api('POST', `/api/catalog/scenes/run?name=${encodeURIComponent(name)}`);
+    setStatus(result.reply === '✓' ? `«${name}»: hecho ✓` : `«${name}»: ${result.reply}`);
+  } catch (error) {
+    setStatus(`No se pudo ejecutar: ${error.message}`, true);
+  }
+}
 
 (async () => {
+  stack = [{id: 'list'}];
+  history.replaceState({depth: 1}, '');
   try {
     data = await api('GET', '/api/catalog');
-    route();
   } catch (error) {
     setStatus('No se pudieron cargar las rutinas.', true);
   }
+  render();
 })();
 </script>
 <script src="/nav.js" defer></script>
