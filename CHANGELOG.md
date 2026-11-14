@@ -1,5 +1,25 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Toques en los ojos y en la boca de BMO (rama `feature/cara-rust`)
+
+Con el estilo de Hora de Aventuras y en la biblioteca compartida
+(`Face::poke`), así que funciona igual en la pantalla de la Pi y en la web:
+
+- **Tocar un ojo:** guiña solo ese ojo («>» el izquierdo, «<» el derecho)
+  y pone cara molesta: cejas cruzadas, el otro ojo entornado, boca torcida
+  y la cabeza un poco ladeada. Dura 1,1 s.
+- **Tocar la boca:** aprieta la boca con fuerza. Cierra los dos ojos
+  («> <»), cruza las cejas y deja los labios en una línea ondulada. Dura
+  1,3 s.
+- No hace caso de los toques mientras habla, duerme o está sin conexión.
+- En la Pi, tocar el resto de la cara sigue sirviendo para hablarle. En la
+  web, el doble toque sigue abriendo el chat.
+- `web/bmo-face.wasm` recompilado (función nueva `bmo_poke`).
+
+Probado: tests del modelo (solo se cierra el ojo tocado; con la boca, dos
+ojos cerrados y labios apretados; nada mientras habla), imágenes renderizadas
+de la Pi y la página web de prueba. Falta probarlo con el dedo.
+
 ## 2026-11-14 — «Ir al vídeo» salta al momento del gato (rama `feature/cara-rust`)
 
 Antes «Ir al vídeo» abría el bloque de una hora desde el principio. Ahora

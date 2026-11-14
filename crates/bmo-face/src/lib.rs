@@ -18,10 +18,10 @@ mod rng;
 mod scene;
 mod timeline;
 
-pub use face::{Face, Frame, Reaction, State};
+pub use face::{Face, Frame, Poke, Reaction, State};
 pub use geometry::{
     CX, CY, EYE_RX, EYE_RY, EYES, Ellipse, Expression, HEAD_PIVOT, MouthPaths, MouthShape, VIEW_H,
-    VIEW_W, brow, eye, happy_eye, mouth_paths, speech_mouth,
+    VIEW_W, angry_brow, brow, eye, happy_eye, mouth_paths, pressed_mouth, speech_mouth, squeezed_eye,
 };
 pub use path::{Path, Segment, f1};
 pub use scene::{Color, Geom, Layer, Paint, Scene, Shape};

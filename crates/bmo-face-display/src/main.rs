@@ -10,7 +10,8 @@
 //! Touch (labwc turns the touchscreen into pointer events with
 //! `mouseEmulation`, so mouse buttons and real touch both work):
 //! - Tap: BMO blinks and, when idle, listens («tocar para hablar»).
-//! - Tap an eye: BMO complains.
+//! - Tap an eye: BMO winks that eye shut and frowns. Tap the mouth: BMO
+//!   squeezes its eyes («> <») and presses its lips together.
 //! - Drag up: clock and weather. Drag down: quick panel (routines,
 //!   lights, settings). Drag left: live camera. The screen follows the
 //!   finger and finishes opening past a threshold (see `slide`); dragging
@@ -52,7 +53,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
-use bmo_face::{Face, Reaction, State};
+use bmo_face::{Face, Poke, Reaction, State};
 use chrono::Timelike;
 use tiny_skia::Pixmap;
 use winit::application::ApplicationHandler;
@@ -82,6 +83,9 @@ const SETTINGS_EVERY_MS: f64 = 5.0 * 60_000.0;
 const CAT_MS: f64 = 6_000.0;
 /// Taps this close to an eye (view units) poke the eye.
 const EYE_RADIUS: f64 = 95.0;
+/// Taps within this box around the mouth (view units) poke the mouth.
+const MOUTH_HALF_WIDTH: f64 = 140.0;
+const MOUTH_HALF_HEIGHT: f64 = 80.0;
 
 /// Window, softbuffer surface and painter, created once the event loop
 /// is running.
@@ -412,11 +416,12 @@ impl App {
             }
             Overlay::None => match gesture {
                 Gesture::Tap { x, y } => {
-                    let on_eye = bmo_face::EYES
-                        .iter()
-                        .any(|(ex, ey)| (x - ex).hypot(y - ey) < EYE_RADIUS);
-                    if on_eye {
-                        self.face.react(Reaction::Annoyed, now);
+                    let eye = bmo_face::EYES.iter().position(|(ex, ey)| (x - ex).hypot(y - ey) < EYE_RADIUS);
+                    let on_mouth = (x - bmo_face::CX).abs() < MOUTH_HALF_WIDTH && (y - bmo_face::CY).abs() < MOUTH_HALF_HEIGHT;
+                    if let Some(eye) = eye {
+                        self.face.poke(Poke::Eye(eye), now);
+                    } else if on_mouth {
+                        self.face.poke(Poke::Mouth, now);
                     } else {
                         self.face.blink_now(now);
                         if self.face.state() == State::Idle {

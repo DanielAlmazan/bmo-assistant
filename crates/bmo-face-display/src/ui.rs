@@ -357,5 +357,9 @@ mod tests {
             f.react(bmo_face::Reaction::Delighted, 0.0)
         }));
         save("delighted", &mut painter);
+        painter.paint(&face_after(&|f| f.poke(bmo_face::Poke::Eye(0), 0.0)));
+        save("poke-eye", &mut painter);
+        painter.paint(&face_after(&|f| f.poke(bmo_face::Poke::Mouth, 0.0)));
+        save("poke-mouth", &mut painter);
     }
 }

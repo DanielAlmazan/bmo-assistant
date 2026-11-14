@@ -11,11 +11,11 @@
 //!
 //! Codes: states 0 idle, 1 listening, 2 thinking, 3 speaking, 4 offline;
 //! moods 0 neutral, 1 happy, 2 curious; reactions 0 annoyed,
-//! 1 delighted, 2 surprised.
+//! 1 delighted, 2 surprised; pokes 0 left eye, 1 right eye, 2 mouth.
 
 use std::cell::RefCell;
 
-use bmo_face::{Color, Face, Geom, Layer, Mood, Paint, Reaction, Scene, State, Timeline, Viseme, f1};
+use bmo_face::{Color, Face, Geom, Layer, Mood, Paint, Poke, Reaction, Scene, State, Timeline, Viseme, f1};
 
 thread_local! {
     static FACE: RefCell<Face> = RefCell::new(Face::new(0.0, 1));
@@ -86,6 +86,17 @@ pub extern "C" fn bmo_react(code: u32, now: f64) {
         _ => Reaction::Surprised,
     };
     FACE.with(|face| face.borrow_mut().react(reaction, now));
+}
+
+/// A touch on the face: 0 left eye, 1 right eye, 2 mouth.
+#[unsafe(no_mangle)]
+pub extern "C" fn bmo_poke(code: u32, now: f64) {
+    let poke = match code {
+        0 => Poke::Eye(0),
+        1 => Poke::Eye(1),
+        _ => Poke::Mouth,
+    };
+    FACE.with(|face| face.borrow_mut().poke(poke, now));
 }
 
 /// Sleep (1) or wake up (0).

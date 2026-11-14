@@ -11,11 +11,13 @@
 // playing (viseme keyframes + loudness envelope, and the sentence for
 // subtitles). The model replays it against the page clock.
 //
-// Touch: tapping an eye makes BMO complain; dragging right across the face
-// is a pat. A double tap is left to the page (it opens the chat).
+// Touch: tapping an eye makes BMO wink it shut and frown; tapping the mouth
+// makes it press its lips together; dragging right across the face is a
+// pat. A double tap is left to the page (it opens the chat).
 //
 // Public API (window.BmoFace): setState(name), speak(timeline, {offsetMs}),
-// subtitle(text, {heard, ms}), react(name), setSleeping(on), demo().
+// subtitle(text, {heard, ms}), react(name), poke(0|1|2), setSleeping(on),
+// demo().
 // `?lipsync=<ms>` shifts the mouth to compensate speaker latency.
 (function () {
     'use strict';
@@ -27,6 +29,7 @@
     const REACTIONS = { annoyed: 0, delighted: 1, surprised: 2 };
     const EYES = [[333.5, 271], [945.5, 271]];
     const EYE_RADIUS = 95;
+    const MOUTH = { x: 640, y: 440, halfWidth: 140, halfHeight: 80 };
 
     const query = new URLSearchParams(location.search);
     const parsedOffset = Number.parseFloat(query.get('lipsync') ?? '');
@@ -223,6 +226,11 @@
         if (code !== undefined) call(() => wasm.bmo_react(code, performance.now()));
     }
 
+    // 0 left eye, 1 right eye, 2 mouth.
+    function poke(where) {
+        call(() => wasm.bmo_poke(where, performance.now()));
+    }
+
     function setSleeping(on) {
         call(() => wasm.bmo_sleep(on ? 1 : 0));
     }
@@ -256,12 +264,14 @@
         const dx = at.x - start.x;
         const dy = at.y - start.y;
         if (Math.hypot(dx, dy) < 30 && performance.now() - start.t < 500) {
-            if (EYES.some(([x, y]) => Math.hypot(start.x - x, start.y - y) < EYE_RADIUS)) react('annoyed');
+            const eye = EYES.findIndex(([x, y]) => Math.hypot(start.x - x, start.y - y) < EYE_RADIUS);
+            if (eye >= 0) poke(eye);
+            else if (Math.abs(start.x - MOUTH.x) < MOUTH.halfWidth && Math.abs(start.y - MOUTH.y) < MOUTH.halfHeight) poke(2);
         } else if (dx > 150 && Math.abs(dy) < dx) {
             react('delighted');
         }
     });
 
-    window.BmoFace = { setState, speak, subtitle, react, setSleeping, demo };
+    window.BmoFace = { setState, speak, subtitle, react, poke, setSleeping, demo };
     load().catch((error) => console.error('BMO face: could not load /bmo-face.wasm', error));
 })();

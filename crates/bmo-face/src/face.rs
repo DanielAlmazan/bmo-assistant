@@ -2,7 +2,8 @@
 //! `web/face.js`).
 
 use crate::geometry::{
-    Ellipse, Expression, MouthShape, brow, eye, happy_eye, mouth_paths, speech_mouth,
+    Ellipse, Expression, MouthShape, angry_brow, brow, eye, happy_eye, mouth_paths, pressed_mouth,
+    speech_mouth, squeezed_eye,
 };
 use crate::path::{Path, Segment};
 use crate::rng::Rng;
@@ -112,6 +113,49 @@ fn reaction_pose(reaction: Reaction) -> Pose {
             brow_r: 1.5,
             tilt: 0.0,
             mouth: MouthShape { w: 40.0, h: 52.0, up: 30.0, bow: 0.0, round: 1.0, teeth: 0.0, tongue: 0.3, ..rest },
+        },
+    }
+}
+
+/// Where someone touched the face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Poke {
+    /// An eye (0 = left, 1 = right): that eye winks shut and BMO frowns.
+    Eye(usize),
+    /// The mouth: BMO squeezes its eyes and presses its lips together.
+    Mouth,
+}
+
+impl Poke {
+    fn duration_ms(self) -> f64 {
+        match self {
+            Poke::Eye(_) => 1_100.0,
+            Poke::Mouth => 1_300.0,
+        }
+    }
+}
+
+fn poke_pose(poke: Poke) -> Pose {
+    let rest = MouthShape::REST;
+    match poke {
+        // Brows are drawn separately (cross); the model ones stay hidden.
+        Poke::Eye(i) => Pose {
+            open: 0.8,
+            size: 1.0,
+            happy: 0.0,
+            brow_l: 0.0,
+            brow_r: 0.0,
+            tilt: if i == 0 { -4.0 } else { 4.0 },
+            mouth: MouthShape { w: 40.0, h: 0.0, bow: -10.0, ..rest },
+        },
+        Poke::Mouth => Pose {
+            open: 1.0,
+            size: 1.0,
+            happy: 0.0,
+            brow_l: 0.0,
+            brow_r: 0.0,
+            tilt: 0.0,
+            mouth: MouthShape { w: 60.0, h: 0.0, bow: 0.0, ..rest },
         },
     }
 }
@@ -252,6 +296,7 @@ pub struct Face {
     dots: f64,
     rng: Rng,
     reaction: Option<(Reaction, f64)>,
+    poke: Option<(Poke, f64)>,
     sleeping: bool,
 }
 
@@ -274,6 +319,7 @@ impl Face {
             dots: 0.0,
             rng: Rng::new(seed),
             reaction: None,
+            poke: None,
             sleeping: false,
         };
         face.apply_pose();
@@ -330,12 +376,24 @@ impl Face {
         self.apply_pose();
     }
 
+    /// Someone touched an eye or the mouth (see [`Poke`]). Ignored while
+    /// offline, asleep or talking.
+    pub fn poke(&mut self, poke: Poke, now: f64) {
+        if self.state == State::Offline || self.state == State::Speaking || self.sleeping {
+            return;
+        }
+        self.poke = Some((poke, now + poke.duration_ms()));
+        self.blink = None;
+        self.apply_pose();
+    }
+
     /// Night mode: asleep, BMO shuts its eyes and stops blinking and
     /// glancing; the frame shows a few «z».
     pub fn set_sleeping(&mut self, sleeping: bool) {
         if sleeping != self.sleeping {
             self.sleeping = sleeping;
             self.reaction = None;
+            self.poke = None;
             self.blink = None;
             self.apply_pose();
         }
@@ -350,6 +408,8 @@ impl Face {
     fn resting_pose(&self) -> Pose {
         if self.sleeping {
             sleeping_pose()
+        } else if let Some((poke, _)) = self.poke {
+            poke_pose(poke)
         } else if let Some((reaction, _)) = self.reaction {
             reaction_pose(reaction)
         } else {
@@ -375,7 +435,7 @@ impl Face {
 
     fn apply_pose(&mut self) {
         let pose = self.resting_pose();
-        let plain = !self.sleeping && self.reaction.is_none();
+        let plain = !self.sleeping && self.reaction.is_none() && self.poke.is_none();
         let mood = if plain && self.state == State::Speaking { mood_overrides(self.mood) } else { [None; 5] };
         self.target.open = mood[0].unwrap_or(pose.open);
         self.target.size = mood[1].unwrap_or(pose.size);
@@ -489,7 +549,11 @@ impl Face {
             self.reaction = None;
             self.apply_pose();
         }
-        let awake = self.state != State::Offline && !self.sleeping;
+        if self.poke.is_some_and(|(_, until)| now >= until) {
+            self.poke = None;
+            self.apply_pose();
+        }
+        let awake = self.state != State::Offline && !self.sleeping && self.poke.is_none();
         if now >= self.next_blink_at {
             if awake {
                 let double = self.rng.next() < 0.18;
@@ -551,7 +615,8 @@ impl Face {
             self.last_frame = None;
             // Sleep until the next blink or glance.
             let reaction_ends = self.reaction.map_or(f64::INFINITY, |(_, until)| until);
-            self.next_blink_at.min(self.next_gaze_at).min(reaction_ends).max(now + 16.0)
+            let poke_ends = self.poke.map_or(f64::INFINITY, |(_, until)| until);
+            self.next_blink_at.min(self.next_gaze_at).min(reaction_ends).min(poke_ends).max(now + 16.0)
         };
         Frame { scene, animating, wake_at }
     }
@@ -568,18 +633,30 @@ impl Face {
         // Swap eye shapes instead of cross-fading: half-transparent black
         // reads as grey.
         let happy = c.happy >= 0.5;
+        let poke = self.poke.map(|(poke, _)| poke);
+        let squeezed = |i: usize| poke == Some(Poke::Mouth) || poke == Some(Poke::Eye(i));
         for i in 0..2 {
-            add(Geom::Ellipse(eye(i, c, blink)), Paint::Fill(Color::INK), if happy { 0.0 } else { 1.0 }, Layer::Head);
+            if squeezed(i) {
+                add(Geom::Path(squeezed_eye(i, c)), Paint::Stroke(Color::INK, 14.0), 1.0, Layer::Head);
+            } else {
+                add(Geom::Ellipse(eye(i, c, blink)), Paint::Fill(Color::INK), if happy { 0.0 } else { 1.0 }, Layer::Head);
+                add(Geom::Path(happy_eye(i, c)), Paint::Stroke(Color::INK, 15.0), if happy { 1.0 } else { 0.0 }, Layer::Head);
+            }
         }
         for i in 0..2 {
-            add(Geom::Path(happy_eye(i, c)), Paint::Stroke(Color::INK, 15.0), if happy { 1.0 } else { 0.0 }, Layer::Head);
-        }
-        for i in 0..2 {
-            let (path, opacity) = brow(i, c);
-            add(Geom::Path(path), Paint::Stroke(Color::INK, 13.0), opacity, Layer::Head);
+            if poke.is_some() {
+                add(Geom::Path(angry_brow(i, c)), Paint::Stroke(Color::INK, 13.0), 1.0, Layer::Head);
+            } else {
+                let (path, opacity) = brow(i, c);
+                add(Geom::Path(path), Paint::Stroke(Color::INK, 13.0), opacity, Layer::Head);
+            }
         }
 
         let mouth = mouth_paths(&self.mouth);
+        if poke == Some(Poke::Mouth) {
+            add(Geom::Path(pressed_mouth()), Paint::Stroke(Color::INK, 11.0), 1.0, Layer::Head);
+            return self.finish_scene(shapes, mouth.outline, now);
+        }
         let inside = if mouth.open > 1.0 { 1.0 } else { 0.0 };
         add(Geom::Path(mouth.outline.clone()), Paint::Fill(Color::MOUTH), inside, Layer::Head);
         if mouth.tongue.ry > 0.0 && mouth.tongue.rx > 0.0 {
@@ -589,7 +666,17 @@ impl Face {
             add(Geom::Path(teeth), Paint::Fill(Color::TEETH), 1.0, Layer::MouthInside);
         }
         add(Geom::Path(mouth.outline.clone()), Paint::Stroke(Color::INK, 13.0), 1.0, Layer::Head);
+        self.finish_scene(shapes, mouth.outline, now)
+    }
 
+    /// Screen-space extras (thought dots, sleep «z») and the scene itself.
+    fn finish_scene(&self, mut shapes: Vec<Shape>, mouth_clip: Path, now: f64) -> Scene {
+        let c = &self.current;
+        let mut add = |geom: Geom, paint: Paint, opacity: f64, layer: Layer| {
+            if opacity > 0.0 {
+                shapes.push(Shape { geom, paint, opacity: opacity.min(1.0), layer });
+            }
+        };
         for (i, (cx, cy, r)) in DOTS.into_iter().enumerate() {
             let opacity = self.dots * dot_pulse(i, now - self.thinking_since);
             add(Geom::Ellipse(Ellipse { cx, cy, rx: r, ry: r }), Paint::Fill(Color::INK), opacity, Layer::Screen);
@@ -608,13 +695,7 @@ impl Face {
             }
         }
 
-        Scene {
-            background: Color::BG,
-            head_tilt: c.tilt,
-            head_bob: c.bob,
-            mouth_clip: mouth.outline,
-            shapes,
-        }
+        Scene { background: Color::BG, head_tilt: c.tilt, head_bob: c.bob, mouth_clip, shapes }
     }
 }
 
@@ -766,6 +847,39 @@ mod tests {
         assert!(face.reaction.is_none(), "no reactions while asleep");
         face.set_sleeping(false);
         assert!(!run(&mut face, now, now + 3000.0).scene.shapes.iter().any(|s| s.paint == Paint::Stroke(Color::INK, 8.0)));
+    }
+
+    #[test]
+    fn poking_an_eye_winks_only_that_eye() {
+        let mut face = Face::new(0.0, 8);
+        face.poke(Poke::Eye(1), 0.0);
+        let frame = run(&mut face, 0.0, 500.0);
+        let eyes = frame.scene.shapes.iter().filter(|s| matches!(s.geom, Geom::Ellipse(_)) && s.layer == Layer::Head).count();
+        let winks = frame.scene.shapes.iter().filter(|s| s.paint == Paint::Stroke(Color::INK, 14.0)).count();
+        assert_eq!((eyes, winks), (1, 1), "left eye open, right eye squeezed");
+        let frame = run(&mut face, 500.0, 3000.0);
+        let winks = frame.scene.shapes.iter().filter(|s| s.paint == Paint::Stroke(Color::INK, 14.0)).count();
+        assert_eq!(winks, 0, "the wink wears off");
+    }
+
+    #[test]
+    fn poking_the_mouth_squeezes_both_eyes_and_presses_the_lips() {
+        let mut face = Face::new(0.0, 8);
+        face.poke(Poke::Mouth, 0.0);
+        let frame = run(&mut face, 0.0, 500.0);
+        let winks = frame.scene.shapes.iter().filter(|s| s.paint == Paint::Stroke(Color::INK, 14.0)).count();
+        let pressed = frame.scene.shapes.iter().filter(|s| s.paint == Paint::Stroke(Color::INK, 11.0)).count();
+        let lips = frame.scene.shapes.iter().filter(|s| s.paint == Paint::Stroke(Color::INK, 13.0)).count();
+        assert_eq!((winks, pressed), (2, 1));
+        assert_eq!(lips, 2, "only the two cross brows, no normal lip line");
+    }
+
+    #[test]
+    fn no_pokes_while_talking() {
+        let mut face = Face::new(0.0, 8);
+        face.set_state(State::Speaking, 0.0);
+        face.poke(Poke::Mouth, 0.0);
+        assert!(face.poke.is_none());
     }
 
     #[test]

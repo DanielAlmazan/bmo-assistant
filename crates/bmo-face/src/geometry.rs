@@ -277,3 +277,36 @@ pub fn brow(i: usize, e: &Expression) -> (Path, f64) {
     let opacity = if lift > 0.3 { 1.0 } else { (lift / 0.3).max(0.0) };
     (path, opacity)
 }
+
+/// Eye `i` squeezed shut, Adventure Time style: «>» for the left eye and
+/// «<» for the right, pointing at the nose.
+pub fn squeezed_eye(i: usize, e: &Expression) -> Path {
+    let (x, y) = EYES[i.min(1)];
+    let (x, y) = (x + e.gx, y + e.gy);
+    let side = if i == 0 { 1.0 } else { -1.0 };
+    Path(vec![
+        Segment::Move(x - side * 24.0, y - 24.0),
+        Segment::Line(x + side * 20.0, y),
+        Segment::Line(x - side * 24.0, y + 24.0),
+    ])
+}
+
+/// A cross eyebrow over eye `i`: high at the outside, low at the nose.
+pub fn angry_brow(i: usize, e: &Expression) -> Path {
+    let (x, y) = EYES[i.min(1)];
+    let bx = x + e.gx * 0.4;
+    let by = y - 78.0 + e.gy * 0.3;
+    let side = if i == 0 { 1.0 } else { -1.0 };
+    Path(vec![Segment::Move(bx - side * 40.0, by - 12.0), Segment::Line(bx + side * 38.0, by + 10.0)])
+}
+
+/// Lips pressed together hard: a short wobbly line.
+pub fn pressed_mouth() -> Path {
+    let y = CY + 6.0;
+    let mut path = vec![Segment::Move(CX - 78.0, y)];
+    for (k, dy) in [-9.0, 9.0, -9.0, 9.0, -9.0].into_iter().enumerate() {
+        path.push(Segment::Line(CX - 52.0 + 26.0 * k as f64, y + dy));
+    }
+    path.push(Segment::Line(CX + 78.0, y));
+    Path(path)
+}
