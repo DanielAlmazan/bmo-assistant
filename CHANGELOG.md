@@ -1,5 +1,48 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Cara de BMO en Rust en la pantalla de la Pi (rama `feature/cara-rust`)
+
+La pantalla HDMI de la Pi (7", 800×450) ya muestra la cara de BMO a pantalla
+completa. Lo hace un programa nativo en Rust, sin navegador: ocupa **~9 MB de
+RAM**, frente a los 200–300 MB que gastaría un navegador en kiosko. El
+escritorio sigue debajo, sin cambios.
+
+La lógica de la cara es ahora una biblioteca compartida, para que la web
+pueda usar la misma más adelante (WebAssembly):
+- **`crates/bmo-face`** (Rust puro, sin dependencias): poses por estado, las
+  12 bocas por visema, parpadeos, mirada, suavizado, humor, puntos de
+  «pensando» y el muestreo del lip-sync. Es una copia exacta de
+  `web/face.js` y devuelve una «escena» de formas en 1280×720 que cada
+  pantalla pinta a su manera.
+- **Tests de paridad**: `tests/golden/golden.js` ejecuta en Node las
+  funciones reales de `face.js` y guarda los resultados en
+  `tests/fixtures/face_js.json`. Rust debe sacar exactamente los mismos
+  trazos SVG para cada boca, pose, ojo y ceja. Si cambias `face.js`, hay
+  que regenerar el fichero (el comando está en `tests/parity.rs`).
+- **`crates/bmo-face-display`**: ventana Wayland a pantalla completa
+  (winit + softbuffer) pintada por CPU con tiny-skia.
+  - Escucha `/ws` como un cliente web más y sigue los eventos `state` y
+    `speak`; ignora `speak_audio`, que es audio de otro cliente.
+  - Solo dibuja cuando algo se mueve.
+  - Sin conexión cierra los ojos y se reconecta sola cada 3 s.
+- **Servicio de usuario `bmo-face.service`** (`deploy/systemd/`), activado
+  al arrancar y añadido a `scripts/bmo-services.sh`. Para quitar la cara:
+  `systemctl --user disable --now bmo-face`.
+
+Probado en la Pi:
+- **Reposo**: cara con parpadeos y miradas; ~0,7 % de un núcleo de media.
+- **«¿Qué hora es?» por el altavoz**: pasa por «pensando» (con los puntos) y
+  «hablando», con la boca, los dientes y la lengua siguiendo los visemas.
+- **Reinicio de `bmo-ai`**: ojos cerrados mientras está caído; se reconectó
+  sola a los 12 s.
+
+Pendiente:
+- La web todavía usa `face.js` (fase 2: WebAssembly).
+- Si un móvil escucha la respuesta en el propio móvil, la Pi pone cara de
+  «hablando» con una boca genérica, porque el estado es global.
+- No se ha probado tras un reinicio completo de la Pi. El servicio reintenta
+  cada 5 s hasta que haya escritorio.
+
 ## 2026-11-14 — Rutinas: «todas menos…» y «Escucha a BMO desde»
 
 ### «Todas las luces» menos algunas

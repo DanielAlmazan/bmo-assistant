@@ -1,0 +1,29 @@
+# BMO's face, full screen on the Pi's HDMI display (crates/bmo-face-display).
+# Install: cp deploy/systemd/bmo-face.service ~/.config/systemd/user/
+#          systemctl --user daemon-reload && systemctl --user enable --now bmo-face
+[Unit]
+Description=BMO face on the Pi display (native Rust, Wayland)
+After=bmo-ai.service
+# The desktop (labwc) may come up after the user manager: keep retrying.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/home/bmo/bmo-ai/target/release/bmo-face-display
+# Explicit paths: the unit must not depend on the login environment.
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=BMO_FACE_WS=ws://127.0.0.1:8080/ws
+Environment=BMO_FACE_LIPSYNC_MS=60
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=5
+StandardOutput=append:/home/bmo/bmo-ai/data/logs/face.log
+StandardError=append:/home/bmo/bmo-ai/data/logs/face.log
+
+NoNewPrivileges=yes
+ProtectHome=read-only
+ReadWritePaths=/home/bmo/bmo-ai/data
+
+[Install]
+WantedBy=default.target

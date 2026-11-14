@@ -1,0 +1,619 @@
+//! The face's state machine and frame loop (the animation half of
+//! `web/face.js`).
+
+use crate::geometry::{
+    Ellipse, Expression, MouthShape, brow, eye, happy_eye, mouth_paths, speech_mouth,
+};
+use crate::rng::Rng;
+use crate::scene::{Color, Geom, Layer, Paint, Scene, Shape};
+use crate::timeline::{Mood, Timeline, Viseme};
+
+/// Lips move slightly before the sound they make.
+const ANTICIPATION_MS: f64 = 35.0;
+/// How long one blink takes.
+const BLINK_MS: f64 = 150.0;
+/// Fade time of the thought dots (CSS `transition: opacity .25s`).
+const DOTS_FADE_S: f64 = 0.25;
+/// Thought dots: centre and radius, smallest first.
+const DOTS: [(f64, f64, f64); 3] = [(182.0, 168.0, 11.0), (130.0, 118.0, 15.0), (68.0, 70.0, 20.0)];
+/// Mouth shapes cycled when the state says Speaking but no timeline came.
+const BABBLE: [Viseme; 10] = [
+    Viseme::A,
+    Viseme::E,
+    Viseme::O,
+    Viseme::L,
+    Viseme::A,
+    Viseme::M,
+    Viseme::I,
+    Viseme::O,
+    Viseme::S,
+    Viseme::E,
+];
+
+/// What BMO is doing, as shown by the face.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    /// Waiting; glances around now and then.
+    #[default]
+    Idle,
+    /// Heard the wake word; wide eyes, raised brows.
+    Listening,
+    /// Working on a reply; looks up, thought dots.
+    Thinking,
+    /// Talking; the mouth follows the timeline.
+    Speaking,
+    /// No connection to BMO; eyes shut.
+    Offline,
+}
+
+impl State {
+    /// Parse a state name as the server sends it (`"Idle"`, `"Speaking"`…),
+    /// ignoring case. Unknown names are idle, like the web face.
+    pub fn from_name(name: &str) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "listening" => State::Listening,
+            "thinking" => State::Thinking,
+            "speaking" => State::Speaking,
+            "offline" => State::Offline,
+            _ => State::Idle,
+        }
+    }
+}
+
+/// Whole-face pose for a state.
+struct Pose {
+    open: f64,
+    size: f64,
+    happy: f64,
+    brow_l: f64,
+    brow_r: f64,
+    tilt: f64,
+    mouth: MouthShape,
+}
+
+fn pose(state: State) -> Pose {
+    let rest = MouthShape::REST;
+    let neutral = Pose { open: 1.0, size: 1.0, happy: 0.0, brow_l: 0.0, brow_r: 0.0, tilt: 0.0, mouth: rest };
+    match state {
+        State::Idle | State::Speaking => neutral,
+        State::Listening => Pose {
+            open: 1.1,
+            size: 1.08,
+            brow_l: 1.0,
+            brow_r: 1.0,
+            tilt: -3.0,
+            mouth: MouthShape {
+                w: 58.0,
+                h: 20.0,
+                up: 8.0,
+                bow: 10.0,
+                round: 0.9,
+                teeth: 0.3,
+                tongue: 0.3,
+                ..rest
+            },
+            ..neutral
+        },
+        State::Thinking => Pose {
+            open: 0.92,
+            brow_l: 0.5,
+            brow_r: 1.3,
+            tilt: 4.0,
+            mouth: MouthShape { w: 44.0, h: 0.0, bow: -5.0, shift: 52.0, ..rest },
+            ..neutral
+        },
+        State::Offline => Pose {
+            open: 0.05,
+            mouth: MouthShape { w: 70.0, bow: 4.0, ..rest },
+            ..neutral
+        },
+    }
+}
+
+/// Mood overrides on top of the speaking pose: open, size, brow_l, brow_r, tilt.
+fn mood_overrides(mood: Mood) -> [Option<f64>; 5] {
+    match mood {
+        Mood::Neutral => [None; 5],
+        Mood::Happy => [Some(0.8), Some(1.04), Some(0.8), Some(0.8), None],
+        Mood::Curious => [None, None, Some(0.5), Some(1.2), Some(-4.0)],
+    }
+}
+
+/// Exponential smoothing step shared by every animated value: move a
+/// fraction `a` of the way to `goal`; true while still visibly away.
+pub(crate) fn approach(value: &mut f64, goal: f64, a: f64) -> bool {
+    let delta = goal - *value;
+    *value += delta * a;
+    delta.abs() > 0.02
+}
+
+fn factor(dt: f64, tau: f64) -> f64 {
+    1.0 - (-dt / tau).exp()
+}
+
+#[derive(Clone, Debug)]
+struct Speech {
+    t0: f64,
+    dur: f64,
+    frame: f64,
+    env: Vec<u8>,
+    vis: Vec<(f64, Viseme)>,
+    idx: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Blink {
+    start: f64,
+    double: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    viseme: Viseme,
+    env: f64,
+}
+
+/// One rendered frame and when the next one is due.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// What to paint.
+    pub scene: Scene,
+    /// True while something moves: draw again on the next display frame.
+    pub animating: bool,
+    /// When nothing moves, the time (same clock) of the next blink or
+    /// glance; draw again then. Equals `now` while animating.
+    pub wake_at: f64,
+}
+
+/// BMO's face: feed it states and timelines, ask it for frames.
+#[derive(Clone, Debug)]
+pub struct Face {
+    state: State,
+    mood: Mood,
+    target: Expression,
+    current: Expression,
+    mouth_target: MouthShape,
+    mouth: MouthShape,
+    speech: Option<Speech>,
+    blink: Option<Blink>,
+    next_blink_at: f64,
+    next_gaze_at: f64,
+    last_frame: Option<f64>,
+    thinking_since: f64,
+    dots: f64,
+    rng: Rng,
+}
+
+impl Face {
+    /// A face at rest, at time `now`. `seed` drives blinks and glances.
+    pub fn new(now: f64, seed: u64) -> Self {
+        let mut face = Self {
+            state: State::Idle,
+            mood: Mood::Neutral,
+            target: Expression::default(),
+            current: Expression::default(),
+            mouth_target: MouthShape::REST,
+            mouth: MouthShape::REST,
+            speech: None,
+            blink: None,
+            next_blink_at: 0.0,
+            next_gaze_at: 0.0,
+            last_frame: None,
+            thinking_since: now,
+            dots: 0.0,
+            rng: Rng::new(seed),
+        };
+        face.apply_pose();
+        face.current = face.target;
+        face.schedule_blink(now);
+        face.schedule_gaze(now);
+        face
+    }
+
+    /// The current state.
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    /// Switch state (no-op if it is already the current one).
+    pub fn set_state(&mut self, state: State, now: f64) {
+        if state != self.state {
+            self.enter(state, now);
+        }
+    }
+
+    /// Start lip-syncing a sentence whose audio starts `offset_ms` from
+    /// `now` (the speaker's output latency).
+    pub fn speak(&mut self, timeline: Timeline, offset_ms: f64, now: f64) {
+        self.speech = Some(Speech {
+            t0: now + offset_ms,
+            dur: timeline.duration_ms,
+            frame: if timeline.frame_ms > 0.0 { timeline.frame_ms } else { 20.0 },
+            env: timeline.env,
+            vis: timeline.visemes,
+            idx: 0,
+        });
+        self.mood = timeline.mood;
+        self.enter(State::Speaking, now);
+    }
+
+    fn enter(&mut self, state: State, now: f64) {
+        if state == State::Thinking && self.state != State::Thinking {
+            self.thinking_since = now;
+        }
+        self.state = state;
+        if state != State::Speaking {
+            self.mood = Mood::Neutral;
+        }
+        self.apply_pose();
+        self.schedule_gaze(now);
+        // A quick blink on most state changes reads as "noticing".
+        if matches!(state, State::Listening | State::Thinking) {
+            self.blink = Some(Blink { start: now, double: false });
+        }
+    }
+
+    fn apply_pose(&mut self) {
+        let pose = pose(self.state);
+        let mood = if self.state == State::Speaking { mood_overrides(self.mood) } else { [None; 5] };
+        self.target.open = mood[0].unwrap_or(pose.open);
+        self.target.size = mood[1].unwrap_or(pose.size);
+        self.target.happy = pose.happy;
+        self.target.brow_l = mood[2].unwrap_or(pose.brow_l);
+        self.target.brow_r = mood[3].unwrap_or(pose.brow_r);
+        self.target.tilt = mood[4].unwrap_or(pose.tilt);
+        self.mouth_target = pose.mouth;
+        self.pick_gaze();
+    }
+
+    fn schedule_blink(&mut self, now: f64) {
+        let (min, max) = if self.state == State::Thinking { (3500.0, 7000.0) } else { (2200.0, 6000.0) };
+        self.next_blink_at = now + self.rng.range(min, max);
+    }
+
+    fn schedule_gaze(&mut self, now: f64) {
+        let wait = if self.state == State::Thinking {
+            self.rng.range(1400.0, 2600.0)
+        } else {
+            self.rng.range(2500.0, 7000.0)
+        };
+        self.next_gaze_at = now + wait;
+    }
+
+    fn pick_gaze(&mut self) {
+        match self.state {
+            State::Thinking => {
+                let left = self.target.gx > 0.0;
+                self.target.gx = if left { self.rng.range(-24.0, -14.0) } else { self.rng.range(12.0, 22.0) };
+                self.target.gy = self.rng.range(-26.0, -18.0);
+            }
+            State::Listening | State::Speaking => {
+                self.target.gx = self.rng.range(-5.0, 5.0);
+                self.target.gy = self.rng.range(-4.0, 3.0);
+            }
+            State::Idle | State::Offline => {
+                if self.rng.next() < 0.3 {
+                    self.target.gx = 0.0;
+                    self.target.gy = 0.0;
+                } else {
+                    self.target.gx = self.rng.range(-15.0, 15.0);
+                    self.target.gy = self.rng.range(-9.0, 8.0);
+                }
+            }
+        }
+    }
+
+    fn sample_speech(&mut self, now: f64) -> Option<Sample> {
+        let speech = self.speech.as_mut()?;
+        let at = now - speech.t0 + ANTICIPATION_MS;
+        if at < 0.0 {
+            return Some(Sample { viseme: Viseme::X, env: 0.0 });
+        }
+        if at > speech.dur + 150.0 {
+            self.speech = None;
+            return None;
+        }
+        let vis = &speech.vis;
+        if speech.idx >= vis.len() || vis.get(speech.idx).is_some_and(|k| k.0 > at) {
+            speech.idx = 0;
+        }
+        while speech.idx + 1 < vis.len() && vis[speech.idx + 1].0 <= at {
+            speech.idx += 1;
+        }
+        let viseme = vis.get(speech.idx).map_or(Viseme::X, |k| k.1);
+        let env = if speech.env.is_empty() {
+            if viseme == Viseme::X { 0.0 } else { 0.6 + 0.3 * (at / 70.0).sin() }
+        } else {
+            let frame = ((now - speech.t0) / speech.frame).floor();
+            if frame >= 0.0 {
+                let i = (frame as usize).min(speech.env.len() - 1);
+                f64::from(speech.env[i]) / 255.0
+            } else {
+                0.0
+            }
+        };
+        Some(Sample { viseme, env })
+    }
+
+    fn babble(now: f64) -> Sample {
+        let i = (now / 110.0).floor().rem_euclid(BABBLE.len() as f64) as usize;
+        Sample { viseme: BABBLE[i.min(BABBLE.len() - 1)], env: 0.55 + 0.35 * (now / 95.0).sin().abs() }
+    }
+
+    fn blink_factor(&mut self, now: f64) -> f64 {
+        let Some(blink) = self.blink else { return 1.0 };
+        let p = (now - blink.start) / BLINK_MS;
+        if p >= 1.0 {
+            self.blink = blink.double.then_some(Blink { start: now + 90.0, double: false });
+            return 1.0;
+        }
+        if p < 0.0 {
+            return 1.0;
+        }
+        // Close fast, open a bit slower.
+        if p < 0.4 { 1.0 - p / 0.4 } else { (p - 0.4) / 0.6 }
+    }
+
+    /// Advance the animation to `now` and describe what to paint.
+    pub fn frame(&mut self, now: f64) -> Frame {
+        let dt = ((now - self.last_frame.unwrap_or(now)) / 1000.0).clamp(0.001, 0.1);
+        self.last_frame = Some(now);
+
+        if now >= self.next_blink_at && self.state != State::Offline {
+            let double = self.rng.next() < 0.18;
+            self.blink = Some(Blink { start: now, double });
+            self.schedule_blink(now);
+        }
+        if now >= self.next_gaze_at {
+            self.pick_gaze();
+            self.schedule_gaze(now);
+        }
+
+        let sample = self
+            .sample_speech(now)
+            .or_else(|| (self.state == State::Speaking).then(|| Self::babble(now)));
+        if let Some(sample) = sample {
+            let (mouth, bob) = speech_mouth(sample.viseme, sample.env);
+            self.mouth_target = mouth;
+            self.target.bob = bob;
+        } else {
+            self.target.bob = 0.0;
+            self.mouth_target = pose(self.state).mouth;
+        }
+
+        let talking = sample.is_some();
+        let (c, t) = (&mut self.current, &self.target);
+        let mouth_a = factor(dt, if talking { 0.032 } else { 0.09 });
+        let mut moving = self.mouth.approach(&self.mouth_target, mouth_a);
+        let a = factor(dt, 0.05);
+        moving |= approach(&mut c.gx, t.gx, a) | approach(&mut c.gy, t.gy, a);
+        let a = factor(dt, 0.11);
+        moving |= approach(&mut c.open, t.open, a)
+            | approach(&mut c.size, t.size, a)
+            | approach(&mut c.happy, t.happy, a)
+            | approach(&mut c.brow_l, t.brow_l, a)
+            | approach(&mut c.brow_r, t.brow_r, a);
+        let a = factor(dt, if talking { 0.06 } else { 0.3 });
+        moving |= approach(&mut c.tilt, t.tilt, a) | approach(&mut c.bob, t.bob, a);
+
+        let thinking = self.state == State::Thinking;
+        let dots_goal = if thinking { 1.0 } else { 0.0 };
+        let step = dt / DOTS_FADE_S;
+        self.dots = if self.dots < dots_goal {
+            (self.dots + step).min(dots_goal)
+        } else {
+            (self.dots - step).max(dots_goal)
+        };
+        let fading = self.dots > 0.0 && self.dots < 1.0;
+
+        let blink = self.blink_factor(now);
+        let scene = self.scene(blink, now);
+
+        let animating = moving || talking || self.blink.is_some() || thinking || fading;
+        let wake_at = if animating {
+            now
+        } else {
+            self.last_frame = None;
+            // Sleep until the next blink or glance.
+            self.next_blink_at.min(self.next_gaze_at).max(now + 16.0)
+        };
+        Frame { scene, animating, wake_at }
+    }
+
+    fn scene(&self, blink: f64, now: f64) -> Scene {
+        let c = &self.current;
+        let mut shapes = Vec::with_capacity(16);
+        let mut add = |geom: Geom, paint: Paint, opacity: f64, layer: Layer| {
+            if opacity > 0.0 {
+                shapes.push(Shape { geom, paint, opacity: opacity.min(1.0), layer });
+            }
+        };
+
+        // Swap eye shapes instead of cross-fading: half-transparent black
+        // reads as grey.
+        let happy = c.happy >= 0.5;
+        for i in 0..2 {
+            add(Geom::Ellipse(eye(i, c, blink)), Paint::Fill(Color::INK), if happy { 0.0 } else { 1.0 }, Layer::Head);
+        }
+        for i in 0..2 {
+            add(Geom::Path(happy_eye(i, c)), Paint::Stroke(Color::INK, 15.0), if happy { 1.0 } else { 0.0 }, Layer::Head);
+        }
+        for i in 0..2 {
+            let (path, opacity) = brow(i, c);
+            add(Geom::Path(path), Paint::Stroke(Color::INK, 13.0), opacity, Layer::Head);
+        }
+
+        let mouth = mouth_paths(&self.mouth);
+        let inside = if mouth.open > 1.0 { 1.0 } else { 0.0 };
+        add(Geom::Path(mouth.outline.clone()), Paint::Fill(Color::MOUTH), inside, Layer::Head);
+        if mouth.tongue.ry > 0.0 && mouth.tongue.rx > 0.0 {
+            add(Geom::Ellipse(mouth.tongue), Paint::Fill(Color::TONGUE), 1.0, Layer::MouthInside);
+        }
+        for teeth in [mouth.teeth_top, mouth.teeth_low].into_iter().flatten() {
+            add(Geom::Path(teeth), Paint::Fill(Color::TEETH), 1.0, Layer::MouthInside);
+        }
+        add(Geom::Path(mouth.outline.clone()), Paint::Stroke(Color::INK, 13.0), 1.0, Layer::Head);
+
+        for (i, (cx, cy, r)) in DOTS.into_iter().enumerate() {
+            let opacity = self.dots * dot_pulse(i, now - self.thinking_since);
+            add(Geom::Ellipse(Ellipse { cx, cy, rx: r, ry: r }), Paint::Fill(Color::INK), opacity, Layer::Screen);
+        }
+
+        Scene {
+            background: Color::BG,
+            head_tilt: c.tilt,
+            head_bob: c.bob,
+            mouth_clip: mouth.outline,
+            shapes,
+        }
+    }
+}
+
+/// Opacity of thought dot `i`, `elapsed_ms` after thinking started: the CSS
+/// keyframes `0%,100% {.15} 40% {.9}`, 1.1 s, each dot 0.22 s after the
+/// previous, eased in and out.
+fn dot_pulse(i: usize, elapsed_ms: f64) -> f64 {
+    let t = elapsed_ms / 1000.0 - i as f64 * 0.22;
+    if t < 0.0 {
+        return 0.15;
+    }
+    let p = (t % 1.1) / 1.1;
+    let (from, to, q) = if p < 0.4 { (0.15, 0.9, p / 0.4) } else { (0.9, 0.15, (p - 0.4) / 0.6) };
+    let eased = q * q * (3.0 - 2.0 * q);
+    from + (to - from) * eased
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run frames at 60 fps from `from` until `to`; returns the last frame.
+    fn run(face: &mut Face, from: f64, to: f64) -> Frame {
+        let mut now = from;
+        let mut last = face.frame(now);
+        while now < to {
+            now += 1000.0 / 60.0;
+            last = face.frame(now);
+        }
+        last
+    }
+
+    fn mouth_fill_visible(scene: &Scene) -> bool {
+        scene.shapes.iter().any(|s| s.paint == Paint::Fill(Color::MOUTH))
+    }
+
+    #[test]
+    fn state_names_parse_like_the_server_sends_them() {
+        assert_eq!(State::from_name("Speaking"), State::Speaking);
+        assert_eq!(State::from_name("thinking"), State::Thinking);
+        assert_eq!(State::from_name("offline"), State::Offline);
+        assert_eq!(State::from_name("Raro"), State::Idle);
+    }
+
+    #[test]
+    fn an_idle_face_settles_and_sleeps_until_the_next_blink() {
+        let mut face = Face::new(0.0, 7);
+        let mut now = 0.0;
+        let mut slept = None;
+        while now < 20_000.0 {
+            let frame = face.frame(now);
+            if !frame.animating {
+                assert!(frame.wake_at > now);
+                slept = Some(frame.wake_at);
+                break;
+            }
+            now += 1000.0 / 60.0;
+        }
+        assert!(slept.is_some(), "an idle face must stop animating at some point");
+    }
+
+    #[test]
+    fn speaking_opens_the_mouth_on_an_a_and_closes_it_after() {
+        let mut face = Face::new(0.0, 1);
+        let timeline = Timeline {
+            duration_ms: 600.0,
+            frame_ms: 20.0,
+            env: vec![200; 30],
+            visemes: vec![(0.0, Viseme::A), (500.0, Viseme::X)],
+            mood: Mood::Happy,
+        };
+        face.speak(timeline, 0.0, 0.0);
+        assert_eq!(face.state(), State::Speaking);
+        let frame = run(&mut face, 0.0, 300.0);
+        assert!(frame.animating);
+        assert!(mouth_fill_visible(&frame.scene), "the inside of the mouth shows on an A");
+
+        face.set_state(State::Idle, 900.0);
+        let frame = run(&mut face, 900.0, 2500.0);
+        assert!(!mouth_fill_visible(&frame.scene), "back to a closed smile");
+    }
+
+    #[test]
+    fn babbles_when_speaking_without_a_timeline() {
+        let mut face = Face::new(0.0, 3);
+        face.set_state(State::Speaking, 0.0);
+        let frame = run(&mut face, 0.0, 400.0);
+        assert!(frame.animating);
+    }
+
+    #[test]
+    fn thinking_shows_pulsing_dots_and_keeps_animating() {
+        let mut face = Face::new(0.0, 5);
+        face.set_state(State::Thinking, 0.0);
+        let frame = run(&mut face, 0.0, 5000.0);
+        assert!(frame.animating);
+        let dots = frame.scene.shapes.iter().filter(|s| s.layer == Layer::Screen).count();
+        assert_eq!(dots, 3);
+
+        face.set_state(State::Idle, 5000.0);
+        let frame = run(&mut face, 5000.0, 6000.0);
+        assert!(frame.scene.shapes.iter().all(|s| s.layer != Layer::Screen));
+    }
+
+    #[test]
+    fn offline_never_blinks() {
+        let mut face = Face::new(0.0, 9);
+        face.set_state(State::Offline, 0.0);
+        let mut now = 0.0;
+        while now < 30_000.0 {
+            face.frame(now);
+            assert!(face.blink.is_none());
+            now += 50.0;
+        }
+    }
+
+    #[test]
+    fn dots_pulse_between_their_css_limits() {
+        for ms in (0..5000).step_by(37) {
+            let o = dot_pulse(1, f64::from(ms));
+            assert!((0.15..=0.9).contains(&o), "{o}");
+        }
+        assert!((dot_pulse(0, 440.0) - 0.9).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod parity {
+    use super::*;
+    use crate::geometry::mouth_paths;
+
+    #[test]
+    fn resting_mouth_of_each_state_matches_the_web_face() {
+        let golden: serde_json::Value =
+            match serde_json::from_str(include_str!("../tests/fixtures/face_js.json")) {
+                Ok(value) => value,
+                Err(error) => panic!("bad fixture: {error}"),
+            };
+        for (state, name) in [
+            (State::Idle, "idle"),
+            (State::Listening, "listening"),
+            (State::Thinking, "thinking"),
+            (State::Speaking, "speaking"),
+            (State::Offline, "offline"),
+        ] {
+            let paths = mouth_paths(&pose(state).mouth);
+            let want = golden["poses"][name]["outline"].as_str().unwrap_or_default();
+            assert_eq!(paths.outline.to_svg(), want, "{name}");
+        }
+    }
+}
