@@ -46,6 +46,9 @@ struct PageQuery {
 struct EventPage {
     events: Vec<recording::CatEvent>,
     recording_paths: HashMap<String, String>,
+    /// Seconds from the start of the event's recording block to the cat,
+    /// so «Ir al vídeo» can jump to that moment.
+    recording_offsets: HashMap<String, f64>,
     page: usize,
     page_size: usize,
     total_events: usize,
@@ -70,6 +73,7 @@ fn paginate_events(events: Vec<recording::CatEvent>, requested_page: usize) -> E
     EventPage {
         events,
         recording_paths: HashMap::new(),
+        recording_offsets: HashMap::new(),
         page,
         page_size: PAGE_SIZE,
         total_events,
@@ -463,15 +467,28 @@ async fn list_cat_events(Query(query): Query<PageQuery>) -> Result<Json<EventPag
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     let mut page = paginate_events(events, query.page);
-    page.recording_paths = page
-        .events
-        .iter()
-        .filter_map(|event| {
-            find_recording_for_event(&blocks, event.started_at)
-                .map(|block| (event.id.clone(), block.path.clone()))
-        })
-        .collect();
+    for event in &page.events {
+        if let Some(block) = find_recording_for_event(&blocks, event.started_at) {
+            page.recording_paths.insert(event.id.clone(), block.path.clone());
+            page.recording_offsets.insert(event.id.clone(), seconds_into(block, event.started_at));
+        }
+    }
     Ok(Json(page))
+}
+
+/// How much later the cat shows up in the hourly MP4 than its block's file
+/// name says. The recorder names each file when it opens it, with frames
+/// already queued in ffmpeg, so the video runs a few seconds behind the
+/// name. Measured on five events on 2026-11-14: the cat appeared 2–6.5 s
+/// after the naive offset (median 4.5 s); with this lag and the page's 2 s
+/// lead, playback starts 0–4.5 s before the cat (about 2.5 s typically).
+const ARCHIVE_LAG_SECONDS: f64 = 4.0;
+
+/// Seconds into `block` where something seen at `at` appears (never
+/// negative), including [`ARCHIVE_LAG_SECONDS`].
+fn seconds_into(block: &recording::RecordingBlock, at: chrono::DateTime<chrono::Utc>) -> f64 {
+    let naive = (at - block.started_at).num_milliseconds().max(0) as f64 / 1000.0;
+    naive + ARCHIVE_LAG_SECONDS
 }
 
 fn find_recording_for_event(
@@ -962,5 +979,21 @@ mod tests {
         assert!(find_recording_for_event(&blocks, start).is_some());
         assert!(find_recording_for_event(&blocks, start + chrono::Duration::minutes(59)).is_some());
         assert!(find_recording_for_event(&blocks, start + chrono::Duration::hours(1)).is_none());
+    }
+
+    #[test]
+    fn events_know_how_far_into_their_block_the_cat_appears() {
+        let start = Utc
+            .with_ymd_and_hms(2026, 11, 14, 12, 35, 39)
+            .single()
+            .expect("valid time");
+        let block = recording::RecordingBlock {
+            started_at: start,
+            path: "2026-11-14/13-35-39.mp4".to_string(),
+            size_bytes: 1_000,
+        };
+        let cat = start + chrono::Duration::milliseconds(28 * 60_000 + 21_500);
+        assert!((seconds_into(&block, cat) - (1701.5 + ARCHIVE_LAG_SECONDS)).abs() < 1e-9);
+        assert_eq!(seconds_into(&block, start - chrono::Duration::seconds(3)), ARCHIVE_LAG_SECONDS);
     }
 }

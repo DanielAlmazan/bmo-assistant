@@ -1,5 +1,33 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — «Ir al vídeo» salta al momento del gato (rama `feature/cara-rust`)
+
+Antes «Ir al vídeo» abría el bloque de una hora desde el principio. Ahora
+empieza unos 2 s antes de que aparezca el gato.
+
+- **Servidor:** `/api/cat-events` devuelve `recording_offsets`, los
+  segundos dentro del bloque en los que aparece cada evento
+  (`seconds_into`).
+- **Página `/review`:** el botón lleva `data-offset`. Al cargar los
+  metadatos del vídeo, el reproductor salta a ese punto menos 2 s
+  (`LEAD_SECONDS`). El servidor ya admitía saltos (`Range`, respuesta 206).
+- **Calibrado (`ARCHIVE_LAG_SECONDS = 4`):**
+  - La grabadora pone nombre a cada MP4 al abrirlo, con fotogramas ya en
+    cola en ffmpeg, así que el vídeo va unos segundos por detrás del
+    nombre. Además, el detector confirma al gato cuando ya está en el
+    plano.
+  - Medido con fotogramas de cinco eventos: el gato aparecía 2–6,5 s
+    después del cálculo directo (mediana 4,5 s).
+  - Con la corrección, la reproducción empieza 0–4,5 s antes del gato,
+    unos 2,5 s lo normal.
+
+**Probado en la Pi:** Firefox contra el servidor real. Pulsando «Ir al
+vídeo» el reproductor se coloca en el segundo 3488,3 de un bloque de
+3599,5 s, 2 s antes del punto calibrado (3490,3).
+
+Si un día se cambia la grabadora (`scripts/bmo_camera_recorder.sh`), hay que
+volver a medir el desfase.
+
 ## 2026-11-14 — La web usa la misma cara en Rust (WebAssembly) y el menú cambia de icono (rama `feature/cara-rust`)
 
 ### Cara en la web

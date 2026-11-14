@@ -49,8 +49,22 @@ let eventPage=1;
 let recordingPage=1;
 function url(path){const [date,file]=path.split('/');return '/api/recordings/'+encodeURIComponent(date)+'/'+encodeURIComponent(file)}
 function attr(value){return String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll("'",'&#39;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
-function play(path){player.src=url(path);player.play().catch(()=>{});window.scrollTo({top:0,behavior:'smooth'})}
-function bindPlayButtons(){document.querySelectorAll('[data-path]').forEach(button=>button.onclick=()=>play(button.dataset.path))}
+// «Ir al vídeo» starts this many seconds before the cat appears.
+const LEAD_SECONDS=2;
+function play(path,offset){
+  player.src=url(path);
+  const start=Math.max(0,(Number(offset)||0)-LEAD_SECONDS);
+  if(start>0){
+    // Seek once the browser knows the length (it reads the index by range).
+    player.addEventListener('loadedmetadata',()=>{
+      const end=Number.isFinite(player.duration)?player.duration-0.5:start;
+      player.currentTime=Math.max(0,Math.min(start,end));
+    },{once:true});
+  }
+  player.play().catch(()=>{});
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+function bindPlayButtons(){document.querySelectorAll('[data-path]').forEach(button=>button.onclick=()=>play(button.dataset.path,button.dataset.offset))}
 async function loadEvents(page=1){
   const response=await fetch('/api/cat-events?page='+page);
   if(!response.ok)throw new Error();
@@ -58,8 +72,9 @@ async function loadEvents(page=1){
   eventPage=result.page;
   document.querySelector('#events').innerHTML=result.events.length?result.events.map(event=>{
     const recordingPath=result.recording_paths[event.id];
+    const offset=(result.recording_offsets||{})[event.id];
     const end=event.ended_at?' · hasta '+fmt(event.ended_at):' · en curso o interrumpido';
-    return '<div class="event"><strong>Gato detectado</strong> · '+fmt(event.started_at)+end+' · '+Math.round(event.confidence*100)+'% '+(recordingPath?'<button class="small" data-path="'+attr(recordingPath)+'">Ir al vídeo</button>':'<span class="muted">sin bloque conservado</span>')+'</div>'
+    return '<div class="event"><strong>Gato detectado</strong> · '+fmt(event.started_at)+end+' · '+Math.round(event.confidence*100)+'% '+(recordingPath?'<button class="small" data-path="'+attr(recordingPath)+'"'+(offset!=null?' data-offset="'+attr(offset)+'"':'')+'>Ir al vídeo</button>':'<span class="muted">sin bloque conservado</span>')+'</div>'
   }).join(''):'<span class="muted">Aún no hay eventos guardados.</span>';
   const pagination=document.querySelector('#event-pagination');
   pagination.hidden=result.total_pages<=1;
