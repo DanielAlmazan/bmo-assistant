@@ -1,5 +1,95 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — La pantalla de BMO: subtítulos, reacciones, reloj, panel, cámara, gatos y modo noche (rama `feature/cara-rust`)
+
+Todo funciona en la cara nativa de la Pi (`bmo-face-display`).
+
+| Gesto | Qué hace |
+|---|---|
+| Tocar | Escucha («tocar para hablar») |
+| Tocar un ojo | Se queja |
+| Caricia (trazo lento) | Se pone contento |
+| Deslizar arriba | Reloj y tiempo |
+| Deslizar abajo | Panel rápido |
+| Deslizar a la izquierda | Cámara en directo |
+| Mantener pulsado | Menú para ir al escritorio |
+
+Un toque, o deslizar a la derecha, cierra lo que esté abierto.
+
+### Subtítulos
+- Mientras BMO habla, la frase sale abajo, en dos líneas como máximo, con
+  «…» si no cabe.
+- Al escucharte, muestra un momento lo que ha entendido Whisper.
+- El servidor añade `text` al evento `speak`
+  (`SpeechTimeline::to_spoken_event_json`) y publica `heard` tras la
+  transcripción.
+
+### Reacciones y modo dormido (`bmo-face`)
+- `Face::react`: molesto (1,2 s), contento (2,2 s) y sorprendido (4 s).
+- `Face::set_sleeping`: ojos cerrados y «z Z Z», sin parpadeos ni
+  miradas.
+- Viven en la biblioteca compartida, así que la web las tendrá en la fase 2.
+
+### Reloj y tiempo (deslizar arriba)
+- Hora grande, fecha en español y el tiempo de `[weather]`, durante 6 s.
+- Usa el nuevo `GET /api/weather` (`GetWeather::glance`), con la misma
+  caché de 10 min que la herramienta.
+
+### Panel rápido (deslizar abajo)
+- **Rutinas activas** del catálogo.
+- **Luces:** «Todas» y cada estancia con luces, con botones «Encender» y
+  «Apagar».
+- **Interruptores:** detectar gatos, avisos de gatos, «tilín» y subtítulos.
+- Rutinas y luces se mandan a BMO como órdenes de chat («Activa Buenas
+  noches», «Enciende las luces del pasillo»). Pasan por el mismo resolvedor
+  y se oyen por el altavoz, con el «tilín» o el aviso de problema. La
+  respuesta aparece abajo.
+- Los interruptores usan `PATCH /api/settings`.
+- Se cierra solo a los 15 s sin tocarlo.
+
+### Gatos
+- Cuando la cámara detecta un gato (y los avisos están activos), BMO pone
+  cara de sorpresa y enseña la foto 6 s.
+- La foto se guarda en `AppState.last_cat_photo` y se sirve en
+  `GET /api/cat-photo`. La cara la recibe con un evento `cat`.
+- Deslizando a la izquierda, la cámara en directo (`/api/camera.mjpeg`,
+  decodificada con zune-jpeg a 8 fps como máximo). Al salir se corta.
+
+### Modo noche
+Ajustes nuevos en `/ajustes` → «Pantalla de BMO», guardados en
+`data/settings.json`:
+- `face_sleep`: por defecto de 23:30 a 7:30.
+- `face_screen_off_minutes`: por defecto 10.
+- `face_subtitles`.
+
+Comportamiento:
+- En esa franja BMO duerme y, pasados esos minutos, la pantalla se queda
+  en negro.
+- Un toque solo lo despierta 3 minutos, igual que si habla.
+- Los gatos no lo despiertan.
+- Cada cambio en los ajustes se avisa a la cara al momento (evento
+  `settings`).
+
+### Memoria
+- Antes de este cambio la cara ocupaba unos 9 MB.
+- Con `fontdue` subía a 29 MB, porque procesaba de golpe los ~6 000 glifos
+  de DejaVu.
+- Con `ab_glyph`, que lee cada letra al usarla, más una caché: **~11 MB**.
+
+### Probado en la Pi
+- `/api/weather` → «23° · Está parcialmente nuboso · máx 25° · mín 14°».
+- Subtítulos con «¿Qué tiempo hace hoy?» y «¿Qué hora es?».
+- Modo noche, con una franja que incluía la hora actual y apagado a 1 min:
+  dormido con «z», pantalla negra al minuto y despierto al restaurar la
+  franja de 23:30 a 7:30.
+- Las órdenes del panel las resuelve bien la prueba en seco.
+- Panel, reloj y reacciones se han comprobado con imágenes renderizadas
+  (test ignorado `preview_screens`).
+
+Falta: todo lo que requiere el dedo (gestos, panel, cámara) y un gato
+real. El menú de Telegram `/ajustes` aún no tiene los ajustes de la
+pantalla.
+
 ## 2026-11-14 — Tocar la cara para hablar, Whisper 6× más rápido y mejor canal del micrófono (rama `feature/cara-rust`)
 
 ### Tocar para hablar

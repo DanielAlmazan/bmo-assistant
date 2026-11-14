@@ -109,6 +109,8 @@ impl AppServer {
         Router::new()
             .route("/api/state", get(get_state))
             .route("/api/settings", get(get_settings).patch(patch_settings))
+            .route("/api/weather", get(get_weather))
+            .route("/api/cat-photo", get(get_cat_photo))
             .route("/api/recordings", get(list_recordings))
             .route("/api/cat-events", get(list_cat_events))
             .route("/api/recordings/{date}/{filename}", get(recording_file))
@@ -381,7 +383,11 @@ async fn patch_settings(
     Json(patch): Json<SettingsPatch>,
 ) -> Result<Json<SettingsResponse>, (StatusCode, String)> {
     match state.settings.update(&patch).await {
-        Ok(settings) => Ok(Json(settings_response(&state, settings))),
+        Ok(settings) => {
+            // The Pi's face reloads its night window and subtitles.
+            state.publish_face_event(r#"{"type":"settings"}"#.to_string());
+            Ok(Json(settings_response(&state, settings)))
+        }
         Err(SettingsError::Invalid(message)) => Err((StatusCode::UNPROCESSABLE_ENTITY, message)),
         Err(error) => {
             tracing::error!(%error, "failed to update runtime settings");
@@ -393,6 +399,25 @@ async fn patch_settings(
     }
 }
 
+
+/// The photo of the last cat alert (JPEG), for the Pi's face.
+async fn get_cat_photo(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, StatusCode> {
+    let photo = state.last_cat_photo.read().await.clone().ok_or(StatusCode::NOT_FOUND)?;
+    Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], Bytes::copy_from_slice(&photo)))
+}
+
+/// Weather at a glance for screens (the clock on the Pi's face).
+async fn get_weather(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<crate::tools::builtin::weather::Glance>, (StatusCode, String)> {
+    let Some(weather) = state.weather.get() else {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "weather is not configured".into()));
+    };
+    weather.glance().await.map(Json).map_err(|error| {
+        tracing::warn!(%error, "weather glance failed");
+        (StatusCode::BAD_GATEWAY, "weather service unavailable".into())
+    })
+}
 
 async fn get_state(State(s): State<Arc<AppState>>) -> impl IntoResponse {
     let current = *s.bmo_state.read().await;

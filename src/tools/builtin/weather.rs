@@ -119,6 +119,43 @@ impl GetWeather {
     }
 }
 
+/// Weather at a glance, for screens (the clock on the Pi's face).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Glance {
+    /// Place name from `[weather]`.
+    pub place: String,
+    /// Temperature now, whole °C.
+    pub now: i64,
+    /// Sky now, e.g. «Hay algunas nubes».
+    pub sky: String,
+    /// Today's maximum, whole °C.
+    pub max: Option<i64>,
+    /// Today's minimum, whole °C.
+    pub min: Option<i64>,
+    /// Today's highest chance of rain, %.
+    pub rain: Option<i64>,
+}
+
+impl GetWeather {
+    /// Current weather plus today's range (cached like the tool).
+    pub async fn glance(&self) -> anyhow::Result<Glance> {
+        let forecast = self.forecast().await?;
+        Ok(glance_of(&self.config.place, &forecast))
+    }
+}
+
+fn glance_of(place: &str, forecast: &Forecast) -> Glance {
+    let daily = &forecast.daily;
+    Glance {
+        place: place.to_string(),
+        now: forecast.current.temperature_2m.round() as i64,
+        sky: crate::tools::builtin::domotics::capitalize(now_phrase(forecast.current.weather_code)),
+        max: daily.temperature_2m_max.first().map(|t| t.round() as i64),
+        min: daily.temperature_2m_min.first().map(|t| t.round() as i64),
+        rain: daily.precipitation_probability_max.first().copied().flatten().map(|p| p.round() as i64),
+    }
+}
+
 const WEATHER_PHRASES: &[&str] = &[
     "que tiempo", "tiempo hace", "tiempo hara", "tiempo va a hacer", "el tiempo", "prevision",
     "pronostico", "temperatura", "cuantos grados", "que grados", "hace calor", "hace frio",
@@ -278,6 +315,21 @@ pub fn weather_reply(place: &str, args: &WeatherArgs, forecast: &Forecast) -> Op
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn glance_has_now_and_today() {
+        let forecast: Forecast = serde_json::from_str(
+            r#"{"current":{"temperature_2m":19.4,"weather_code":1},
+                "daily":{"weather_code":[1,61,0],"temperature_2m_max":[22.2,18.0,-0.4],
+                "temperature_2m_min":[11.6,9.0,-3.0],"precipitation_probability_max":[10,80,null]}}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let glance = glance_of("Alicante", &forecast);
+        assert_eq!(glance.now, 19);
+        assert_eq!(glance.sky, "Hay algunas nubes");
+        assert_eq!((glance.max, glance.min, glance.rain), (Some(22), Some(12), Some(10)));
+    }
+
     use super::*;
     use crate::tools::commands::split_clauses;
 

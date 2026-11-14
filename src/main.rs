@@ -63,7 +63,8 @@ async fn main() -> anyhow::Result<()> {
     ));
     tools_builder.register(Arc::new(crate::tools::builtin::domotics::DeviceStatus::new(domotics_slot.clone())));
     tools_builder.register(Arc::new(crate::tools::builtin::bmo_settings::BmoSettings::new(settings_store.clone())));
-    tools_builder.register(Arc::new(crate::tools::builtin::weather::GetWeather::new(config.weather.clone())));
+    let weather = Arc::new(crate::tools::builtin::weather::GetWeather::new(config.weather.clone()));
+    tools_builder.register(weather.clone());
     tools_builder.set_context_source(crate::tools::commands::ContextSource {
         catalog: catalog_store.clone(),
         domotics: domotics_slot.clone(),
@@ -84,6 +85,9 @@ async fn main() -> anyhow::Result<()> {
         catalog_store,
         domotics_slot,
     ));
+    if app_state.weather.set(weather).is_err() {
+        tracing::warn!("weather handle was already set");
+    }
 
     // ── STT engine ──────────────────────────────────────────────────────
     let stt: Arc<dyn stt::SpeechToTextEngine> = {
@@ -233,8 +237,20 @@ async fn main() -> anyhow::Result<()> {
         });
         let telegram_token = config.telegram.bot_token.clone();
         let alert_settings = settings_store.subscribe();
+        // Every cat alert also reaches the face on the Pi's screen.
+        let (telegram_alert_tx, telegram_alert_rx) = tokio::sync::mpsc::channel(8);
+        let face_state = app_state.clone();
+        tokio::spawn(async move {
+            let mut alert_rx = alert_rx;
+            while let Some(alert) = alert_rx.recv().await {
+                face_state.show_cat(alert.jpeg.clone()).await;
+                if let Err(error) = telegram_alert_tx.try_send(alert) {
+                    tracing::warn!(%error, "cat alert not forwarded to Telegram");
+                }
+            }
+        });
         let cat_alert_task = tokio::spawn(async move {
-            telegram::alerts::run_cat_alert_notifier(telegram_token, alert_rx, alert_settings)
+            telegram::alerts::run_cat_alert_notifier(telegram_token, telegram_alert_rx, alert_settings)
                 .await;
         });
         (Some(vision_task), Some(cat_alert_task))

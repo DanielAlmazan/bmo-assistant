@@ -119,6 +119,25 @@ pub struct RuntimeSettings {
     /// orders say nothing, see [`crate::tts::chime`]). Off means total
     /// silence.
     pub confirm_chime: bool,
+    /// Night window in which the face on the Pi's screen sleeps (same
+    /// shape as the alert window; `enabled: false` never sleeps).
+    pub face_sleep: AlertSchedule,
+    /// Minutes asleep before the face screen goes dark; `0` never.
+    pub face_screen_off_minutes: u32,
+    /// Subtitles on the Pi's face: what BMO says and what it heard.
+    pub face_subtitles: bool,
+}
+
+/// Longest wait before the face screen goes dark.
+pub const MAX_FACE_SCREEN_OFF_MINUTES: u32 = 240;
+
+/// Default night window for the face: 23:30–07:30.
+fn default_face_sleep() -> AlertSchedule {
+    AlertSchedule {
+        enabled: true,
+        start: NaiveTime::from_hms_opt(23, 30, 0).unwrap_or_default(),
+        end: NaiveTime::from_hms_opt(7, 30, 0).unwrap_or_default(),
+    }
 }
 
 impl Default for RuntimeSettings {
@@ -131,6 +150,9 @@ impl Default for RuntimeSettings {
             alert_schedule: AlertSchedule::default(),
             alert_cooldown_minutes: 0,
             confirm_chime: true,
+            face_sleep: default_face_sleep(),
+            face_screen_off_minutes: 10,
+            face_subtitles: true,
         }
     }
 }
@@ -148,6 +170,16 @@ impl RuntimeSettings {
                 "la confianza mínima debe estar entre {} y {} %",
                 CAT_CONFIDENCE_PERCENT_RANGE.start(),
                 CAT_CONFIDENCE_PERCENT_RANGE.end()
+            )));
+        }
+        if self.face_sleep.enabled && self.face_sleep.start == self.face_sleep.end {
+            return Err(SettingsError::Invalid(
+                "el horario nocturno de la pantalla necesita horas de inicio y fin distintas".into(),
+            ));
+        }
+        if self.face_screen_off_minutes > MAX_FACE_SCREEN_OFF_MINUTES {
+            return Err(SettingsError::Invalid(format!(
+                "la pantalla no puede esperar más de {MAX_FACE_SCREEN_OFF_MINUTES} minutos para apagarse"
             )));
         }
         if self.alert_cooldown_minutes > MAX_ALERT_COOLDOWN_MINUTES {
@@ -182,6 +214,15 @@ impl RuntimeSettings {
         if let Some(value) = patch.confirm_chime {
             next.confirm_chime = value;
         }
+        if let Some(value) = patch.face_sleep {
+            next.face_sleep = value;
+        }
+        if let Some(value) = patch.face_screen_off_minutes {
+            next.face_screen_off_minutes = value;
+        }
+        if let Some(value) = patch.face_subtitles {
+            next.face_subtitles = value;
+        }
         next
     }
 }
@@ -197,6 +238,9 @@ pub struct SettingsPatch {
     pub alert_schedule: Option<AlertSchedule>,
     pub alert_cooldown_minutes: Option<u32>,
     pub confirm_chime: Option<bool>,
+    pub face_sleep: Option<AlertSchedule>,
+    pub face_screen_off_minutes: Option<u32>,
+    pub face_subtitles: Option<bool>,
 }
 
 /// Outcome of [`alert_decision`].
@@ -420,6 +464,22 @@ mod tests {
             ..RuntimeSettings::default()
         };
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn face_settings_default_to_a_night_window_and_validate() {
+        let defaults = RuntimeSettings::default();
+        assert!(defaults.face_sleep.enabled && defaults.face_sleep.allows(t(2, 0)));
+        assert!(!defaults.face_sleep.allows(t(12, 0)) || !defaults.face_sleep.enabled);
+        assert!(defaults.face_subtitles);
+        let bad = RuntimeSettings { face_sleep: window(t(1, 0), t(1, 0)), ..RuntimeSettings::default() };
+        assert!(bad.validate().is_err());
+        let bad = RuntimeSettings { face_screen_off_minutes: 999, ..RuntimeSettings::default() };
+        assert!(bad.validate().is_err());
+        // Old settings files without the face fields still load.
+        let old: RuntimeSettings =
+            serde_json::from_str(r#"{"confirm_chime":false}"#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(old.face_screen_off_minutes, 10);
     }
 
     #[test]

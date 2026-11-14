@@ -2,50 +2,68 @@
 //!
 //! A light native alternative to a kiosk browser: a Wayland window
 //! (winit + softbuffer) painted on the CPU with tiny-skia. The face model
-//! is the shared `bmo-face` crate; this program only listens to BMO's
-//! `/ws` like any web client and paints the frames.
+//! is the shared `bmo-face` crate; this program listens to BMO's `/ws`
+//! like any web client, calls its REST API from worker threads, and paints
+//! only while something moves (otherwise it sleeps until the next blink,
+//! glance or deadline).
 //!
-//! It only draws while something moves (blinks, glances, speech, thinking
-//! dots, a finger on the screen); otherwise it sleeps until the next
-//! scheduled blink or glance.
-//!
-//! Touch: labwc turns the touchscreen into pointer events
-//! (`mouseEmulation`), so mouse buttons and real touch events both feed
-//! the gesture recogniser.
-//! - Tap: BMO blinks and, when idle, starts listening (as if it had heard
-//!   «Bimo»), through `{"action":"listen"}` on `/ws`.
-//! - Hold still 2.5 s: menu with «Ir al escritorio» (exits cleanly; the
+//! Touch (labwc turns the touchscreen into pointer events with
+//! `mouseEmulation`, so mouse buttons and real touch both work):
+//! - Tap: BMO blinks and, when idle, listens («tocar para hablar»).
+//! - Tap an eye: BMO complains. Slow stroke across the face: BMO is happy.
+//! - Swipe up: clock and weather. Swipe down: quick panel (routines,
+//!   lights, settings). Swipe left: live camera. Tap or swipe right closes.
+//! - Hold still 2.5 s: menu with «Ir al escritorio» (clean exit; the
 //!   service only restarts after failures) and «Cancelar».
+//! - At night (settings «Pantalla de BMO») BMO sleeps and, later, the
+//!   screen goes dark; any touch only wakes it for a few minutes.
+//!
+//! BMO's cat alerts show the photo for a few seconds with a surprised face.
 //!
 //! Environment:
-//! - `BMO_FACE_WS`: WebSocket URL (default `ws://127.0.0.1:8080/ws`).
+//! - `BMO_FACE_WS`: WebSocket URL (default `ws://127.0.0.1:8080/ws`); the
+//!   REST API is assumed next to it.
 //! - `BMO_FACE_LIPSYNC_MS`: speaker output latency to delay the mouth by
 //!   (default 60, same as the web face's `?lipsync=`).
-//! - `BMO_FACE_FONT`: font for menus (default bold DejaVu Sans).
+//! - `BMO_FACE_FONT`: font for text (default bold DejaVu Sans).
 //! - `BMO_FACE_WINDOWED=1`: a normal 800×450 window instead of full screen.
+//! - `BMO_FACE_SUBTITLES=0`: never show subtitles, whatever the settings say.
 
+mod api;
+mod camera;
+mod clock;
 mod gesture;
 mod link;
+mod night;
 mod painter;
+mod panel;
+mod subtitle;
 mod text;
 mod ui;
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
-use bmo_face::{Face, State};
+use bmo_face::{Face, Reaction, State};
+use chrono::Timelike;
+use tiny_skia::Pixmap;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, StartCause, TouchPhase, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Fullscreen, Window, WindowId};
 
-use crate::gesture::{Gesture, Recognizer};
+use crate::api::Api;
+use crate::gesture::{Direction, Gesture, Recognizer};
 use crate::link::Event;
+use crate::night::{FaceSettings, Night, Screen};
 use crate::painter::{Painter, View};
+use crate::panel::{Action, Panel, PanelData};
+use crate::subtitle::Subtitle;
 use crate::text::Text;
 use crate::ui::{Hit, Menu};
 
@@ -53,6 +71,12 @@ const DEFAULT_WS: &str = "ws://127.0.0.1:8080/ws";
 const DEFAULT_LIPSYNC_MS: f64 = 60.0;
 /// Contact id used for the mouse (touch ids come from the compositor).
 const MOUSE: u64 = u64::MAX;
+/// Settings are re-read this often, besides on every change event.
+const SETTINGS_EVERY_MS: f64 = 5.0 * 60_000.0;
+/// A cat photo stays up this long.
+const CAT_MS: f64 = 6_000.0;
+/// Taps this close to an eye (view units) poke the eye.
+const EYE_RADIUS: f64 = 95.0;
 
 /// Window, softbuffer surface and painter, created once the event loop
 /// is running.
@@ -64,6 +88,15 @@ struct Gfx {
     painter: Option<Painter>,
 }
 
+/// What covers the face, if anything. Only one at a time.
+enum Overlay {
+    None,
+    Menu(Menu),
+    Clock { until: f64 },
+    Panel(Panel),
+    Camera { _live: camera::Live, frame: Option<Arc<Pixmap>> },
+}
+
 struct App {
     clock: Instant,
     face: Face,
@@ -73,10 +106,20 @@ struct App {
     wake_at: Option<Instant>,
     gestures: Recognizer,
     cursor: PhysicalPosition<f64>,
-    menu: Option<Menu>,
     text: Option<Text>,
     /// Requests for BMO (the connection thread sends them).
     outbox: link::Outbox,
+    api: Api,
+    proxy: EventLoopProxy<Event>,
+    settings: FaceSettings,
+    settings_due: f64,
+    subtitles_allowed: bool,
+    night: Night,
+    screen: Screen,
+    subtitle: Option<Subtitle>,
+    overlay: Overlay,
+    weather: Option<(f64, clock::Weather)>,
+    cat: Option<(Arc<Pixmap>, f64)>,
     /// Set when the window could not be opened, so the process exits with
     /// an error and systemd retries (a clean exit means "go to desktop").
     failed: Option<anyhow::Error>,
@@ -104,6 +147,60 @@ impl App {
         self.gfx = Some(Gfx { window, _context: context, surface, painter: None });
         Ok(())
     }
+
+    // ---- Background requests ------------------------------------------
+
+    fn load_settings(&mut self) {
+        self.settings_due = self.now() + SETTINGS_EVERY_MS;
+        self.api.spawn(&self.proxy, |api| match api.get_json("/api/settings") {
+            Ok(reply) => FaceSettings::from_api(&reply).map(Event::SettingsLoaded),
+            Err(error) => {
+                tracing::debug!(%error, "could not load settings");
+                None
+            }
+        });
+    }
+
+    fn load_weather(&self) {
+        self.api.spawn(&self.proxy, |api| {
+            let weather = api.get_json("/api/weather").ok().and_then(|v| clock::Weather::from_api(&v));
+            Some(Event::WeatherLoaded(weather))
+        });
+    }
+
+    fn load_panel(&self) {
+        self.api.spawn(&self.proxy, |api| {
+            let catalog = api.get_json("/api/catalog");
+            let settings = api.get_json("/api/settings");
+            match (catalog, settings) {
+                (Ok(catalog), Ok(settings)) => Some(Event::PanelLoaded(PanelData::from_api(&catalog, &settings))),
+                (Err(error), _) | (_, Err(error)) => {
+                    tracing::warn!(%error, "could not load the panel");
+                    Some(Event::PanelResult("No he podido cargar el panel".into()))
+                }
+            }
+        });
+    }
+
+    fn load_cat_photo(&self) {
+        self.api.spawn(&self.proxy, |api| {
+            match api.get_bytes("/api/cat-photo", camera::MAX_JPEG).and_then(|jpeg| camera::decode(&jpeg)) {
+                Ok(photo) => Some(Event::CatPhoto(Arc::new(photo))),
+                Err(error) => {
+                    tracing::warn!(%error, "could not load the cat photo");
+                    None
+                }
+            }
+        });
+    }
+
+    fn send(&self, request: String) {
+        if self.outbox.send(request).is_err() {
+            tracing::warn!("the BMO link thread is gone; request dropped");
+        }
+    }
+
+    // ---- Touch --------------------------------------------------------
 
     /// Window pixels to view units, using the current window size.
     fn to_view(&self, position: PhysicalPosition<f64>) -> (f64, f64) {
@@ -135,29 +232,130 @@ impl App {
     fn on_gesture(&mut self, gesture: Gesture, event_loop: &ActiveEventLoop) {
         let now = self.now();
         tracing::debug!(?gesture, "gesture");
-        if let Some(menu) = self.menu {
-            if let Gesture::Tap { x, y } = gesture {
-                match menu.hit(x, y) {
-                    Hit::Desktop => {
-                        tracing::info!("leaving to the desktop (touch menu)");
-                        event_loop.exit();
-                    }
-                    Hit::Cancel | Hit::Outside => self.menu = None,
-                    Hit::Panel => {}
-                }
-            }
+        if self.screen != Screen::Awake {
+            // Asleep or dark: a touch only wakes BMO up.
+            self.night.poke(now);
+            self.face.set_sleeping(false);
+            self.screen = Screen::Awake;
             return;
         }
-        match gesture {
-            Gesture::Tap { .. } => {
-                self.face.blink_now(now);
-                if self.face.state() == State::Idle && self.outbox.send(link::LISTEN.to_string()).is_err() {
-                    tracing::warn!("the BMO link thread is gone; cannot ask it to listen");
+        self.night.poke(now);
+        match &mut self.overlay {
+            Overlay::Menu(menu) => {
+                if let Gesture::Tap { x, y } = gesture {
+                    match menu.hit(x, y) {
+                        Hit::Desktop => {
+                            tracing::info!("leaving to the desktop (touch menu)");
+                            event_loop.exit();
+                        }
+                        Hit::Cancel | Hit::Outside => self.overlay = Overlay::None,
+                        Hit::Panel => {}
+                    }
                 }
             }
-            Gesture::LongPress { .. } => self.menu = Some(Menu::open(now)),
-            Gesture::Swipe(_) | Gesture::Stroke(_) => {}
+            Overlay::Panel(panel) => match gesture {
+                Gesture::Tap { x, y } => match panel.tap(x, y, now) {
+                    Action::Close => self.overlay = Overlay::None,
+                    Action::Nothing => {}
+                    Action::Scene(name) => {
+                        panel.set_message(format!("Activando «{name}»…"), now);
+                        self.send(link::chat(&format!("Activa {name}")));
+                    }
+                    Action::Lights(room, on) => {
+                        let order = panel::lights_order(room.as_deref(), on);
+                        panel.set_message(format!("{order}…"), now);
+                        self.send(link::chat(&order));
+                    }
+                    Action::Toggle(key, value) => {
+                        panel.set_message("Guardando…", now);
+                        self.api.spawn(&self.proxy, move |api| {
+                            let body = serde_json::json!({ key: value });
+                            Some(match api.send_json("PATCH", "/api/settings", &body) {
+                                Ok(_) => Event::PanelResult("Guardado ✓".into()),
+                                Err(error) => Event::PanelResult(format!("No se pudo guardar: {error}")),
+                            })
+                        });
+                    }
+                },
+                Gesture::Swipe(Direction::Up) | Gesture::Swipe(Direction::Right) => self.overlay = Overlay::None,
+                _ => {}
+            },
+            Overlay::Clock { .. } | Overlay::Camera { .. } => {
+                if matches!(gesture, Gesture::Tap { .. } | Gesture::Swipe(_)) {
+                    self.overlay = Overlay::None;
+                }
+            }
+            Overlay::None => match gesture {
+                Gesture::Tap { x, y } => {
+                    let on_eye = bmo_face::EYES.iter().any(|(ex, ey)| (x - ex).hypot(y - ey) < EYE_RADIUS);
+                    if on_eye {
+                        self.face.react(Reaction::Annoyed, now);
+                    } else {
+                        self.face.blink_now(now);
+                        if self.face.state() == State::Idle {
+                            self.send(link::LISTEN.to_string());
+                        }
+                    }
+                }
+                Gesture::Stroke(_) => self.face.react(Reaction::Delighted, now),
+                Gesture::LongPress { .. } => self.overlay = Overlay::Menu(Menu::open(now)),
+                Gesture::Swipe(Direction::Up) => {
+                    if self.weather.as_ref().is_none_or(|(at, _)| now - at > clock::WEATHER_MAX_AGE_MS) {
+                        self.load_weather();
+                    }
+                    self.overlay = Overlay::Clock { until: now + clock::CLOCK_MS };
+                }
+                Gesture::Swipe(Direction::Down) => {
+                    self.overlay = Overlay::Panel(Panel::open(now));
+                    self.load_panel();
+                }
+                Gesture::Swipe(Direction::Left) => {
+                    let live = camera::Live::start(&self.api, &self.proxy);
+                    self.overlay = Overlay::Camera { _live: live, frame: None };
+                }
+                Gesture::Swipe(Direction::Right) => {}
+            },
         }
+    }
+
+    // ---- Drawing ------------------------------------------------------
+
+    fn expire(&mut self, now: f64) {
+        let expired = match &self.overlay {
+            Overlay::Menu(menu) => now >= menu.deadline(),
+            Overlay::Clock { until } => now >= *until,
+            Overlay::Panel(panel) => now >= panel.deadline(),
+            Overlay::Camera { .. } | Overlay::None => false,
+        };
+        if expired {
+            self.overlay = Overlay::None;
+        }
+        if self.subtitle.as_ref().is_some_and(|s| now >= s.deadline()) {
+            self.subtitle = None;
+        }
+        if self.cat.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.cat = None;
+        }
+    }
+
+    /// Earliest moment something on screen changes by itself.
+    fn next_deadline(&self, face_wake: f64) -> f64 {
+        let overlay = match &self.overlay {
+            Overlay::Menu(menu) => menu.deadline(),
+            Overlay::Clock { until } => *until,
+            Overlay::Panel(panel) => panel.deadline(),
+            Overlay::Camera { .. } | Overlay::None => f64::INFINITY,
+        };
+        [
+            face_wake,
+            overlay,
+            self.subtitle.as_ref().map_or(f64::INFINITY, Subtitle::deadline),
+            self.cat.as_ref().map_or(f64::INFINITY, |(_, until)| *until),
+            self.night.next_change(&self.settings).unwrap_or(f64::INFINITY),
+            self.settings_due,
+        ]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min)
     }
 
     fn draw(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
@@ -165,9 +363,20 @@ impl App {
         if let Some(gesture) = self.gestures.poll(now) {
             self.on_gesture(gesture, event_loop);
         }
-        if self.menu.is_some_and(|m| now >= m.deadline()) {
-            self.menu = None;
+        if now >= self.settings_due {
+            self.load_settings();
         }
+        self.expire(now);
+        let local = chrono::Local::now();
+        let minute = local.hour() * 60 + local.minute();
+        let busy = !matches!(self.face.state(), State::Idle | State::Offline);
+        self.screen = self.night.update(&self.settings, minute, busy, now);
+        self.face.set_sleeping(self.screen != Screen::Awake);
+        if self.screen != Screen::Awake {
+            self.overlay = Overlay::None;
+            self.cat = None;
+        }
+
         let frame = self.face.frame(now);
         let hold = self.gestures.hold(now);
         let Some(gfx) = self.gfx.as_mut() else { return Ok(()) };
@@ -183,28 +392,60 @@ impl App {
             gfx.painter = Painter::new(size.width, size.height);
         }
         let Some(painter) = gfx.painter.as_mut() else { return Ok(()) };
-        painter.paint(&frame.scene);
-        if let Some((x, y, progress)) = hold {
-            ui::draw_hold_ring(painter, x, y, progress);
-        }
-        if let Some(menu) = &self.menu {
-            menu.draw(painter, self.text.as_mut());
+        if self.screen == Screen::Dark {
+            painter.pixmap_mut().fill(tiny_skia::Color::BLACK);
+        } else {
+            painter.paint(&frame.scene);
+            if let (Some(subtitle), Some(text)) = (&self.subtitle, self.text.as_mut()) {
+                subtitle.draw(painter, text);
+            }
+            if let Some((photo, _)) = &self.cat {
+                camera::draw_fit(painter, photo, 380.0, 330.0, 520.0, 360.0);
+            }
+            match &self.overlay {
+                Overlay::None => {}
+                Overlay::Menu(menu) => menu.draw(painter, self.text.as_mut()),
+                Overlay::Clock { .. } => {
+                    if let Some(text) = self.text.as_mut() {
+                        clock::draw(painter, text, local, self.weather.as_ref().map(|(_, w)| w));
+                    }
+                }
+                Overlay::Panel(panel) => panel.draw(painter, self.text.as_mut()),
+                Overlay::Camera { frame, .. } => {
+                    painter.pixmap_mut().fill(tiny_skia::Color::BLACK);
+                    match frame {
+                        Some(frame) => {
+                            camera::draw_fit(painter, frame, 0.0, 0.0, bmo_face::VIEW_W, bmo_face::VIEW_H);
+                        }
+                        None => {
+                            if let Some(text) = self.text.as_mut() {
+                                let view = painter.view();
+                                let (cx, y) = view.to_px(640.0, 370.0);
+                                let size = (40.0 * view.scale) as f32;
+                                let soft = bmo_face::Color::hex(0xC9E4C3);
+                                text.draw_centered(painter.pixmap_mut(), "Conectando con la cámara…", size, cx, y, soft);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((x, y, progress)) = hold {
+                ui::draw_hold_ring(painter, x, y, progress);
+            }
         }
         let mut buffer = gfx.surface.buffer_mut().map_err(|e| anyhow::anyhow!("buffer: {e}"))?;
         painter.copy_into(&mut buffer);
         gfx.window.pre_present_notify();
         buffer.present().map_err(|e| anyhow::anyhow!("present: {e}"))?;
 
-        if frame.animating || hold.is_some() {
+        let animating = (frame.animating && self.screen != Screen::Dark) || hold.is_some();
+        if animating {
             // Throttled to the compositor's frame callbacks.
             gfx.window.request_redraw();
             self.wake_at = None;
         } else {
-            let mut wake = frame.wake_at;
-            if let Some(menu) = &self.menu {
-                wake = wake.min(menu.deadline());
-            }
-            let wait = Duration::from_secs_f64(((wake - now) / 1000.0).max(0.0));
+            let wake = self.next_deadline(frame.wake_at);
+            let wait = Duration::from_secs_f64(((wake - now) / 1000.0).clamp(0.0, 3600.0));
             self.wake_at = Some(Instant::now() + wait);
         }
         Ok(())
@@ -214,6 +455,10 @@ impl App {
         if let Some(gfx) = &self.gfx {
             gfx.window.request_redraw();
         }
+    }
+
+    fn subtitles_on(&self) -> bool {
+        self.subtitles_allowed && self.settings.subtitles
     }
 }
 
@@ -238,9 +483,66 @@ impl ApplicationHandler<Event> for App {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: Event) {
         let now = self.now();
         match event {
+            Event::Connected | Event::SettingsChanged => self.load_settings(),
             Event::State(state) => self.face.set_state(state, now),
-            Event::Speak(timeline) => self.face.speak(timeline, self.lipsync_ms, now),
+            Event::Speak(timeline, text) => {
+                if self.subtitles_on() {
+                    let duration = timeline.duration_ms + self.lipsync_ms;
+                    if let Some(subtitle) = text.and_then(|t| Subtitle::said(&t, now, duration)) {
+                        self.subtitle = Some(subtitle);
+                    }
+                }
+                self.face.speak(timeline, self.lipsync_ms, now);
+            }
+            Event::Heard(text) => {
+                if self.subtitles_on() {
+                    self.subtitle = Subtitle::heard(&text, now);
+                }
+            }
             Event::Disconnected => self.face.set_state(State::Offline, now),
+            Event::Reply(text) => {
+                if let Overlay::Panel(panel) = &mut self.overlay {
+                    panel.set_message(text, now);
+                }
+            }
+            Event::SettingsLoaded(settings) => self.settings = settings,
+            Event::WeatherLoaded(weather) => {
+                if let Some(weather) = weather {
+                    self.weather = Some((now, weather));
+                }
+            }
+            Event::PanelLoaded(data) => {
+                if let Overlay::Panel(panel) = &mut self.overlay {
+                    panel.set_data(data);
+                }
+            }
+            Event::PanelResult(message) => {
+                if let Overlay::Panel(panel) = &mut self.overlay {
+                    panel.set_message(message, now);
+                    self.load_panel();
+                }
+            }
+            Event::Cat => {
+                if self.screen == Screen::Awake && matches!(self.overlay, Overlay::None) {
+                    self.load_cat_photo();
+                }
+            }
+            Event::CatPhoto(photo) => {
+                if self.screen == Screen::Awake {
+                    self.cat = Some((photo, now + CAT_MS));
+                    self.face.react(Reaction::Surprised, now);
+                }
+            }
+            Event::CameraFrame(next) => {
+                if let Overlay::Camera { frame, .. } = &mut self.overlay {
+                    *frame = Some(next);
+                }
+            }
+            Event::CameraFailed => {
+                if matches!(self.overlay, Overlay::Camera { .. }) {
+                    self.overlay = Overlay::None;
+                }
+            }
         }
         self.redraw();
     }
@@ -306,6 +608,7 @@ fn main() -> anyhow::Result<()> {
         Err(_) => DEFAULT_LIPSYNC_MS,
     };
     let windowed = std::env::var("BMO_FACE_WINDOWED").is_ok_and(|v| v == "1");
+    let subtitles_allowed = std::env::var("BMO_FACE_SUBTITLES").map_or(true, |v| v != "0");
     let font = std::env::var("BMO_FACE_FONT").map_or_else(|_| PathBuf::from(text::DEFAULT_FONT), PathBuf::from);
     let text = match Text::load(&font) {
         Ok(text) => Some(text),
@@ -316,7 +619,9 @@ fn main() -> anyhow::Result<()> {
     };
 
     let event_loop = EventLoop::<Event>::with_user_event().build().context("event loop")?;
-    let outbox = link::spawn(url, event_loop.create_proxy()).context("start the BMO link thread")?;
+    let proxy = event_loop.create_proxy();
+    let api = Api::from_ws_url(&url);
+    let outbox = link::spawn(url, proxy.clone()).context("start the BMO link thread")?;
 
     let seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -335,9 +640,19 @@ fn main() -> anyhow::Result<()> {
         wake_at: None,
         gestures: Recognizer::default(),
         cursor: PhysicalPosition::new(0.0, 0.0),
-        menu: None,
         text,
         outbox,
+        api,
+        proxy,
+        settings: FaceSettings::default(),
+        settings_due: SETTINGS_EVERY_MS,
+        subtitles_allowed,
+        night: Night::default(),
+        screen: Screen::Awake,
+        subtitle: None,
+        overlay: Overlay::None,
+        weather: None,
+        cat: None,
         failed: None,
     };
     event_loop.run_app(&mut app).context("event loop")?;

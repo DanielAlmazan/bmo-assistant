@@ -4,6 +4,7 @@
 use crate::geometry::{
     Ellipse, Expression, MouthShape, brow, eye, happy_eye, mouth_paths, speech_mouth,
 };
+use crate::path::{Path, Segment};
 use crate::rng::Rng;
 use crate::scene::{Color, Geom, Layer, Paint, Scene, Shape};
 use crate::timeline::{Mood, Timeline, Viseme};
@@ -57,6 +58,74 @@ impl State {
             "offline" => State::Offline,
             _ => State::Idle,
         }
+    }
+}
+
+/// A short expression on top of the current state: a reaction to being
+/// touched, or to something BMO sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reaction {
+    /// Squinting, frowning: someone poked an eye.
+    Annoyed,
+    /// ^^ eyes and a big smile: a pat on the face.
+    Delighted,
+    /// Wide eyes, raised brows, «o» mouth: a cat!
+    Surprised,
+}
+
+impl Reaction {
+    fn duration_ms(self) -> f64 {
+        match self {
+            Reaction::Annoyed => 1_200.0,
+            Reaction::Delighted => 2_200.0,
+            Reaction::Surprised => 4_000.0,
+        }
+    }
+}
+
+fn reaction_pose(reaction: Reaction) -> Pose {
+    let rest = MouthShape::REST;
+    match reaction {
+        Reaction::Annoyed => Pose {
+            open: 0.55,
+            size: 1.0,
+            happy: 0.0,
+            brow_l: 0.4,
+            brow_r: 0.4,
+            tilt: -3.0,
+            mouth: MouthShape { w: 46.0, h: 0.0, bow: -8.0, ..rest },
+        },
+        Reaction::Delighted => Pose {
+            open: 1.0,
+            size: 1.05,
+            happy: 1.0,
+            brow_l: 0.9,
+            brow_r: 0.9,
+            tilt: 3.0,
+            mouth: MouthShape { w: 110.0, h: 36.0, bow: 22.0, round: 0.6, teeth: 0.8, tongue: 0.4, ..rest },
+        },
+        Reaction::Surprised => Pose {
+            open: 1.35,
+            size: 1.18,
+            happy: 0.0,
+            brow_l: 1.5,
+            brow_r: 1.5,
+            tilt: 0.0,
+            mouth: MouthShape { w: 40.0, h: 52.0, up: 30.0, bow: 0.0, round: 1.0, teeth: 0.0, tongue: 0.3, ..rest },
+        },
+    }
+}
+
+/// Asleep (night mode): eyes shut, a small closed mouth.
+fn sleeping_pose() -> Pose {
+    Pose {
+        open: 0.05,
+        size: 1.0,
+        happy: 0.0,
+        brow_l: 0.0,
+        brow_r: 0.0,
+        tilt: 2.0,
+        mouth: MouthShape { w: 50.0, bow: 6.0, ..MouthShape::REST },
     }
 }
 
@@ -182,6 +251,8 @@ pub struct Face {
     thinking_since: f64,
     dots: f64,
     rng: Rng,
+    reaction: Option<(Reaction, f64)>,
+    sleeping: bool,
 }
 
 impl Face {
@@ -202,6 +273,8 @@ impl Face {
             thinking_since: now,
             dots: 0.0,
             rng: Rng::new(seed),
+            reaction: None,
+            sleeping: false,
         };
         face.apply_pose();
         face.current = face.target;
@@ -245,6 +318,45 @@ impl Face {
         }
     }
 
+    /// Show `reaction` for a moment. Ignored while offline or asleep.
+    pub fn react(&mut self, reaction: Reaction, now: f64) {
+        if self.state == State::Offline || self.sleeping {
+            return;
+        }
+        self.reaction = Some((reaction, now + reaction.duration_ms()));
+        if reaction == Reaction::Annoyed {
+            self.blink = Some(Blink { start: now, double: true });
+        }
+        self.apply_pose();
+    }
+
+    /// Night mode: asleep, BMO shuts its eyes and stops blinking and
+    /// glancing; the frame shows a few «z».
+    pub fn set_sleeping(&mut self, sleeping: bool) {
+        if sleeping != self.sleeping {
+            self.sleeping = sleeping;
+            self.reaction = None;
+            self.blink = None;
+            self.apply_pose();
+        }
+    }
+
+    /// Whether the face is asleep.
+    pub fn is_sleeping(&self) -> bool {
+        self.sleeping
+    }
+
+    /// The pose the face rests in now: asleep, reacting or its state's.
+    fn resting_pose(&self) -> Pose {
+        if self.sleeping {
+            sleeping_pose()
+        } else if let Some((reaction, _)) = self.reaction {
+            reaction_pose(reaction)
+        } else {
+            pose(self.state)
+        }
+    }
+
     fn enter(&mut self, state: State, now: f64) {
         if state == State::Thinking && self.state != State::Thinking {
             self.thinking_since = now;
@@ -262,8 +374,9 @@ impl Face {
     }
 
     fn apply_pose(&mut self) {
-        let pose = pose(self.state);
-        let mood = if self.state == State::Speaking { mood_overrides(self.mood) } else { [None; 5] };
+        let pose = self.resting_pose();
+        let plain = !self.sleeping && self.reaction.is_none();
+        let mood = if plain && self.state == State::Speaking { mood_overrides(self.mood) } else { [None; 5] };
         self.target.open = mood[0].unwrap_or(pose.open);
         self.target.size = mood[1].unwrap_or(pose.size);
         self.target.happy = pose.happy;
@@ -271,7 +384,12 @@ impl Face {
         self.target.brow_r = mood[3].unwrap_or(pose.brow_r);
         self.target.tilt = mood[4].unwrap_or(pose.tilt);
         self.mouth_target = pose.mouth;
-        self.pick_gaze();
+        if self.sleeping {
+            self.target.gx = 0.0;
+            self.target.gy = 0.0;
+        } else {
+            self.pick_gaze();
+        }
     }
 
     fn schedule_blink(&mut self, now: f64) {
@@ -367,13 +485,22 @@ impl Face {
         let dt = ((now - self.last_frame.unwrap_or(now)) / 1000.0).clamp(0.001, 0.1);
         self.last_frame = Some(now);
 
-        if now >= self.next_blink_at && self.state != State::Offline {
-            let double = self.rng.next() < 0.18;
-            self.blink = Some(Blink { start: now, double });
+        if self.reaction.is_some_and(|(_, until)| now >= until) {
+            self.reaction = None;
+            self.apply_pose();
+        }
+        let awake = self.state != State::Offline && !self.sleeping;
+        if now >= self.next_blink_at {
+            if awake {
+                let double = self.rng.next() < 0.18;
+                self.blink = Some(Blink { start: now, double });
+            }
             self.schedule_blink(now);
         }
         if now >= self.next_gaze_at {
-            self.pick_gaze();
+            if !self.sleeping {
+                self.pick_gaze();
+            }
             self.schedule_gaze(now);
         }
 
@@ -386,7 +513,7 @@ impl Face {
             self.target.bob = bob;
         } else {
             self.target.bob = 0.0;
-            self.mouth_target = pose(self.state).mouth;
+            self.mouth_target = self.resting_pose().mouth;
         }
 
         let talking = sample.is_some();
@@ -423,7 +550,8 @@ impl Face {
         } else {
             self.last_frame = None;
             // Sleep until the next blink or glance.
-            self.next_blink_at.min(self.next_gaze_at).max(now + 16.0)
+            let reaction_ends = self.reaction.map_or(f64::INFINITY, |(_, until)| until);
+            self.next_blink_at.min(self.next_gaze_at).min(reaction_ends).max(now + 16.0)
         };
         Frame { scene, animating, wake_at }
     }
@@ -465,6 +593,19 @@ impl Face {
         for (i, (cx, cy, r)) in DOTS.into_iter().enumerate() {
             let opacity = self.dots * dot_pulse(i, now - self.thinking_since);
             add(Geom::Ellipse(Ellipse { cx, cy, rx: r, ry: r }), Paint::Fill(Color::INK), opacity, Layer::Screen);
+        }
+
+        if self.sleeping {
+            // «z Z Z» rising to the upper right.
+            for (x, y, size) in [(1010.0, 190.0, 26.0), (1060.0, 135.0, 36.0), (1120.0, 70.0, 48.0)] {
+                let z = Path(vec![
+                    Segment::Move(x, y),
+                    Segment::Line(x + size, y),
+                    Segment::Line(x, y + size),
+                    Segment::Line(x + size, y + size),
+                ]);
+                add(Geom::Path(z), Paint::Stroke(Color::INK, 8.0), 0.45, Layer::Screen);
+            }
         }
 
         Scene {
@@ -576,6 +717,55 @@ mod tests {
         face.set_state(State::Idle, 5000.0);
         let frame = run(&mut face, 5000.0, 6000.0);
         assert!(frame.scene.shapes.iter().all(|s| s.layer != Layer::Screen));
+    }
+
+    #[test]
+    fn reactions_show_and_wear_off() {
+        let mut face = Face::new(0.0, 4);
+        face.react(Reaction::Delighted, 0.0);
+        let frame = run(&mut face, 0.0, 800.0);
+        let happy_eyes = |scene: &Scene| {
+            scene.shapes.iter().any(|s| s.paint == Paint::Stroke(Color::INK, 15.0))
+        };
+        assert!(happy_eyes(&frame.scene), "^^ eyes while delighted");
+        let frame = run(&mut face, 800.0, 5000.0);
+        assert!(!happy_eyes(&frame.scene), "back to normal eyes");
+    }
+
+    #[test]
+    fn a_resting_reaction_wakes_the_loop_when_it_ends() {
+        let mut face = Face::new(0.0, 4);
+        face.react(Reaction::Surprised, 0.0);
+        let mut now = 0.0;
+        loop {
+            let frame = face.frame(now);
+            if !frame.animating {
+                assert!(frame.wake_at <= Reaction::Surprised.duration_ms() + 1.0);
+                break;
+            }
+            now += 1000.0 / 60.0;
+            assert!(now < 4000.0, "should settle before the reaction ends");
+        }
+    }
+
+    #[test]
+    fn asleep_it_shows_zs_and_never_blinks() {
+        let mut face = Face::new(0.0, 6);
+        face.set_sleeping(true);
+        assert!(face.is_sleeping());
+        let mut now = 0.0;
+        let mut zs = 0;
+        while now < 20_000.0 {
+            let frame = face.frame(now);
+            assert!(face.blink.is_none());
+            zs = frame.scene.shapes.iter().filter(|s| s.paint == Paint::Stroke(Color::INK, 8.0)).count();
+            now += 50.0;
+        }
+        assert_eq!(zs, 3);
+        face.react(Reaction::Annoyed, now);
+        assert!(face.reaction.is_none(), "no reactions while asleep");
+        face.set_sleeping(false);
+        assert!(!run(&mut face, now, now + 3000.0).scene.shapes.iter().any(|s| s.paint == Paint::Stroke(Color::INK, 8.0)));
     }
 
     #[test]

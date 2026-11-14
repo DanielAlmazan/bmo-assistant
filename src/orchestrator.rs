@@ -118,6 +118,10 @@ impl Orchestrator {
                         }
                         Ok(t) => {
                             tracing::info!("STT: \"{}\"", t);
+                            // Shown as a subtitle on the Pi's face.
+                            self.state.publish_face_event(
+                                serde_json::json!({"type": "heard", "text": t}).to_string(),
+                            );
                             t
                         }
                         Err(e) => {

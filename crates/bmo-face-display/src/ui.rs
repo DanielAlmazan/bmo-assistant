@@ -181,4 +181,67 @@ mod tests {
             panic!("write {path}: {error}");
         }
     }
+
+    /// Renders every overlay into PPM images for a visual check:
+    /// `BMO_FACE_PREVIEW_DIR=/tmp/x cargo test -p bmo-face-display -- --ignored`.
+    #[test]
+    #[ignore = "writes preview images"]
+    fn preview_screens() {
+        use crate::{clock, panel, subtitle::Subtitle};
+        let Ok(dir) = std::env::var("BMO_FACE_PREVIEW_DIR") else { return };
+        let mut text = Text::load(std::path::Path::new(crate::text::DEFAULT_FONT)).unwrap_or_else(|e| panic!("{e}"));
+        let save = |name: &str, painter: &mut Painter| {
+            let (w, h) = painter.size();
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            for px in painter.pixmap_mut().data().chunks_exact(4) {
+                ppm.extend_from_slice(&px[..3]);
+            }
+            if let Err(error) = std::fs::write(format!("{dir}/{name}.ppm"), ppm) {
+                panic!("write {name}: {error}");
+            }
+        };
+        let face_after = |setup: &dyn Fn(&mut bmo_face::Face)| {
+            let mut face = bmo_face::Face::new(0.0, 3);
+            setup(&mut face);
+            let mut frame = face.frame(0.0);
+            for i in 1..40 {
+                frame = face.frame(f64::from(i) * 16.0);
+            }
+            frame.scene
+        };
+        let mut painter = Painter::new(800, 450).unwrap_or_else(|| panic!("pixmap"));
+
+        painter.paint(&face_after(&|_| {}));
+        if let Some(s) = Subtitle::said("Son las cinco y veinte de la tarde. ¿Quieres que encienda la luz del salón?", 0.0, 3000.0) {
+            s.draw(&mut painter, &mut text);
+        }
+        save("subtitle", &mut painter);
+
+        let weather = clock::Weather::from_api(&serde_json::json!({"now": 19, "sky": "Hay algunas nubes", "max": 22, "min": 12, "rain": 40}));
+        painter.paint(&face_after(&|_| {}));
+        clock::draw(&mut painter, &mut text, chrono::Local::now(), weather.as_ref());
+        save("clock", &mut painter);
+
+        let catalog = serde_json::json!({"catalog": {
+            "rooms": [{"name": "pasillo"}, {"name": "salón"}, {"name": "despacho"}],
+            "devices": [{"name": "luz pasillo", "room": "pasillo"}, {"name": "lámpara", "room": "salón"}, {"name": "flexo", "room": "despacho"}],
+            "scenes": [{"name": "Buenas noches"}, {"name": "Modo cine"}, {"name": "Me voy de casa"}]
+        }});
+        let settings = serde_json::json!({"settings": {"cat_detection": true, "cat_alerts": true, "confirm_chime": false, "face_subtitles": true}});
+        let mut p = panel::Panel::open(0.0);
+        p.set_data(panel::PanelData::from_api(&catalog, &settings));
+        p.set_message("He encendido las luces del pasillo.", 0.0);
+        painter.paint(&face_after(&|_| {}));
+        p.draw(&mut painter, Some(&mut text));
+        save("panel", &mut painter);
+
+        painter.paint(&face_after(&|f| f.set_sleeping(true)));
+        save("sleeping", &mut painter);
+        painter.paint(&face_after(&|f| f.react(bmo_face::Reaction::Surprised, 0.0)));
+        save("surprised", &mut painter);
+        painter.paint(&face_after(&|f| f.react(bmo_face::Reaction::Annoyed, 0.0)));
+        save("annoyed", &mut painter);
+        painter.paint(&face_after(&|f| f.react(bmo_face::Reaction::Delighted, 0.0)));
+        save("delighted", &mut painter);
+    }
 }

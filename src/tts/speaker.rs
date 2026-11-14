@@ -110,7 +110,7 @@ async fn speak_stream_inner(
             } else if chime_on && chime::is_ack(&sentence) {
                 let audio_path = write_cache_wav(cache_name, chime::wav()).await?;
                 let _speaker = state.speaker_lock.lock().await;
-                play(state, &audio_path, &chime::timeline(), output_device).await?;
+                play(state, &audio_path, &chime::timeline(), None, output_device).await?;
             }
         }
         return Ok(());
@@ -156,7 +156,8 @@ async fn speak_stream_inner(
             // One sound at a time on the speaker (walkie-talkie included).
             speaker = Some(state.speaker_lock.lock().await);
         }
-        if let Err(error) = play(state, &audio_path, &timeline, output_device).await {
+        let subtitle = super::is_speakable(&sentence).then_some(sentence.as_str());
+        if let Err(error) = play(state, &audio_path, &timeline, subtitle, output_device).await {
             tracing::warn!("sentence playback failed: {error:#}");
             first_error.get_or_insert(error);
         }
@@ -176,13 +177,14 @@ async fn speak_stream_inner(
     }
 }
 
-/// Play one WAV with `pw-play`, publishing its timeline as it starts, and
-/// wait for it to finish (killing a stuck player after the audio length
-/// plus [`PLAYBACK_GRACE`]).
+/// Play one WAV with `pw-play`, publishing its timeline (and `subtitle`,
+/// the sentence said, if any) as it starts, and wait for it to finish
+/// (killing a stuck player after the audio length plus [`PLAYBACK_GRACE`]).
 async fn play(
     state: &AppState,
     audio_path: &std::path::Path,
     timeline: &SpeechTimeline,
+    subtitle: Option<&str>,
     output_device: &str,
 ) -> anyhow::Result<()> {
     let mut child = tokio::process::Command::new("pw-play")
@@ -193,7 +195,10 @@ async fn play(
         .kill_on_drop(true)
         .spawn()?;
 
-    state.publish_face_event(timeline.to_event_json());
+    state.publish_face_event(match subtitle {
+        Some(text) => timeline.to_spoken_event_json(text),
+        None => timeline.to_event_json(),
+    });
     state.set_state(BmoState::Speaking).await;
 
     let limit = Duration::from_millis(u64::from(timeline.duration_ms)) + PLAYBACK_GRACE;
@@ -324,7 +329,7 @@ async fn speak_stream_to_client_inner(
 /// Mouth the text with estimated timing when there is no audio to play.
 async fn animate_without_audio(state: &AppState, text: &str) {
     let timeline = SpeechTimeline::from_text(text);
-    state.publish_face_event(timeline.to_event_json());
+    state.publish_face_event(timeline.to_spoken_event_json(text));
     state.set_state(BmoState::Speaking).await;
     tokio::time::sleep(Duration::from_millis(u64::from(timeline.duration_ms))).await;
 }

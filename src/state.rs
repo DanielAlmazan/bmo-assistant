@@ -51,6 +51,12 @@ pub struct AppState {
     /// "Listen now" requests for the local voice loop (touching the face on
     /// the Pi's screen), as if BMO had heard «Bimo».
     pub listen: ListenTrigger,
+
+    /// The weather tool, also used for the clock on the Pi's face
+    /// (`/api/weather`). Set once at startup by `main.rs`.
+    pub weather: std::sync::OnceLock<Arc<crate::tools::builtin::weather::GetWeather>>,
+    /// Snapshot of the last cat alert, for the face (`/api/cat-photo`).
+    pub last_cat_photo: RwLock<Option<Arc<[u8]>>>,
 }
 
 /// Lets a client ask the local voice loop to start listening right away.
@@ -152,6 +158,8 @@ impl AppState {
             settings,
             vision_available: AtomicBool::new(false),
             listen: ListenTrigger::new(),
+            weather: std::sync::OnceLock::new(),
+            last_cat_photo: RwLock::new(None),
         }
     }
 
@@ -159,6 +167,15 @@ impl AppState {
         *self.bmo_state.write().await = state;
         // No subscribers just means no web face is open right now.
         let _ = self.state_tx.send(state);
+    }
+
+    /// A cat alert: keep its photo for `/api/cat-photo` and tell the face,
+    /// unless cat alerts are switched off.
+    pub async fn show_cat(&self, jpeg: Arc<[u8]>) {
+        *self.last_cat_photo.write().await = Some(jpeg);
+        if self.settings.current().cat_alerts {
+            self.publish_face_event(r#"{"type":"cat"}"#.to_string());
+        }
     }
 
     /// Broadcast a serialized face event to every connected web face.

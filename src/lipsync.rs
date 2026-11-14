@@ -190,28 +190,37 @@ impl SpeechTimeline {
 
     /// Serialize as the `{"type":"speak", ...}` WebSocket event.
     pub fn to_event_json(&self) -> String {
-        self.to_json("speak", None)
+        self.to_json("speak", None, None)
+    }
+
+    /// Like [`to_event_json`](Self::to_event_json), plus the sentence being
+    /// said, for subtitles on the Pi's face.
+    pub fn to_spoken_event_json(&self, text: &str) -> String {
+        self.to_json("speak", None, Some(text))
     }
 
     /// Serialize as the `{"type":"speak_audio", "audio": bool, ...}` event
     /// sent to a web client that plays the sentence itself. When `has_audio`
     /// is true the WAV follows as the next binary WebSocket frame.
     pub fn to_client_event_json(&self, has_audio: bool) -> String {
-        self.to_json("speak_audio", Some(has_audio))
+        self.to_json("speak_audio", Some(has_audio), None)
     }
 
-    fn to_json(&self, kind: &str, audio: Option<bool>) -> String {
+    fn to_json(&self, kind: &str, audio: Option<bool>, text: Option<&str>) -> String {
         #[derive(Serialize)]
         struct Event<'a> {
             r#type: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             audio: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            text: Option<&'a str>,
             #[serde(flatten)]
             timeline: &'a SpeechTimeline,
         }
         match serde_json::to_string(&Event {
             r#type: kind,
             audio,
+            text,
             timeline: self,
         }) {
             Ok(json) => json,
@@ -642,6 +651,18 @@ mod tests {
             writer.finalize().expect("finalize");
         }
         cursor.into_inner()
+    }
+
+    #[test]
+    fn spoken_events_carry_the_sentence_for_subtitles() {
+        let timeline = SpeechTimeline::from_text("¿Qué tal?");
+        let plain: serde_json::Value = serde_json::from_str(&timeline.to_event_json()).unwrap_or_default();
+        assert!(plain.get("text").is_none());
+        let spoken: serde_json::Value =
+            serde_json::from_str(&timeline.to_spoken_event_json("¿Qué tal?")).unwrap_or_default();
+        assert_eq!(spoken["type"], "speak");
+        assert_eq!(spoken["text"], "¿Qué tal?");
+        assert!(spoken["visemes"].is_array());
     }
 
     #[test]

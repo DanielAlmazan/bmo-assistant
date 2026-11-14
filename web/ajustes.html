@@ -12,7 +12,7 @@
 <body>
 <main>
   <h1>Ajustes</h1>
-  <p class="lead">Lo que hace BMO cuando ve a los gatos y cómo te confirma las órdenes. Los cambios se aplican al momento, sin reiniciar.</p>
+  <p class="lead">Lo que hace BMO cuando ve a los gatos, cómo te confirma las órdenes y cómo se porta su pantalla. Los cambios se aplican al momento, sin reiniciar.</p>
   <p id="vision-warning" class="notice warn" hidden>La visión no está en marcha (desactivada en <code>config.toml</code> o detenida). Los ajustes se guardan, pero no tendrán efecto hasta que arranque.</p>
 
   <section>
@@ -76,11 +76,40 @@
     </div>
   </section>
 
+  <section>
+    <h2 class="dot dot-green">Pantalla de BMO</h2>
+    <div class="row">
+      <label for="face_subtitles">Subtítulos<span class="hint">En la pantalla de la Raspberry Pi, lo que dice BMO y lo que ha entendido cuando le hablas.</span></label>
+      <span class="switch"><input type="checkbox" id="face_subtitles"><span></span></span>
+    </div>
+    <div class="row">
+      <label for="sleep_enabled">Dormir por la noche<span class="hint">En esta franja BMO cierra los ojos. Si le tocas o le hablas, se despierta un rato. Si el fin es anterior al inicio, la franja cruza la medianoche.</span></label>
+      <span class="switch"><input type="checkbox" id="sleep_enabled"><span></span></span>
+    </div>
+    <div class="row">
+      <div class="times">
+        <label for="sleep_start">De</label><input type="time" id="sleep_start" step="60">
+        <label for="sleep_end">a</label><input type="time" id="sleep_end" step="60">
+      </div>
+    </div>
+    <div class="row">
+      <label for="screen_off">Apagar la pantalla<span class="hint">Tiempo dormido antes de dejar la pantalla en negro. Un toque la enciende.</span></label>
+      <select id="screen_off">
+        <option value="0">Nunca</option>
+        <option value="1">1 min</option>
+        <option value="5">5 min</option>
+        <option value="10">10 min</option>
+        <option value="30">30 min</option>
+        <option value="60">1 h</option>
+      </select>
+    </div>
+  </section>
+
   <p id="status" class="status" role="status">Cargando…</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const fields = ['cat_detection','cat_confidence','ignore_on_person','cat_alerts','schedule_enabled','schedule_start','schedule_end','cooldown','confirm_chime'];
+const fields = ['cat_detection','cat_confidence','ignore_on_person','cat_alerts','schedule_enabled','schedule_start','schedule_end','cooldown','confirm_chime','face_subtitles','sleep_enabled','sleep_start','sleep_end','screen_off'];
 const status = $('status');
 
 function setStatus(text, error = false) {
@@ -115,6 +144,14 @@ function render({settings, vision_available}) {
   $('cooldown').disabled = alertsOff;
   $('schedule_start').disabled = alertsOff || !settings.alert_schedule.enabled;
   $('schedule_end').disabled = alertsOff || !settings.alert_schedule.enabled;
+  $('face_subtitles').checked = settings.face_subtitles;
+  $('sleep_enabled').checked = settings.face_sleep.enabled;
+  $('sleep_start').value = settings.face_sleep.start;
+  $('sleep_end').value = settings.face_sleep.end;
+  setSelect($('screen_off'), settings.face_screen_off_minutes, value => `${value} min`);
+  $('sleep_start').disabled = !settings.face_sleep.enabled;
+  $('sleep_end').disabled = !settings.face_sleep.enabled;
+  $('screen_off').disabled = !settings.face_sleep.enabled;
 }
 
 async function load() {
@@ -145,7 +182,7 @@ async function save(patch) {
     await load();
     return;
   } finally {
-    ['cat_detection','cat_alerts','confirm_chime'].forEach(id => $(id).disabled = false);
+    ['cat_detection','cat_alerts','confirm_chime','face_subtitles','sleep_enabled'].forEach(id => $(id).disabled = false);
   }
 }
 
@@ -166,6 +203,18 @@ $('schedule_start').addEventListener('change', () => save(schedulePatch()));
 $('schedule_end').addEventListener('change', () => save(schedulePatch()));
 $('cooldown').addEventListener('change', e => save({alert_cooldown_minutes: Number(e.target.value)}));
 $('confirm_chime').addEventListener('change', e => save({confirm_chime: e.target.checked}));
+function sleepPatch() {
+  return {face_sleep: {
+    enabled: $('sleep_enabled').checked,
+    start: $('sleep_start').value,
+    end: $('sleep_end').value,
+  }};
+}
+$('face_subtitles').addEventListener('change', e => save({face_subtitles: e.target.checked}));
+$('sleep_enabled').addEventListener('change', () => save(sleepPatch()));
+$('sleep_start').addEventListener('change', () => save(sleepPatch()));
+$('sleep_end').addEventListener('change', () => save(sleepPatch()));
+$('screen_off').addEventListener('change', e => save({face_screen_off_minutes: Number(e.target.value)}));
 load();
 </script>
 <script src="/nav.js" defer></script>
