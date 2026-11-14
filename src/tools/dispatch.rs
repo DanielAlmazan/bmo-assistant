@@ -680,7 +680,7 @@ async fn deterministic_reply(registry: &ToolRegistry, user_message: &str) -> Opt
         }
         super::commands::Resolution::Plan(plan) => {
             tracing::info!(target: "bmo_ai::tools", ?plan, "command plan");
-            let reply = super::commands::execute(&plan).await;
+            let reply = super::commands::run(&plan).await;
             tracing::info!(
                 target: "bmo_ai::tools",
                 "command answered deterministically in {:?}: {:?}",

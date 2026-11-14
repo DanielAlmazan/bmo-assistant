@@ -412,7 +412,12 @@ $('try-form').addEventListener('submit', async event => {
     const result = await api('POST', '/api/catalog/try', {text});
     if (result.outcome === 'llm') out.replaceChildren('No es una orden: lo contestaría el modelo.');
     else if (result.outcome === 'rejected') out.replaceChildren(el('strong', {}, 'No haría nada. '), result.reply);
-    else out.replaceChildren(el('ol', {}, result.calls.map(call => el('li', {}, describeCall(call)))));
+    else {
+      const items = result.calls.map(call => el('li', {}, describeCall(call)));
+      const unknown = result.unknown || [];
+      if (unknown.length) items.push(el('li', {}, `Después diría que no sabe lo que es ${unknown.map(n => `«${n}»`).join(', ')}`));
+      out.replaceChildren(el('ol', {}, items));
+    }
   } catch (error) {
     out.textContent = `Error: ${error.message}`;
   }

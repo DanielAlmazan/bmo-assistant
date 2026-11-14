@@ -30,6 +30,14 @@ pub fn is_speakable(text: &str) -> bool {
     text.chars().any(char::is_alphanumeric)
 }
 
+/// `text` as it should be synthesized in one piece: without the silent
+/// acknowledgement a reply may start with ("✓ ¡Mecachis! …", see
+/// [`commands::run`](crate::tools::commands::run)).
+pub fn spoken_text(text: &str) -> String {
+    let ack = crate::tools::commands::SILENT_ACK;
+    text.trim_start().strip_prefix(ack).unwrap_or(text).trim().to_string()
+}
+
 #[derive(Debug, Default)]
 struct VoiceState {
     id: Option<String>,
@@ -186,6 +194,9 @@ mod tests {
         assert!(is_speakable("He encendido la luz."));
         assert!(!is_speakable("✓"));
         assert!(!is_speakable("  ¡! "));
+        assert_eq!(spoken_text("✓ ¡Porras! No sé lo que es «x»."), "¡Porras! No sé lo que es «x».");
+        assert_eq!(spoken_text("✓"), "");
+        assert_eq!(spoken_text("Hola."), "Hola.");
     }
 
     /// Fake sidecar: `/health` with `voice`, `/tts` counting requests.

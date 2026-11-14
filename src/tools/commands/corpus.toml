@@ -85,18 +85,19 @@ expect = ["control_device lampara=off", "control_device tira led=off", "control_
 text = "enciende la cocina y luego apaga el pasillo"
 expect = ["control_device luz cocina=on", "control_device luz pasillo=off"]
 
-# --- Domótica: rechazos (todo o nada) ---
+# --- Domótica: rechazos (nada que hacer) ---
 [[case]]
 text = "enciende el garaje"
 expect = "rechazada"
 
+# Lo conocido se hace y luego dice lo que no conoce («no sé: …»).
 [[case]]
 text = "enciende la cocina y el garaje"
-expect = "rechazada"
+expect = ["control_device luz cocina=on", "no sé: garaje"]
 
 [[case]]
 text = "apaga el baño y enciende el pasillo"
-expect = "rechazada"
+expect = ["control_device luz pasillo=on", "no sé: baño"]
 
 [[case]]
 text = "desactiva el modo noche"
@@ -326,3 +327,23 @@ expect = ["control_device luz pasillo=on", "control_device interruptor despacho=
 [[case]]
 text = "enciende la luz del pasillo la lampara"
 expect = ["control_device luz pasillo=on lampara=on"]
+
+[[case]]
+text = "apaga la cocina, el garaje y el trastero"
+expect = ["control_device luz cocina=off", "no sé: garaje | trastero"]
+
+[[case]]
+text = "enciende el pasillo la nevera y la tostadora"
+expect = ["control_device luz pasillo=on", "no sé: nevera | tostadora"]
+
+[[case]]
+text = "Enciende el pasillo, la luz del despacho y apaga la lámpara del garaje del vecino"
+expect = ["control_device luz pasillo=on", "control_device interruptor despacho=on", "control_device lampara=off"]
+
+[[case]]
+text = "enciende otra vez el pasillo"
+expect = ["control_device luz pasillo=on"]
+
+[[case]]
+text = "enciende el garaje y el trastero"
+expect = "rechazada"

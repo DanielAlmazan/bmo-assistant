@@ -7,10 +7,13 @@
 //!
 //! - [`Resolution::NotACommand`]: nothing matched; the message goes to the
 //!   LLM as chit-chat.
-//! - [`Resolution::Rejected`]: it looked like a command but something is
-//!   unknown or ambiguous. Nothing is executed and BMO says why. Commands
-//!   are all-or-nothing: one bad clause cancels the whole sentence.
-//! - [`Resolution::Plan`]: one or more calls, run in order by [`execute`].
+//! - [`Resolution::Rejected`]: it looked like a command but nothing in it
+//!   can run (only unknown names), or something is ambiguous or invalid.
+//!   Nothing is executed and BMO says why.
+//! - [`Resolution::Plan`]: one or more calls, run in order by [`run`].
+//!   Unknown names next to known ones do not cancel the sentence: the
+//!   known parts run and BMO then says "No sé lo que es «…»"
+//!   ([`Plan::unknown`]).
 //!
 //! A clause without its own verb inherits the previous one, so "enciende
 //! el pasillo y la cocina" switches on both. Matching works on
@@ -248,6 +251,10 @@ pub struct ResolveContext {
 /// ("apaga todo"; "apaga todo el salón" is the room).
 const ALL_PHRASES: &[&str] = &["todo", "todos", "todas", "todos los dispositivos"];
 
+/// Words that open a noun phrase: an unknown name is reported only when one
+/// of these comes first (see [`ResolveContext::unknown_phrases`]).
+const ARTICLES: &[&str] = &["el", "la", "los", "las", "un", "una", "unos", "unas", "mi", "mis"];
+
 /// Words ignored when comparing a device name with a clause word by word
 /// ("luz del salón" still matches the device "luz salon").
 const NAME_STOPWORDS: &[&str] = &["el", "la", "los", "las", "de", "del", "al", "mi", "tu"];
@@ -333,9 +340,11 @@ impl ResolveContext {
         }
     }
 
-    /// Every target named in `clause`, longest phrases first, without
-    /// overlaps ("luz del pasillo" wins over the room "pasillo").
-    pub fn targets(&self, clause: &Clause) -> Vec<Target> {
+    /// Targets named by catalogue phrases (devices, aliases, rooms, kinds
+    /// in a room, routines), longest phrase first and without overlaps
+    /// ("luz del pasillo" wins over the room "pasillo"), and which words of
+    /// the clause they used.
+    fn phrase_targets(&self, clause: &Clause) -> (Vec<Target>, Vec<bool>) {
         let names = self.device_names();
         // (normalized phrase, target) candidates.
         let mut candidates: Vec<(String, Target)> = Vec::new();
@@ -416,9 +425,72 @@ impl ResolveContext {
                 found.push(target);
             }
         }
+        (found, used)
+    }
+
+    /// Phrases of an order clause that name nothing BMO knows, next to
+    /// ones it does: "la lámpara del salón" in "enciende el pasillo la
+    /// lámpara del salón" when there is no lámpara. Only runs that start
+    /// with an article count ("otra vez", "todas" are not names), and
+    /// they come back as the user wrote them, without the article. Empty
+    /// when no catalogue phrase matched (the clause is then handled as a
+    /// whole: kind fallback or rejection).
+    pub fn unknown_phrases(&self, clause: &Clause) -> Vec<String> {
+        let (found, used) = self.phrase_targets(clause);
+        if found.is_empty() {
+            return Vec::new();
+        }
+        let normalized: Vec<&str> = clause.words().collect();
+        // The user's own words, when they line up one to one with the
+        // normalized ones (they do unless a word holds punctuation inside).
+        let original: Vec<&str> =
+            clause.text.split_whitespace().filter(|w| !normalize(w).is_empty()).collect();
+        let shown = |i: usize| -> String {
+            if original.len() == normalized.len() {
+                original[i].trim_matches(|c: char| !c.is_alphanumeric()).to_string()
+            } else {
+                normalized[i].to_string()
+            }
+        };
+        let ignorable = |w: &str| {
+            is_verb_word(w) || FILLER_WORDS.contains(&w) || ALL_PHRASES.contains(&w) || DeviceKind::from_word(w).is_some()
+        };
+        let mut phrases = Vec::new();
+        let mut i = 0;
+        while i < normalized.len() {
+            if used[i] || !ARTICLES.contains(&normalized[i]) {
+                i += 1;
+                continue;
+            }
+            // An article, then the unused words after it.
+            let mut end = i + 1;
+            while end < normalized.len() && !used[end] && !is_verb_word(normalized[end]) {
+                end += 1;
+            }
+            let words: Vec<usize> = (i + 1..end).collect();
+            let meaningful = words.iter().any(|&j| !NAME_STOPWORDS.contains(&normalized[j]) && !ignorable(normalized[j]));
+            if meaningful {
+                // Trailing articles belong to nothing.
+                let mut last = end;
+                while last > i + 1 && NAME_STOPWORDS.contains(&normalized[last - 1]) {
+                    last -= 1;
+                }
+                phrases.push((i + 1..last).map(shown).collect::<Vec<_>>().join(" "));
+            }
+            i = end;
+        }
+        phrases
+    }
+
+    /// Everything one clause names: catalogue phrases first, then a kind
+    /// with no room ("las luces"), then "todo".
+    pub fn targets(&self, clause: &Clause) -> Vec<Target> {
+        let (found, _) = self.phrase_targets(clause);
         if !found.is_empty() {
             return found;
         }
+        let names = self.device_names();
+        let words: Vec<&str> = clause.words().collect();
         // A kind with no room: "apaga las luces", "enciende los enchufes",
         // or "la lámpara" when there is only one.
         for word in &words {
@@ -529,8 +601,19 @@ pub enum Resolution {
     NotACommand,
     /// A command that cannot run; reply with this and do nothing.
     Rejected(String),
+    /// Calls to run in order, plus what was not understood.
+    Plan(Plan),
+}
+
+/// What to run for a message (see [`run`]).
+#[derive(Debug, Default)]
+pub struct Plan {
     /// Calls to run in order.
-    Plan(Vec<PlannedCall>),
+    pub calls: Vec<PlannedCall>,
+    /// Names in the order that BMO does not know, as the user said them.
+    /// The known parts still run; these are mentioned afterwards ("No sé
+    /// lo que es «…»").
+    pub unknown: Vec<String>,
 }
 
 /// Name of the tool that runs device actions and routines.
@@ -561,7 +644,8 @@ pub fn resolve_trigger(registry: &ToolRegistry, ctx: &ResolveContext, message: &
         "speak": scene.reply.is_some(),
     });
     tracing::info!(target: "bmo_ai::tools", routine = %scene.name, "trigger phrase matched");
-    Some(Resolution::Plan(vec![PlannedCall { tool, args: args.to_string(), clause: message.trim().to_string() }]))
+    let calls = vec![PlannedCall { tool, args: args.to_string(), clause: message.trim().to_string() }];
+    Some(Resolution::Plan(Plan { calls, unknown: Vec::new() }))
 }
 
 /// Resolve `message` against every tool in `registry`.
@@ -576,6 +660,7 @@ pub fn resolve(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> 
     let tools: Vec<Arc<dyn Tool>> = registry.names().into_iter().filter_map(|n| registry.get(n)).collect();
 
     let mut plan: Vec<PlannedCall> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
     let mut unmatched: Vec<&Clause> = Vec::new();
     for clause in &clauses {
         let mut matched = false;
@@ -588,6 +673,11 @@ pub fn resolve(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> 
                     if !duplicate {
                         plan.push(PlannedCall { tool: tool.clone(), args, clause: clause.text.clone() });
                     }
+                    if tool.name() == CONTROL_TOOL {
+                        // "enciende el pasillo la lámpara del salón" with
+                        // no lámpara: switch the pasillo, mention the rest.
+                        unknown.extend(ctx.unknown_phrases(clause));
+                    }
                     matched = true;
                     break;
                 }
@@ -598,23 +688,38 @@ pub fn resolve(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> 
         }
     }
 
+    // Order clauses nothing understood ("apaga el garaje").
+    let unknown_orders: Vec<String> =
+        unmatched.iter().filter(|c| c.verb.is_some()).map(|c| target_words(c)).collect();
     if plan.is_empty() {
         // A lone "apaga la cocina" with no cocina is still a command.
-        if let Some(clause) = unmatched.iter().find(|c| c.verb.is_some() && !c.inherited) {
-            return Resolution::Rejected(cancelled(&format!("No sé qué es «{}».", target_words(clause))));
+        if unmatched.iter().any(|c| c.verb.is_some() && !c.inherited) {
+            return Resolution::Rejected(cancelled(&unknown_sentence(&unknown_orders)));
         }
         return Resolution::NotACommand;
     }
-    if let Some(clause) = unmatched.iter().find(|c| c.verb.is_some()) {
-        // Part of a chained order is unknown: run none of it.
-        return Resolution::Rejected(cancelled(&format!("No sé qué es «{}».", target_words(clause))));
-    }
-    if let Some(clause) = unmatched.first() {
+    for clause in unmatched.iter().filter(|c| c.verb.is_none()) {
         // Chit-chat next to a command ("enciende la luz y cuéntame un
-        // chiste"): run the command, say the rest was not understood.
+        // chiste"): run the command, ignore the rest.
         tracing::info!(target: "bmo_ai::tools", clause = %clause.text, "ignoring non-command clause");
     }
-    Resolution::Plan(plan)
+    // The known parts run; the unknown ones are mentioned afterwards.
+    for name in unknown_orders {
+        if !unknown.iter().any(|known| normalize(known) == normalize(&name)) {
+            unknown.push(name);
+        }
+    }
+    Resolution::Plan(Plan { calls: plan, unknown })
+}
+
+/// "No sé lo que es «a»." / "No sé lo que son «a», «b» ni «c»."
+fn unknown_sentence(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("«{n}»")).collect();
+    match quoted.split_last() {
+        None => String::new(),
+        Some((last, [])) => format!("No sé lo que es {last}."),
+        Some((last, rest)) => format!("No sé lo que son {} ni {last}.", rest.join(", ")),
+    }
 }
 
 /// The clause without its verb, for "no sé qué es «…»".
@@ -640,6 +745,31 @@ fn cancelled(reason: &str) -> String {
 /// run: the plan was validated up front, so a failure here is an outage
 /// (MQTT down, no network), not a misunderstanding.
 pub async fn execute(plan: &[PlannedCall]) -> String {
+    let replies = execute_steps(plan).await;
+    if replies.is_empty() {
+        return SILENT_ACK.to_string();
+    }
+    oops::finish(&replies.join(" "))
+}
+
+/// Run a resolved [`Plan`]: its calls (see [`execute`]), then what was not
+/// understood. When the calls ran silently the reply keeps the
+/// [`SILENT_ACK`] in front ("✓ ¡Mecachis! No sé lo que es «…»."), so the
+/// speech paths still play the confirmation chime before the sentence.
+pub async fn run(plan: &Plan) -> String {
+    if plan.unknown.is_empty() {
+        return execute(&plan.calls).await;
+    }
+    let mut replies = execute_steps(&plan.calls).await;
+    let silent = replies.is_empty();
+    replies.push(oops::mark(&unknown_sentence(&plan.unknown)));
+    let reply = oops::finish(&replies.join(" "));
+    if silent { format!("{SILENT_ACK} {reply}") } else { reply }
+}
+
+/// Each step's reply (marked with [`oops::mark`] where it failed), without
+/// empty ones or repeats.
+async fn execute_steps(plan: &[PlannedCall]) -> Vec<String> {
     let mut replies: Vec<String> = Vec::new();
     for call in plan {
         let started = std::time::Instant::now();
@@ -669,10 +799,7 @@ pub async fn execute(plan: &[PlannedCall]) -> String {
             replies.push(reply);
         }
     }
-    if replies.is_empty() {
-        return SILENT_ACK.to_string();
-    }
-    oops::finish(&replies.join(" "))
+    replies
 }
 
 /// Capitalize and end with punctuation, so joined replies read (and are
@@ -921,7 +1048,13 @@ mod tests {
             let got: toml::Value = match resolve(&registry, &ctx, &case.text) {
                 Resolution::NotACommand => "llm".into(),
                 Resolution::Rejected(_) => "rechazada".into(),
-                Resolution::Plan(plan) => toml::Value::Array(plan.iter().map(|c| describe(c).into()).collect()),
+                Resolution::Plan(plan) => {
+                    let mut steps: Vec<toml::Value> = plan.calls.iter().map(|c| describe(c).into()).collect();
+                    if !plan.unknown.is_empty() {
+                        steps.push(format!("no sé: {}", plan.unknown.join(" | ")).into());
+                    }
+                    toml::Value::Array(steps)
+                }
             };
             if got != case.expect {
                 failures.push(format!("«{}»: esperaba {}, salió {}", case.text, case.expect, got));
@@ -931,6 +1064,33 @@ mod tests {
         assert!(failures.is_empty(), "{} de {} frases fallan:\n{}", failures.len(), corpus.case.len(), failures.join("\n"));
     }
 
+    #[tokio::test]
+    async fn known_parts_run_then_the_unknown_ones_are_named() {
+        assert_eq!(unknown_sentence(&["nevera".into()]), "No sé lo que es «nevera».");
+        assert_eq!(
+            unknown_sentence(&["a".into(), "b".into(), "c".into()]),
+            "No sé lo que son «a», «b» ni «c»."
+        );
+        let registry = corpus_registry();
+        let tool = registry.get(CONTROL_TOOL).expect("control_device");
+        let silent = PlannedCall {
+            tool: tool.clone(),
+            args: serde_json::json!({"actions": [], "reply": "x", "speak": false}).to_string(),
+            clause: "x".into(),
+        };
+        let plan = Plan { calls: vec![silent], unknown: vec!["nevera".into(), "tostadora".into()] };
+        let reply = run(&plan).await;
+        // The chime for what was done, one exclamation, then the names.
+        assert!(reply.starts_with("✓ ¡"), "{reply}");
+        assert!(reply.ends_with("! No sé lo que son «nevera» ni «tostadora»."), "{reply}");
+        // A routine that answers keeps its answer instead of the chime.
+        let Resolution::Plan(mut routine) = resolve(&registry, &corpus_ctx(), "¿Quién eres?") else { panic!("routine") };
+        routine.unknown = vec!["nevera".into()];
+        let reply = run(&routine).await;
+        assert!(reply.starts_with("¡Soy BMO! ¡"), "{reply}");
+        assert!(reply.ends_with("! No sé lo que es «nevera»."), "{reply}");
+    }
+
     #[test]
     fn rejections_start_with_an_interjection() {
         let Resolution::Rejected(reply) = resolve(&corpus_registry(), &corpus_ctx(), "apaga el garaje") else {
@@ -938,7 +1098,7 @@ mod tests {
         };
         let word = oops::all_exclaimed().find(|w| reply.starts_with(w.as_str()));
         assert!(word.is_some(), "{reply}");
-        assert!(reply.ends_with("No sé qué es «el garaje». No he hecho nada.") || reply.ends_with("No he hecho nada."), "{reply}");
+        assert!(reply.ends_with("No sé lo que es «garaje». No he hecho nada."), "{reply}");
     }
 
     #[tokio::test]
@@ -950,9 +1110,9 @@ mod tests {
         assert_eq!(execute(&[silent.clone()]).await, SILENT_ACK);
         assert!(!crate::tts::is_speakable(SILENT_ACK));
         let Resolution::Plan(plan) = resolve(&registry, &corpus_ctx(), "¿Quién eres?") else { panic!("routine") };
-        assert_eq!(execute(&plan).await, "¡Soy BMO!");
+        let mut both = plan.calls;
+        assert_eq!(execute(&both).await, "¡Soy BMO!");
         // Silent steps leave the others alone.
-        let mut both = plan;
         both.insert(0, silent);
         assert_eq!(execute(&both).await, "¡Soy BMO!");
     }

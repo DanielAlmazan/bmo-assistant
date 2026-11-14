@@ -43,6 +43,14 @@ pub struct SentenceSplitter {
 /// the phrase cache while the rest is synthesized. A text that is not prose
 /// (the splitter suppresses it) comes back whole.
 pub fn split_all(text: &str) -> Vec<String> {
+    // "✓ ¡Mecachis! …": the silent acknowledgement in front is its own
+    // clip (the confirmation chime).
+    let ack = crate::tools::commands::SILENT_ACK;
+    if let Some(rest) = text.trim_start().strip_prefix(ack).filter(|rest| rest.starts_with(char::is_whitespace)) {
+        let mut sentences = vec![ack.to_string()];
+        sentences.extend(split_all(rest));
+        return sentences;
+    }
     let mut splitter = SentenceSplitter::new();
     let mut sentences = splitter.push(text);
     sentences.extend(splitter.finish());
@@ -162,6 +170,10 @@ mod tests {
             ["¡Mecachis!", "«luz pasillo» no me ha contestado."]
         );
         assert_eq!(super::split_all("✓"), ["✓"]);
+        assert_eq!(
+            super::split_all("✓ ¡Jopetas! No sé lo que es «nevera»."),
+            ["✓", "¡Jopetas!", "No sé lo que es «nevera»."]
+        );
         assert_eq!(super::split_all("{\"a\":1}"), ["{\"a\":1}"]);
         assert!(super::split_all("  ").is_empty());
     }

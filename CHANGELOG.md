@@ -1,5 +1,50 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-14 — Lo desconocido ya no cancela la orden
+
+Antes, un nombre desconocido cancelaba la frase entera. Ahora BMO hace lo
+que conoce y después dice lo que no conoce.
+
+### Cambios
+
+- «enciende la entrada y la nevera» → enciende la entrada, suena el tilín y
+  dice «¡Porras! No sé lo que es «nevera».».
+- Con varios nombres: «No sé lo que son «nevera» ni «tostadora».».
+- También dentro de un mismo trozo sin coma: «apaga el pasillo la nevera…».
+  - `ResolveContext::unknown_phrases` busca lo que sobra después de los
+    nombres conocidos.
+  - Solo cuenta lo que empieza por artículo (el, la, un, mi…), así que
+    «enciende otra vez el pasillo» no avisa de «otra vez».
+- Si no queda nada que hacer, se rechaza como antes, con el texto nuevo:
+  «¡Porras! No sé lo que son «garaje» ni «trastero». No he hecho nada.».
+- Las ambigüedades («hay 2 enchufes, dime cuál») siguen cancelando la frase
+  entera.
+- Cuando lo conocido se hizo en silencio, la respuesta lleva el `✓` delante
+  («✓ ¡Porras! No sé…»):
+  - la voz toca primero el tilín y después la frase;
+  - Telegram muestra el `✓` en el texto pero no lo pasa a la nota de voz
+    (`tts::spoken_text`).
+- `Resolution::Plan` lleva ahora un `Plan { calls, unknown }`, que se
+  ejecuta con `commands::run`.
+- La prueba de frases de `/rutinas` muestra también «Después diría que no
+  sabe lo que es…».
+- Corpus: dos casos que antes eran «rechazada» ahora hacen la parte
+  conocida, y hay cinco frases nuevas.
+
+### Prueba en la Pi
+
+Por el chat web:
+
+- «enciende el garaje y el trastero» → rechazada, con las dos palabras.
+- Con Zigbee parado, «enciende la entrada y la nevera» → «¡Rayos! No he
+  podido llegar a «luz pasillo»… No sé lo que es «nevera».».
+- Con la bombilla simulada que contesta:
+  - «enciende la entrada y la nevera» → `✓ ¡Porras! No sé lo que es
+    «nevera».`, con 3 clips (tilín, exclamación, frase).
+  - «apaga el pasillo la nevera y la tostadora» → `✓ ¡Córcholis! No sé lo
+    que son «nevera» ni «tostadora».`.
+- Después se dejó el `bridge/state` retenido en `offline` y se reinició BMO.
+
 ## 2026-11-14 — Varias órdenes en una frase sin comas
 
 «Enciende el pasillo la luz del despacho y apaga la luz del salón», sin la

@@ -258,6 +258,9 @@ struct TryResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     reply: Option<String>,
     calls: Vec<TriedCall>,
+    /// Names in the order that BMO does not know (the rest still runs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unknown: Vec<String>,
 }
 
 /// Longest sentence accepted by the dry run.
@@ -274,12 +277,16 @@ async fn try_sentence(
     }
     let ctx = state.tools.command_context().await;
     let result = match commands::resolve(&state.tools, &ctx, &body.text) {
-        Resolution::NotACommand => TryResult { outcome: "llm", reply: None, calls: Vec::new() },
-        Resolution::Rejected(reply) => TryResult { outcome: "rejected", reply: Some(reply), calls: Vec::new() },
+        Resolution::NotACommand => TryResult { outcome: "llm", reply: None, calls: Vec::new(), unknown: Vec::new() },
+        Resolution::Rejected(reply) => {
+            TryResult { outcome: "rejected", reply: Some(reply), calls: Vec::new(), unknown: Vec::new() }
+        }
         Resolution::Plan(plan) => TryResult {
             outcome: "plan",
             reply: None,
+            unknown: plan.unknown,
             calls: plan
+                .calls
                 .into_iter()
                 .map(|call| TriedCall {
                     tool: call.tool.name(),
