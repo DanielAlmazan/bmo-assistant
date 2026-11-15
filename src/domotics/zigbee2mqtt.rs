@@ -24,7 +24,11 @@ use super::SetError;
 const BASE: &str = "zigbee2mqtt";
 /// Topics BMO listens to: device state, device availability and whether
 /// Zigbee2MQTT itself is running.
-const TOPICS: [&str; 3] = ["zigbee2mqtt/+", "zigbee2mqtt/+/availability", "zigbee2mqtt/bridge/state"];
+const TOPICS: [&str; 3] = [
+    "zigbee2mqtt/+",
+    "zigbee2mqtt/+/availability",
+    "zigbee2mqtt/bridge/state",
+];
 /// Wait before polling the MQTT event loop again after a connection error
 /// (rumqttc reconnects on the next poll).
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
@@ -113,8 +117,15 @@ impl Tracker {
                 if let Some(state) = parse_state(payload) {
                     // Only a real switch counts: not the first report, not
                     // a repeat of the same state.
-                    if device.state.as_deref().is_some_and(|old| !old.eq_ignore_ascii_case(&state)) {
-                        change = Some(StateChange { device: name.to_string(), on: state.eq_ignore_ascii_case("ON") });
+                    if device
+                        .state
+                        .as_deref()
+                        .is_some_and(|old| !old.eq_ignore_ascii_case(&state))
+                    {
+                        change = Some(StateChange {
+                            device: name.to_string(),
+                            on: state.eq_ignore_ascii_case("ON"),
+                        });
                     }
                     device.state = Some(state);
                     device.state_seq = seq;
@@ -175,10 +186,15 @@ impl Tracker {
         orders
             .iter()
             .map(|(name, on)| {
-                let Some(device) = shared.devices.get(name) else { return Progress::Pending };
+                let Some(device) = shared.devices.get(name) else {
+                    return Progress::Pending;
+                };
                 let wanted = if *on { "ON" } else { "OFF" };
                 let confirmed = device.state_seq > since
-                    && device.state.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(wanted));
+                    && device
+                        .state
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(wanted));
                 if confirmed {
                     Progress::Confirmed
                 } else if device.available == Some(false) {
@@ -199,10 +215,13 @@ enum Progress {
 }
 
 fn device_entry<'a>(shared: &'a mut Shared, name: &str) -> &'a mut Device {
-    let device = shared.devices.entry(name.to_string()).or_insert_with(|| Device {
-        friendly_name: name.to_string(),
-        ..Device::default()
-    });
+    let device = shared
+        .devices
+        .entry(name.to_string())
+        .or_insert_with(|| Device {
+            friendly_name: name.to_string(),
+            ..Device::default()
+        });
     device.last_seen = Some(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -216,7 +235,10 @@ fn device_entry<'a>(shared: &'a mut Shared, name: &str) -> &'a mut Device {
 /// `{"state":"online"}` (2.x).
 fn parse_online(payload: &str) -> Option<bool> {
     let value = match serde_json::from_str::<serde_json::Value>(payload) {
-        Ok(json) => json.get("state").and_then(|v| v.as_str()).map(str::to_owned),
+        Ok(json) => json
+            .get("state")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
         Err(_) => Some(payload.trim().to_owned()),
     }?;
     match value.to_ascii_lowercase().as_str() {
@@ -229,7 +251,9 @@ fn parse_online(payload: &str) -> Option<bool> {
 /// The `state` field of a device report, if it has one.
 fn parse_state(payload: &str) -> Option<String> {
     let json = serde_json::from_str::<serde_json::Value>(payload).ok()?;
-    json.get("state").and_then(|v| v.as_str()).map(str::to_owned)
+    json.get("state")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
 }
 
 /// Client for the local Zigbee2MQTT broker.
@@ -282,7 +306,9 @@ impl ZigbeeClient {
                         }
                     }
                     Ok(Event::Incoming(Incoming::Publish(p))) => {
-                        tracker.handle(&p.topic, &String::from_utf8_lossy(&p.payload)).await;
+                        tracker
+                            .handle(&p.topic, &String::from_utf8_lossy(&p.payload))
+                            .await;
                     }
                     Ok(_) => {}
                     Err(error) => {
@@ -308,7 +334,14 @@ impl ZigbeeClient {
 
     /// Known devices.
     pub async fn list_devices(&self) -> Vec<Device> {
-        self.tracker.shared.read().await.devices.values().cloned().collect()
+        self.tracker
+            .shared
+            .read()
+            .await
+            .devices
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// Send every order at once and wait (up to `timeout`) for each device
@@ -323,7 +356,10 @@ impl ZigbeeClient {
             return Vec::new();
         }
         let all = |error: fn() -> SetError| -> Vec<(String, Result<(), SetError>)> {
-            orders.iter().map(|(name, _)| (name.clone(), Err(error()))).collect()
+            orders
+                .iter()
+                .map(|(name, _)| (name.clone(), Err(error())))
+                .collect()
         };
         let Some(client) = &self.client else {
             return all(|| SetError::Failed(anyhow::anyhow!("MQTT client not started")));
@@ -348,7 +384,10 @@ impl ZigbeeClient {
                 Err(error) => failed.push((name.clone(), Err(SetError::Failed(error.into())))),
             }
         }
-        let mut results = self.tracker.wait_for(&sent, since, &mut updates, timeout).await;
+        let mut results = self
+            .tracker
+            .wait_for(&sent, since, &mut updates, timeout)
+            .await;
         results.extend(failed);
         results.sort_by_key(|(name, _)| orders.iter().position(|(n, _)| n == name));
         results
@@ -376,18 +415,34 @@ mod tests {
     async fn only_real_switches_are_broadcast() {
         let tracker = Tracker::new();
         let mut changes = tracker.changes.subscribe();
-        tracker.handle("zigbee2mqtt/salon", r#"{"state":"OFF"}"#).await; // first report
-        tracker.handle("zigbee2mqtt/salon", r#"{"state":"OFF"}"#).await; // repeat
-        tracker.handle("zigbee2mqtt/salon", r#"{"state":"ON","brightness":3}"#).await;
-        tracker.handle("zigbee2mqtt/salon", r#"{"brightness":9}"#).await; // no state
-        assert_eq!(changes.try_recv().ok(), Some(StateChange { device: "salon".into(), on: true }));
+        tracker
+            .handle("zigbee2mqtt/salon", r#"{"state":"OFF"}"#)
+            .await; // first report
+        tracker
+            .handle("zigbee2mqtt/salon", r#"{"state":"OFF"}"#)
+            .await; // repeat
+        tracker
+            .handle("zigbee2mqtt/salon", r#"{"state":"ON","brightness":3}"#)
+            .await;
+        tracker
+            .handle("zigbee2mqtt/salon", r#"{"brightness":9}"#)
+            .await; // no state
+        assert_eq!(
+            changes.try_recv().ok(),
+            Some(StateChange {
+                device: "salon".into(),
+                on: true
+            })
+        );
         assert!(changes.try_recv().is_err());
     }
 
     #[tokio::test]
     async fn bridge_state_is_tracked_and_not_a_device() {
         let tracker = Tracker::new();
-        tracker.handle("zigbee2mqtt/bridge/state", r#"{"state":"offline"}"#).await;
+        tracker
+            .handle("zigbee2mqtt/bridge/state", r#"{"state":"offline"}"#)
+            .await;
         tracker.handle("zigbee2mqtt/bridge/info", "{}").await;
         let shared = tracker.shared.read().await;
         assert_eq!(shared.bridge_online, Some(false));
@@ -398,34 +453,52 @@ mod tests {
     async fn waits_for_fresh_reports_from_every_device() {
         let tracker = Tracker::new();
         // An old report with the target value must not count.
-        tracker.handle("zigbee2mqtt/salon", r#"{"state":"OFF"}"#).await;
+        tracker
+            .handle("zigbee2mqtt/salon", r#"{"state":"OFF"}"#)
+            .await;
         let mut updates = tracker.updates.subscribe();
         let since = *updates.borrow_and_update();
 
         let feeder = tracker.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(20)).await;
-            feeder.handle("zigbee2mqtt/cocina", r#"{"state":"OFF","brightness":10}"#).await;
-            feeder.handle("zigbee2mqtt/salon", r#"{"state":"OFF"}"#).await;
+            feeder
+                .handle("zigbee2mqtt/cocina", r#"{"state":"OFF","brightness":10}"#)
+                .await;
+            feeder
+                .handle("zigbee2mqtt/salon", r#"{"state":"OFF"}"#)
+                .await;
         });
         let started = std::time::Instant::now();
         let results = tracker
-            .wait_for(&orders(&[("salon", false), ("cocina", false)]), since, &mut updates, Duration::from_secs(5))
+            .wait_for(
+                &orders(&[("salon", false), ("cocina", false)]),
+                since,
+                &mut updates,
+                Duration::from_secs(5),
+            )
             .await;
         assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:?}");
-        assert!(started.elapsed() < Duration::from_secs(1), "returns as soon as all confirm");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "returns as soon as all confirm"
+        );
     }
 
     #[tokio::test]
     async fn silent_and_offline_devices_are_reported() {
         let tracker = Tracker::new();
-        tracker.handle("zigbee2mqtt/patio/availability", r#"{"state":"offline"}"#).await;
+        tracker
+            .handle("zigbee2mqtt/patio/availability", r#"{"state":"offline"}"#)
+            .await;
         let mut updates = tracker.updates.subscribe();
         let since = *updates.borrow_and_update();
         let feeder = tracker.clone();
         tokio::spawn(async move {
             // Wrong value: the device did not do what was asked.
-            feeder.handle("zigbee2mqtt/entrada", r#"{"state":"OFF"}"#).await;
+            feeder
+                .handle("zigbee2mqtt/entrada", r#"{"state":"OFF"}"#)
+                .await;
         });
         let results = tracker
             .wait_for(
@@ -444,7 +517,10 @@ mod tests {
                 Err(other) => format!("{name}: {other}"),
             })
             .collect();
-        assert_eq!(kinds, ["entrada: no reply", "patio: offline", "garaje: no reply"]);
+        assert_eq!(
+            kinds,
+            ["entrada: no reply", "patio: offline", "garaje: no reply"]
+        );
     }
 
     #[tokio::test]
@@ -452,11 +528,24 @@ mod tests {
         let mut client = ZigbeeClient::new("127.0.0.1", 9, "test");
         client.client = Some(AsyncClient::new(MqttOptions::new("test", "127.0.0.1", 9), 4).0);
         client.tracker.set_broker(true).await;
-        client.tracker.handle("zigbee2mqtt/bridge/state", r#"{"state":"offline"}"#).await;
+        client
+            .tracker
+            .handle("zigbee2mqtt/bridge/state", r#"{"state":"offline"}"#)
+            .await;
         let started = std::time::Instant::now();
-        let results = client.set_states(&orders(&[("salon", true)]), Duration::from_secs(5)).await;
-        assert!(matches!(results.as_slice(), [(_, Err(SetError::Unreachable))]), "{results:?}");
+        let results = client
+            .set_states(&orders(&[("salon", true)]), Duration::from_secs(5))
+            .await;
+        assert!(
+            matches!(results.as_slice(), [(_, Err(SetError::Unreachable))]),
+            "{results:?}"
+        );
         assert!(started.elapsed() < Duration::from_millis(500));
-        assert!(client.set_states(&[], Duration::from_secs(5)).await.is_empty());
+        assert!(
+            client
+                .set_states(&[], Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
     }
 }

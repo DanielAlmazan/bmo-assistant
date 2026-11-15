@@ -416,8 +416,11 @@ impl App {
             }
             Overlay::None => match gesture {
                 Gesture::Tap { x, y } => {
-                    let eye = bmo_face::EYES.iter().position(|(ex, ey)| (x - ex).hypot(y - ey) < EYE_RADIUS);
-                    let on_mouth = (x - bmo_face::CX).abs() < MOUTH_HALF_WIDTH && (y - bmo_face::CY).abs() < MOUTH_HALF_HEIGHT;
+                    let eye = bmo_face::EYES
+                        .iter()
+                        .position(|(ex, ey)| (x - ex).hypot(y - ey) < EYE_RADIUS);
+                    let on_mouth = (x - bmo_face::CX).abs() < MOUTH_HALF_WIDTH
+                        && (y - bmo_face::CY).abs() < MOUTH_HALF_HEIGHT;
                     if let Some(eye) = eye {
                         self.face.poke(Poke::Eye(eye), now);
                     } else if on_mouth {

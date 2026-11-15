@@ -95,7 +95,12 @@ impl Scope {
         // overrides this for day-of-month queries.
         if contains_any(
             &t,
-            &["dia de la semana", "que dia es", "que dia estamos", "dia es hoy"],
+            &[
+                "dia de la semana",
+                "que dia es",
+                "que dia estamos",
+                "dia es hoy",
+            ],
         ) {
             s.weekday = true;
         }
@@ -111,7 +116,10 @@ impl Scope {
         }
         // Full date — "qué fecha" / "fecha de hoy" is the unambiguous
         // trigger that the user wants the full date.
-        if contains_any(&t, &["fecha de hoy", "que fecha", "fecha actual", "fecha es hoy"]) {
+        if contains_any(
+            &t,
+            &["fecha de hoy", "que fecha", "fecha actual", "fecha es hoy"],
+        ) {
             s.date_full = true;
         }
 

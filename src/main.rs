@@ -53,17 +53,25 @@ async fn main() -> anyhow::Result<()> {
     // and share the domotics slot that is filled once MQTT is up.
     let settings_store = Arc::new(settings::SettingsStore::load_default());
     let catalog_store = Arc::new(crate::tools::commands::CatalogStore::load_default());
-    let domotics_slot: crate::tools::commands::DomoticsSlot = Arc::new(tokio::sync::RwLock::new(None));
+    let domotics_slot: crate::tools::commands::DomoticsSlot =
+        Arc::new(tokio::sync::RwLock::new(None));
     let mut tools_builder = crate::tools::ToolRegistry::new();
     tools_builder.register(Arc::new(crate::tools::builtin::get_time::GetTime));
     // Replies said on the Pi's speaker whoever asked (see `routines`).
     let (pi_voice, pi_voice_queue) = tokio::sync::mpsc::unbounded_channel::<String>();
     tools_builder.register(Arc::new(
-        crate::tools::builtin::domotics::ControlDevice::new(domotics_slot.clone()).with_pi_voice(pi_voice.clone()),
+        crate::tools::builtin::domotics::ControlDevice::new(domotics_slot.clone())
+            .with_pi_voice(pi_voice.clone()),
     ));
-    tools_builder.register(Arc::new(crate::tools::builtin::domotics::DeviceStatus::new(domotics_slot.clone())));
-    tools_builder.register(Arc::new(crate::tools::builtin::bmo_settings::BmoSettings::new(settings_store.clone())));
-    let weather = Arc::new(crate::tools::builtin::weather::GetWeather::new(config.weather.clone()));
+    tools_builder.register(Arc::new(
+        crate::tools::builtin::domotics::DeviceStatus::new(domotics_slot.clone()),
+    ));
+    tools_builder.register(Arc::new(
+        crate::tools::builtin::bmo_settings::BmoSettings::new(settings_store.clone()),
+    ));
+    let weather = Arc::new(crate::tools::builtin::weather::GetWeather::new(
+        config.weather.clone(),
+    ));
     tools_builder.register(weather.clone());
     tools_builder.set_context_source(crate::tools::commands::ContextSource {
         catalog: catalog_store.clone(),
@@ -181,7 +189,9 @@ async fn main() -> anyhow::Result<()> {
             };
             match result {
                 Ok(()) => tracing::info!("LLM warmed up in {:?}", started.elapsed()),
-                Err(error) => tracing::warn!(%error, "LLM warm-up failed; first chat will be slower"),
+                Err(error) => {
+                    tracing::warn!(%error, "LLM warm-up failed; first chat will be slower")
+                }
             }
         });
     }
@@ -208,7 +218,11 @@ async fn main() -> anyhow::Result<()> {
     // Routines that run by themselves (time of day, device changes).
     routines::spawn_pi_voice(
         app_state.clone(),
-        config.audio.output_device.clone().unwrap_or_else(|| "hdmi_stereo".to_string()),
+        config
+            .audio
+            .output_device
+            .clone()
+            .unwrap_or_else(|| "hdmi_stereo".to_string()),
         pi_voice_queue,
     );
     routines::spawn(app_state.clone(), pi_voice);
@@ -250,8 +264,12 @@ async fn main() -> anyhow::Result<()> {
             }
         });
         let cat_alert_task = tokio::spawn(async move {
-            telegram::alerts::run_cat_alert_notifier(telegram_token, telegram_alert_rx, alert_settings)
-                .await;
+            telegram::alerts::run_cat_alert_notifier(
+                telegram_token,
+                telegram_alert_rx,
+                alert_settings,
+            )
+            .await;
         });
         (Some(vision_task), Some(cat_alert_task))
     } else {
@@ -309,7 +327,11 @@ async fn build_domotics(mqtt_config: &crate::config::MqttConfig) -> Option<domot
     // ── Zigbee2MQTT (local) ────────────────────────────────────────
     let mut zigbee =
         domotics::ZigbeeClient::new(&mqtt_config.host, mqtt_config.port, &mqtt_config.client_id);
-    let zigbee_connected = zigbee.connect().await.map_err(|e| tracing::warn!("zigbee2mqtt: {e}")).is_ok();
+    let zigbee_connected = zigbee
+        .connect()
+        .await
+        .map_err(|e| tracing::warn!("zigbee2mqtt: {e}"))
+        .is_ok();
     if zigbee_connected {
         tracing::info!(
             "zigbee2mqtt: connected to {}:{}",

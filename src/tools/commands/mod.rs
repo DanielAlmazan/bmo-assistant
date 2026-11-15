@@ -72,14 +72,33 @@ pub enum Verb {
 /// a clause with a verb that no tool understands cancels the sentence,
 /// so words common in chit-chat ("para", "pon") must not be here.
 const ON_WORDS: &[&str] = &[
-    "enciende", "enciendeme", "enciendes", "encienda", "encender", "prende", "prendeme",
-    "prender", "prenda", "activa", "activame", "activar", "active", "reactiva",
+    "enciende",
+    "enciendeme",
+    "enciendes",
+    "encienda",
+    "encender",
+    "prende",
+    "prendeme",
+    "prender",
+    "prenda",
+    "activa",
+    "activame",
+    "activar",
+    "active",
+    "reactiva",
 ];
 
 /// Normalized words that turn something off.
 const OFF_WORDS: &[&str] = &[
-    "apaga", "apagame", "apagas", "apague", "apagar", "desactiva", "desactivame",
-    "desactivar", "desactive",
+    "apaga",
+    "apagame",
+    "apagas",
+    "apague",
+    "apagar",
+    "desactiva",
+    "desactivame",
+    "desactivar",
+    "desactive",
 ];
 
 /// Whether a normalized word is one of the generic on/off verbs.
@@ -153,7 +172,10 @@ pub fn split_clauses(message: &str) -> Vec<Clause> {
         let mut pieces: Vec<String> = Vec::new();
         for word in chunk.split_whitespace() {
             let key = normalize(word);
-            if matches!(key.as_str(), "y" | "e" | "luego" | "despues" | "ademas" | "tambien") {
+            if matches!(
+                key.as_str(),
+                "y" | "e" | "luego" | "despues" | "ademas" | "tambien"
+            ) {
                 if !current.is_empty() {
                     pieces.push(current.join(" "));
                     current.clear();
@@ -253,14 +275,23 @@ const ALL_PHRASES: &[&str] = &["todo", "todos", "todas", "todos los dispositivos
 
 /// Words that open a noun phrase: an unknown name is reported only when one
 /// of these comes first (see [`ResolveContext::unknown_phrases`]).
-const ARTICLES: &[&str] = &["el", "la", "los", "las", "un", "una", "unos", "unas", "mi", "mis"];
+const ARTICLES: &[&str] = &[
+    "el", "la", "los", "las", "un", "una", "unos", "unas", "mi", "mis",
+];
 
 /// Words ignored when comparing a device name with a clause word by word
 /// ("luz del salón" still matches the device "luz salon").
 const NAME_STOPWORDS: &[&str] = &["el", "la", "los", "las", "de", "del", "al", "mi", "tu"];
 
 /// Feminine kind words, for "ninguna luz" / "ningún enchufe".
-const FEMININE_KIND_WORDS: &[&str] = &["luz", "luces", "lampara", "lamparas", "bombilla", "bombillas"];
+const FEMININE_KIND_WORDS: &[&str] = &[
+    "luz",
+    "luces",
+    "lampara",
+    "lamparas",
+    "bombilla",
+    "bombillas",
+];
 
 impl ResolveContext {
     /// Names of every device commands may switch: live ones plus the
@@ -283,7 +314,10 @@ impl ResolveContext {
 
     /// Backend of device `name` (Zigbee unless the catalogue says Wi-Fi).
     pub fn backend_of(&self, name: &str) -> Backend {
-        self.catalog.device(name).map(|d| d.backend).unwrap_or_default()
+        self.catalog
+            .device(name)
+            .map(|d| d.backend)
+            .unwrap_or_default()
     }
 
     /// Devices of `kind` among `names`. "Luz" also means a switch when
@@ -291,7 +325,11 @@ impl ResolveContext {
     /// devices whose kind is unknown.
     fn of_kind(&self, names: &[String], kind: DeviceKind) -> Vec<String> {
         let pick = |wanted: Option<DeviceKind>| -> Vec<String> {
-            names.iter().filter(|n| self.kind_of(n) == wanted).cloned().collect()
+            names
+                .iter()
+                .filter(|n| self.kind_of(n) == wanted)
+                .cloned()
+                .collect()
         };
         let found = pick(Some(kind));
         if kind != DeviceKind::Light || !found.is_empty() {
@@ -310,7 +348,12 @@ impl ResolveContext {
     fn lights(&self, names: &[String]) -> Vec<String> {
         names
             .iter()
-            .filter(|n| matches!(self.kind_of(n), Some(DeviceKind::Light | DeviceKind::Switch) | None))
+            .filter(|n| {
+                matches!(
+                    self.kind_of(n),
+                    Some(DeviceKind::Light | DeviceKind::Switch) | None
+                )
+            })
             .cloned()
             .collect()
     }
@@ -331,11 +374,17 @@ impl ResolveContext {
                 let singular = kind.words().first().copied().unwrap_or(word);
                 Target::Invalid(format!("En «{place}» no hay {none} {singular}."))
             }
-            n if n > 1 && kind != DeviceKind::Light && !kind.is_plural_word(word) => Target::Invalid(format!(
-                "En «{place}» hay {n} {}: {}. Dime cuál.",
-                kind.words().iter().find(|w| w.ends_with('s')).copied().unwrap_or(word),
-                devices.join(", ")
-            )),
+            n if n > 1 && kind != DeviceKind::Light && !kind.is_plural_word(word) => {
+                Target::Invalid(format!(
+                    "En «{place}» hay {n} {}: {}. Dime cuál.",
+                    kind.words()
+                        .iter()
+                        .find(|w| w.ends_with('s'))
+                        .copied()
+                        .unwrap_or(word),
+                    devices.join(", ")
+                ))
+            }
             _ => Target::Group { spoken, devices },
         }
     }
@@ -350,7 +399,10 @@ impl ResolveContext {
         let mut candidates: Vec<(String, Target)> = Vec::new();
         let mut explicit: Vec<String> = Vec::new();
         for name in &names {
-            let device = |spoken: &str| Target::Device { name: name.clone(), spoken: spoken.to_string() };
+            let device = |spoken: &str| Target::Device {
+                name: name.clone(),
+                spoken: spoken.to_string(),
+            };
             explicit.push(normalize(name));
             candidates.push((normalize(name), device(name)));
             if let Some(entry) = self.catalog.device(name) {
@@ -366,14 +418,23 @@ impl ResolveContext {
             for phrase in std::iter::once(&room.name).chain(&room.aliases) {
                 let key = normalize(phrase);
                 explicit.push(key.clone());
-                candidates.push((key.clone(), Target::Room { name: room.name.clone(), devices: devices.clone() }));
+                candidates.push((
+                    key.clone(),
+                    Target::Room {
+                        name: room.name.clone(),
+                        devices: devices.clone(),
+                    },
+                ));
                 // "el interruptor del despacho": only once the room has
                 // typed devices, so untyped catalogues keep the old
                 // meaning (the whole room).
                 if typed {
                     for kind in DeviceKind::ALL {
                         for word in kind.words() {
-                            candidates.push((format!("{word} {key}"), self.kind_target(word, kind, phrase, &devices)));
+                            candidates.push((
+                                format!("{word} {key}"),
+                                self.kind_target(word, kind, phrase, &devices),
+                            ));
                         }
                     }
                 }
@@ -400,12 +461,20 @@ impl ResolveContext {
         for (phrase, owners) in implicit {
             if let [name] = owners.as_slice() {
                 if !explicit.contains(&phrase) {
-                    candidates.push((phrase.clone(), Target::Device { name: (*name).clone(), spoken: phrase }));
+                    candidates.push((
+                        phrase.clone(),
+                        Target::Device {
+                            name: (*name).clone(),
+                            spoken: phrase,
+                        },
+                    ));
                 }
             }
         }
         for scene in &self.catalog.scenes {
-            let target = Target::Scene { name: scene.name.clone() };
+            let target = Target::Scene {
+                name: scene.name.clone(),
+            };
             candidates.push((normalize(&scene.name), target.clone()));
             for alias in &scene.aliases {
                 candidates.push((normalize(alias), target.clone()));
@@ -417,7 +486,9 @@ impl ResolveContext {
         let mut used = vec![false; words.len()];
         let mut found: Vec<Target> = Vec::new();
         for (phrase, target) in candidates {
-            let Some(span) = find_words(&words, &used, &phrase) else { continue };
+            let Some(span) = find_words(&words, &used, &phrase) else {
+                continue;
+            };
             for index in span {
                 used[index] = true;
             }
@@ -443,17 +514,25 @@ impl ResolveContext {
         let normalized: Vec<&str> = clause.words().collect();
         // The user's own words, when they line up one to one with the
         // normalized ones (they do unless a word holds punctuation inside).
-        let original: Vec<&str> =
-            clause.text.split_whitespace().filter(|w| !normalize(w).is_empty()).collect();
+        let original: Vec<&str> = clause
+            .text
+            .split_whitespace()
+            .filter(|w| !normalize(w).is_empty())
+            .collect();
         let shown = |i: usize| -> String {
             if original.len() == normalized.len() {
-                original[i].trim_matches(|c: char| !c.is_alphanumeric()).to_string()
+                original[i]
+                    .trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_string()
             } else {
                 normalized[i].to_string()
             }
         };
         let ignorable = |w: &str| {
-            is_verb_word(w) || FILLER_WORDS.contains(&w) || ALL_PHRASES.contains(&w) || DeviceKind::from_word(w).is_some()
+            is_verb_word(w)
+                || FILLER_WORDS.contains(&w)
+                || ALL_PHRASES.contains(&w)
+                || DeviceKind::from_word(w).is_some()
         };
         let mut phrases = Vec::new();
         let mut i = 0;
@@ -468,7 +547,9 @@ impl ResolveContext {
                 end += 1;
             }
             let words: Vec<usize> = (i + 1..end).collect();
-            let meaningful = words.iter().any(|&j| !NAME_STOPWORDS.contains(&normalized[j]) && !ignorable(normalized[j]));
+            let meaningful = words
+                .iter()
+                .any(|&j| !NAME_STOPWORDS.contains(&normalized[j]) && !ignorable(normalized[j]));
             if meaningful {
                 // Trailing articles belong to nothing.
                 let mut last = end;
@@ -494,12 +575,17 @@ impl ResolveContext {
         // A kind with no room: "apaga las luces", "enciende los enchufes",
         // or "la lámpara" when there is only one.
         for word in &words {
-            let Some(kind) = DeviceKind::from_word(word) else { continue };
+            let Some(kind) = DeviceKind::from_word(word) else {
+                continue;
+            };
             let target = self.kind_target(word, kind, "casa", &names);
             let plural = kind.is_plural_word(word);
             match target {
                 Target::Group { devices, .. } if plural || devices.len() == 1 => {
-                    return vec![Target::Group { spoken: (*word).to_string(), devices }];
+                    return vec![Target::Group {
+                        spoken: (*word).to_string(),
+                        devices,
+                    }];
                 }
                 Target::Invalid(_) if plural => return vec![target],
                 _ => {}
@@ -533,7 +619,11 @@ fn find_words(words: &[&str], used: &[bool], phrase: &str) -> Option<Vec<usize>>
         return Some((start..start + parts.len()).collect());
     }
     // Scattered match of the meaningful words ("luz del salon" ~ "luz salon").
-    let meaningful: Vec<&str> = parts.iter().copied().filter(|w| !NAME_STOPWORDS.contains(w)).collect();
+    let meaningful: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|w| !NAME_STOPWORDS.contains(w))
+        .collect();
     if meaningful.len() < 2 {
         return None;
     }
@@ -621,12 +711,20 @@ const CONTROL_TOOL: &str = "control_device";
 
 /// If `message` is exactly one of a routine's trigger phrases (wrappers
 /// like "oye BMO" or "por favor" aside), the plan that runs it.
-pub fn resolve_trigger(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> Option<Resolution> {
+pub fn resolve_trigger(
+    registry: &ToolRegistry,
+    ctx: &ResolveContext,
+    message: &str,
+) -> Option<Resolution> {
     let key = patterns::strip_wrappers(&normalize(message));
     if key.is_empty() {
         return None;
     }
-    let (_, index) = ctx.catalog.trigger_phrases().into_iter().find(|(phrase, _)| *phrase == key)?;
+    let (_, index) = ctx
+        .catalog
+        .trigger_phrases()
+        .into_iter()
+        .find(|(phrase, _)| *phrase == key)?;
     let scene = ctx.catalog.scenes.get(index)?;
     tracing::info!(target: "bmo_ai::tools", routine = %scene.name, "trigger phrase matched");
     routine_plan(registry, ctx, scene, message.trim()).map(Resolution::Plan)
@@ -636,7 +734,12 @@ pub fn resolve_trigger(registry: &ToolRegistry, ctx: &ResolveContext, message: &
 /// used by trigger phrases, time and device triggers and "run now".
 /// `clause` names what started it, for the logs. `None` without the
 /// control tool.
-pub fn routine_plan(registry: &ToolRegistry, ctx: &ResolveContext, scene: &Scene, clause: &str) -> Option<Plan> {
+pub fn routine_plan(
+    registry: &ToolRegistry,
+    ctx: &ResolveContext,
+    scene: &Scene,
+    clause: &str,
+) -> Option<Plan> {
     let tool = registry.get(CONTROL_TOOL)?;
     let steps = scene_steps(ctx, scene);
     let args = serde_json::json!({
@@ -653,8 +756,15 @@ pub fn routine_plan(registry: &ToolRegistry, ctx: &ResolveContext, scene: &Scene
         "speak": scene.reply.is_some(),
         "on_pi": scene.speak_on == SpeakOn::Pi,
     });
-    let calls = vec![PlannedCall { tool, args: args.to_string(), clause: clause.to_string() }];
-    Some(Plan { calls, unknown: Vec::new() })
+    let calls = vec![PlannedCall {
+        tool,
+        args: args.to_string(),
+        clause: clause.to_string(),
+    }];
+    Some(Plan {
+        calls,
+        unknown: Vec::new(),
+    })
 }
 
 /// The device orders of routine `scene`, in order. "Todas las luces" is
@@ -687,7 +797,11 @@ pub fn resolve(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> 
     if clauses.is_empty() || clauses.len() > MAX_CLAUSES {
         return Resolution::NotACommand;
     }
-    let tools: Vec<Arc<dyn Tool>> = registry.names().into_iter().filter_map(|n| registry.get(n)).collect();
+    let tools: Vec<Arc<dyn Tool>> = registry
+        .names()
+        .into_iter()
+        .filter_map(|n| registry.get(n))
+        .collect();
 
     let mut plan: Vec<PlannedCall> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
@@ -699,9 +813,15 @@ pub fn resolve(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> 
                 ClauseMatch::NoMatch => continue,
                 ClauseMatch::Invalid(reason) => return Resolution::Rejected(cancelled(&reason)),
                 ClauseMatch::Call(args) => {
-                    let duplicate = plan.iter().any(|p| p.tool.name() == tool.name() && p.args == args);
+                    let duplicate = plan
+                        .iter()
+                        .any(|p| p.tool.name() == tool.name() && p.args == args);
                     if !duplicate {
-                        plan.push(PlannedCall { tool: tool.clone(), args, clause: clause.text.clone() });
+                        plan.push(PlannedCall {
+                            tool: tool.clone(),
+                            args,
+                            clause: clause.text.clone(),
+                        });
                     }
                     if tool.name() == CONTROL_TOOL {
                         // "enciende el pasillo la lámpara del salón" with
@@ -719,8 +839,11 @@ pub fn resolve(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> 
     }
 
     // Order clauses nothing understood ("apaga el garaje").
-    let unknown_orders: Vec<String> =
-        unmatched.iter().filter(|c| c.verb.is_some()).map(|c| target_words(c)).collect();
+    let unknown_orders: Vec<String> = unmatched
+        .iter()
+        .filter(|c| c.verb.is_some())
+        .map(|c| target_words(c))
+        .collect();
     if plan.is_empty() {
         // A lone "apaga la cocina" with no cocina is still a command.
         if unmatched.iter().any(|c| c.verb.is_some() && !c.inherited) {
@@ -735,11 +858,17 @@ pub fn resolve(registry: &ToolRegistry, ctx: &ResolveContext, message: &str) -> 
     }
     // The known parts run; the unknown ones are mentioned afterwards.
     for name in unknown_orders {
-        if !unknown.iter().any(|known| normalize(known) == normalize(&name)) {
+        if !unknown
+            .iter()
+            .any(|known| normalize(known) == normalize(&name))
+        {
             unknown.push(name);
         }
     }
-    Resolution::Plan(Plan { calls: plan, unknown })
+    Resolution::Plan(Plan {
+        calls: plan,
+        unknown,
+    })
 }
 
 /// "No sé lo que es «a»." / "No sé lo que son «a», «b» ni «c»."
@@ -757,9 +886,15 @@ fn target_words(clause: &Clause) -> String {
     let words: Vec<&str> = clause
         .text
         .split_whitespace()
-        .filter(|w| verb_of(&normalize(w)).is_none() && !NAME_STOPWORDS.contains(&normalize(w).as_str()))
+        .filter(|w| {
+            verb_of(&normalize(w)).is_none() && !NAME_STOPWORDS.contains(&normalize(w).as_str())
+        })
         .collect();
-    if words.is_empty() { clause.text.clone() } else { words.join(" ") }
+    if words.is_empty() {
+        clause.text.clone()
+    } else {
+        words.join(" ")
+    }
 }
 
 fn cancelled(reason: &str) -> String {
@@ -794,7 +929,11 @@ pub async fn run(plan: &Plan) -> String {
     let silent = replies.is_empty();
     replies.push(oops::mark(&unknown_sentence(&plan.unknown)));
     let reply = oops::finish(&replies.join(" "));
-    if silent { format!("{SILENT_ACK} {reply}") } else { reply }
+    if silent {
+        format!("{SILENT_ACK} {reply}")
+    } else {
+        reply
+    }
 }
 
 /// Each step's reply (marked with [`oops::mark`] where it failed), without
@@ -814,7 +953,10 @@ async fn execute_steps(plan: &[PlannedCall]) -> Vec<String> {
             }
             Err(_) => {
                 tracing::warn!(target: "bmo_ai::tools", tool = call.tool.name(), "command timed out");
-                oops::mark(&format!("«{}» está tardando demasiado; no sé si se ha hecho.", call.clause))
+                oops::mark(&format!(
+                    "«{}» está tardando demasiado; no sé si se ha hecho.",
+                    call.clause
+                ))
             }
         };
         tracing::info!(
@@ -838,7 +980,9 @@ async fn execute_steps(plan: &[PlannedCall]) -> Vec<String> {
 pub fn as_sentence(reply: &str) -> String {
     let reply = reply.trim();
     let mut chars = reply.chars();
-    let Some(first) = chars.next() else { return String::new() };
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
     let mut out: String = first.to_uppercase().chain(chars).collect();
     if !out.ends_with(['.', '!', '?', '…']) {
         out.push('.');
@@ -864,11 +1008,17 @@ impl ContextSource {
                 .local_devices()
                 .await
                 .into_iter()
-                .map(|d| LiveDevice { name: d.name, state: d.state })
+                .map(|d| LiveDevice {
+                    name: d.name,
+                    state: d.state,
+                })
                 .collect(),
             None => Vec::new(),
         };
-        ResolveContext { catalog: self.catalog.current(), devices }
+        ResolveContext {
+            catalog: self.catalog.current(),
+            devices,
+        }
     }
 }
 
@@ -878,7 +1028,10 @@ mod tests {
     use catalog::{DeviceEntry, Room, Scene, SceneAction};
 
     fn ctx() -> ResolveContext {
-        let room = |name: &str| Room { name: name.into(), aliases: vec![] };
+        let room = |name: &str| Room {
+            name: name.into(),
+            aliases: vec![],
+        };
         let device = |name: &str, aliases: &[&str], room: &str| DeviceEntry {
             name: name.into(),
             aliases: aliases.iter().map(|a| a.to_string()).collect(),
@@ -888,7 +1041,11 @@ mod tests {
         ResolveContext {
             catalog: Catalog {
                 rooms: vec![room("pasillo"), room("salón")],
-                devices: vec![device("luz pasillo", &["entrada"], "pasillo"), device("lampara", &[], "salón"), device("tira led", &[], "salón")],
+                devices: vec![
+                    device("luz pasillo", &["entrada"], "pasillo"),
+                    device("lampara", &[], "salón"),
+                    device("tira led", &[], "salón"),
+                ],
                 scenes: vec![Scene {
                     name: "modo noche".into(),
                     aliases: vec!["buenas noches".into()],
@@ -896,23 +1053,39 @@ mod tests {
                     ..Scene::default()
                 }],
             },
-            devices: vec![LiveDevice { name: "luz pasillo".into(), state: Some("OFF".into()) }],
+            devices: vec![LiveDevice {
+                name: "luz pasillo".into(),
+                state: Some("OFF".into()),
+            }],
         }
     }
 
     fn texts(clauses: &[Clause]) -> Vec<(&str, Option<Verb>)> {
-        clauses.iter().map(|c| (c.normalized.as_str(), c.verb)).collect()
+        clauses
+            .iter()
+            .map(|c| (c.normalized.as_str(), c.verb))
+            .collect()
     }
 
     #[test]
     fn splits_chained_orders_and_hands_the_verb_down() {
         let clauses = split_clauses("Apaga la cocina y enciende la luz del salón");
-        assert_eq!(texts(&clauses), [("apaga la cocina", Some(Verb::Off)), ("enciende la luz del salon", Some(Verb::On))]);
+        assert_eq!(
+            texts(&clauses),
+            [
+                ("apaga la cocina", Some(Verb::Off)),
+                ("enciende la luz del salon", Some(Verb::On))
+            ]
+        );
 
         let clauses = split_clauses("enciende el pasillo y el salón, por favor");
         assert_eq!(
             texts(&clauses),
-            [("enciende el pasillo", Some(Verb::On)), ("el salon", Some(Verb::On)), ("por favor", Some(Verb::On))]
+            [
+                ("enciende el pasillo", Some(Verb::On)),
+                ("el salon", Some(Verb::On)),
+                ("por favor", Some(Verb::On))
+            ]
         );
         assert!(clauses[1].inherited);
 
@@ -927,26 +1100,46 @@ mod tests {
         let clause = |t: &str| split_clauses(t).remove(0);
         assert_eq!(
             ctx.targets(&clause("enciende la luz del pasillo")),
-            [Target::Device { name: "luz pasillo".into(), spoken: "luz pasillo".into() }]
+            [Target::Device {
+                name: "luz pasillo".into(),
+                spoken: "luz pasillo".into()
+            }]
         );
         assert_eq!(
             ctx.targets(&clause("enciende el pasillo")),
-            [Target::Room { name: "pasillo".into(), devices: vec!["luz pasillo".into()] }]
+            [Target::Room {
+                name: "pasillo".into(),
+                devices: vec!["luz pasillo".into()]
+            }]
         );
         assert_eq!(
             ctx.targets(&clause("apaga el salon")),
-            [Target::Room { name: "salón".into(), devices: vec!["lampara".into(), "tira led".into()] }]
+            [Target::Room {
+                name: "salón".into(),
+                devices: vec!["lampara".into(), "tira led".into()]
+            }]
         );
         assert_eq!(ctx.targets(&clause("enciende la entrada")).len(), 1);
         assert_eq!(ctx.targets(&clause("apaga todo")), [Target::All]);
         assert_eq!(
             ctx.targets(&clause("apaga todas las luces")),
-            [Target::Group { spoken: "luces".into(), devices: vec!["lampara".into(), "luz pasillo".into(), "tira led".into()] }]
+            [Target::Group {
+                spoken: "luces".into(),
+                devices: vec!["lampara".into(), "luz pasillo".into(), "tira led".into()]
+            }]
         );
-        assert_eq!(ctx.targets(&clause("activa el modo noche")), [Target::Scene { name: "modo noche".into() }]);
+        assert_eq!(
+            ctx.targets(&clause("activa el modo noche")),
+            [Target::Scene {
+                name: "modo noche".into()
+            }]
+        );
         assert!(ctx.targets(&clause("enciende la cocina")).is_empty());
         // Two targets in one clause.
-        assert_eq!(ctx.targets(&clause("apaga la lampara la tira led")).len(), 2);
+        assert_eq!(
+            ctx.targets(&clause("apaga la lampara la tira led")).len(),
+            2
+        );
     }
 
     /// Catalogue described at the top of `corpus.toml`.
@@ -957,8 +1150,14 @@ mod tests {
             room: Some(room.into()),
             ..DeviceEntry::default()
         };
-        let typed = |name: &str, room: &str, kind: DeviceKind| DeviceEntry { kind: Some(kind), ..device(name, &[], room) };
-        let room = |name: &str, aliases: &[&str]| Room { name: name.into(), aliases: aliases.iter().map(|a| a.to_string()).collect() };
+        let typed = |name: &str, room: &str, kind: DeviceKind| DeviceEntry {
+            kind: Some(kind),
+            ..device(name, &[], room)
+        };
+        let room = |name: &str, aliases: &[&str]| Room {
+            name: name.into(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        };
         let off = |device: &str| SceneAction::device(device, false);
         let mut catalog = Catalog {
             rooms: vec![room("despacho", &["estudio"])],
@@ -970,7 +1169,10 @@ mod tests {
                 typed("enchufe monitor", "despacho", DeviceKind::Plug),
                 typed("interruptor despacho", "despacho", DeviceKind::Switch),
                 typed("enchufe impresora", "despacho", DeviceKind::Plug),
-                DeviceEntry { backend: Backend::Wifi, ..typed("ventilador", "dormitorio", DeviceKind::Plug) },
+                DeviceEntry {
+                    backend: Backend::Wifi,
+                    ..typed("ventilador", "dormitorio", DeviceKind::Plug)
+                },
             ],
             scenes: vec![
                 Scene {
@@ -997,21 +1199,27 @@ mod tests {
         catalog.validate(None).expect("corpus catalog is valid");
         ResolveContext {
             catalog,
-            devices: vec![LiveDevice { name: "luz pasillo".into(), state: Some("OFF".into()) }],
+            devices: vec![LiveDevice {
+                name: "luz pasillo".into(),
+                state: Some("OFF".into()),
+            }],
         }
     }
 
     fn corpus_registry() -> ToolRegistry {
         use crate::tools::builtin::{bmo_settings, domotics, get_time, weather};
         let slot: DomoticsSlot = Arc::new(RwLock::new(None));
-        let settings_path = std::env::temp_dir().join(format!("bmo-corpus-settings-{}.json", std::process::id()));
+        let settings_path =
+            std::env::temp_dir().join(format!("bmo-corpus-settings-{}.json", std::process::id()));
         let settings = Arc::new(crate::settings::SettingsStore::load(settings_path));
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(get_time::GetTime));
         registry.register(Arc::new(domotics::ControlDevice::new(slot.clone())));
         registry.register(Arc::new(domotics::DeviceStatus::new(slot)));
         registry.register(Arc::new(bmo_settings::BmoSettings::new(settings)));
-        registry.register(Arc::new(weather::GetWeather::new(crate::config::WeatherConfig::default())));
+        registry.register(Arc::new(weather::GetWeather::new(
+            crate::config::WeatherConfig::default(),
+        )));
         registry
     }
 
@@ -1028,12 +1236,27 @@ mod tests {
                 .as_array()
                 .expect("actions")
                 .iter()
-                .map(|a| format!("{}={}", a["device"].as_str().unwrap_or("?"), if a["on"] == true { "on" } else { "off" }))
+                .map(|a| {
+                    format!(
+                        "{}={}",
+                        a["device"].as_str().unwrap_or("?"),
+                        if a["on"] == true { "on" } else { "off" }
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(" "),
             "device_status" => {
-                let devices: Vec<&str> = args["devices"].as_array().expect("devices").iter().filter_map(|d| d.as_str()).collect();
-                if devices.is_empty() { "lista".into() } else { devices.join(" ") }
+                let devices: Vec<&str> = args["devices"]
+                    .as_array()
+                    .expect("devices")
+                    .iter()
+                    .filter_map(|d| d.as_str())
+                    .collect();
+                if devices.is_empty() {
+                    "lista".into()
+                } else {
+                    devices.join(" ")
+                }
             }
             "bmo_settings" => {
                 if args["query"] == true {
@@ -1054,7 +1277,11 @@ mod tests {
             }
             _ => String::new(),
         };
-        if detail.is_empty() { name.to_string() } else { format!("{name} {detail}") }
+        if detail.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name} {detail}")
+        }
     }
 
     #[derive(serde::Deserialize)]
@@ -1070,7 +1297,8 @@ mod tests {
 
     #[test]
     fn spanish_command_corpus() {
-        let corpus: Corpus = toml::from_str(include_str!("corpus.toml")).expect("corpus.toml parses");
+        let corpus: Corpus =
+            toml::from_str(include_str!("corpus.toml")).expect("corpus.toml parses");
         let registry = corpus_registry();
         let ctx = corpus_ctx();
         let mut failures = Vec::new();
@@ -1079,7 +1307,8 @@ mod tests {
                 Resolution::NotACommand => "llm".into(),
                 Resolution::Rejected(_) => "rechazada".into(),
                 Resolution::Plan(plan) => {
-                    let mut steps: Vec<toml::Value> = plan.calls.iter().map(|c| describe(c).into()).collect();
+                    let mut steps: Vec<toml::Value> =
+                        plan.calls.iter().map(|c| describe(c).into()).collect();
                     if !plan.unknown.is_empty() {
                         steps.push(format!("no sé: {}", plan.unknown.join(" | ")).into());
                     }
@@ -1087,16 +1316,31 @@ mod tests {
                 }
             };
             if got != case.expect {
-                failures.push(format!("«{}»: esperaba {}, salió {}", case.text, case.expect, got));
+                failures.push(format!(
+                    "«{}»: esperaba {}, salió {}",
+                    case.text, case.expect, got
+                ));
             }
         }
-        assert!(corpus.case.len() >= 40, "the corpus should stay representative");
-        assert!(failures.is_empty(), "{} de {} frases fallan:\n{}", failures.len(), corpus.case.len(), failures.join("\n"));
+        assert!(
+            corpus.case.len() >= 40,
+            "the corpus should stay representative"
+        );
+        assert!(
+            failures.is_empty(),
+            "{} de {} frases fallan:\n{}",
+            failures.len(),
+            corpus.case.len(),
+            failures.join("\n")
+        );
     }
 
     #[tokio::test]
     async fn known_parts_run_then_the_unknown_ones_are_named() {
-        assert_eq!(unknown_sentence(&["nevera".into()]), "No sé lo que es «nevera».");
+        assert_eq!(
+            unknown_sentence(&["nevera".into()]),
+            "No sé lo que es «nevera»."
+        );
         assert_eq!(
             unknown_sentence(&["a".into(), "b".into(), "c".into()]),
             "No sé lo que son «a», «b» ni «c»."
@@ -1108,13 +1352,22 @@ mod tests {
             args: serde_json::json!({"actions": [], "reply": "x", "speak": false}).to_string(),
             clause: "x".into(),
         };
-        let plan = Plan { calls: vec![silent], unknown: vec!["nevera".into(), "tostadora".into()] };
+        let plan = Plan {
+            calls: vec![silent],
+            unknown: vec!["nevera".into(), "tostadora".into()],
+        };
         let reply = run(&plan).await;
         // The chime for what was done, one exclamation, then the names.
         assert!(reply.starts_with("✓ ¡"), "{reply}");
-        assert!(reply.ends_with("! No sé lo que son «nevera» ni «tostadora»."), "{reply}");
+        assert!(
+            reply.ends_with("! No sé lo que son «nevera» ni «tostadora»."),
+            "{reply}"
+        );
         // A routine that answers keeps its answer instead of the chime.
-        let Resolution::Plan(mut routine) = resolve(&registry, &corpus_ctx(), "¿Quién eres?") else { panic!("routine") };
+        let Resolution::Plan(mut routine) = resolve(&registry, &corpus_ctx(), "¿Quién eres?")
+        else {
+            panic!("routine")
+        };
         routine.unknown = vec!["nevera".into()];
         let reply = run(&routine).await;
         assert!(reply.starts_with("¡Soy BMO! ¡"), "{reply}");
@@ -1128,8 +1381,16 @@ mod tests {
         let scene = Scene {
             name: "salir".into(),
             actions: vec![
-                SceneAction { all: Some(DeviceKind::Light), on: false, ..SceneAction::default() },
-                SceneAction { all: Some(DeviceKind::Plug), on: false, ..SceneAction::default() },
+                SceneAction {
+                    all: Some(DeviceKind::Light),
+                    on: false,
+                    ..SceneAction::default()
+                },
+                SceneAction {
+                    all: Some(DeviceKind::Plug),
+                    on: false,
+                    ..SceneAction::default()
+                },
                 // A later order for one device wins.
                 SceneAction::device("enchufe monitor", true),
             ],
@@ -1141,13 +1402,35 @@ mod tests {
             .as_array()
             .expect("actions")
             .iter()
-            .map(|a| format!("{}={}", a["device"].as_str().unwrap_or("?"), if a["on"] == true { "on" } else { "off" }))
+            .map(|a| {
+                format!(
+                    "{}={}",
+                    a["device"].as_str().unwrap_or("?"),
+                    if a["on"] == true { "on" } else { "off" }
+                )
+            })
             .collect();
         assert!(steps.contains(&"lampara=off".to_string()), "{steps:?}");
-        assert!(steps.contains(&"interruptor despacho=off".to_string()), "{steps:?}");
-        assert!(steps.contains(&"enchufe impresora=off".to_string()), "{steps:?}");
-        assert_eq!(steps.last().map(String::as_str), Some("enchufe monitor=on"), "{steps:?}");
-        assert_eq!(steps.iter().filter(|s| s.starts_with("enchufe monitor")).count(), 1);
+        assert!(
+            steps.contains(&"interruptor despacho=off".to_string()),
+            "{steps:?}"
+        );
+        assert!(
+            steps.contains(&"enchufe impresora=off".to_string()),
+            "{steps:?}"
+        );
+        assert_eq!(
+            steps.last().map(String::as_str),
+            Some("enchufe monitor=on"),
+            "{steps:?}"
+        );
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|s| s.starts_with("enchufe monitor"))
+                .count(),
+            1
+        );
         assert_eq!(args["on_pi"], false, "speaks where it was asked by default");
     }
 
@@ -1168,7 +1451,10 @@ mod tests {
             reply: Some("Adiós".into()),
             ..Scene::default()
         };
-        let steps: Vec<String> = scene_steps(&ctx, &scene).into_iter().map(|(d, _)| d).collect();
+        let steps: Vec<String> = scene_steps(&ctx, &scene)
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect();
         assert_eq!(steps, lights[1..], "every light but the first");
         let plan = routine_plan(&corpus_registry(), &ctx, &scene, "prueba").expect("plan");
         let args: serde_json::Value = serde_json::from_str(&plan.calls[0].args).expect("json");
@@ -1177,23 +1463,36 @@ mod tests {
 
     #[test]
     fn rejections_start_with_an_interjection() {
-        let Resolution::Rejected(reply) = resolve(&corpus_registry(), &corpus_ctx(), "apaga el garaje") else {
+        let Resolution::Rejected(reply) =
+            resolve(&corpus_registry(), &corpus_ctx(), "apaga el garaje")
+        else {
             panic!("an unknown target is rejected")
         };
         let word = oops::all_exclaimed().find(|w| reply.starts_with(w.as_str()));
         assert!(word.is_some(), "{reply}");
-        assert!(reply.ends_with("No sé lo que es «garaje». No he hecho nada."), "{reply}");
+        assert!(
+            reply.ends_with("No sé lo que es «garaje». No he hecho nada."),
+            "{reply}"
+        );
     }
 
     #[tokio::test]
     async fn silent_orders_answer_with_the_ack_and_routine_replies_are_said() {
         let registry = corpus_registry();
         let tool = registry.get(CONTROL_TOOL).expect("control_device");
-        let call = |args: serde_json::Value| PlannedCall { tool: tool.clone(), args: args.to_string(), clause: "x".into() };
-        let silent = call(serde_json::json!({"actions": [], "reply": "He encendido la luz.", "speak": false}));
+        let call = |args: serde_json::Value| PlannedCall {
+            tool: tool.clone(),
+            args: args.to_string(),
+            clause: "x".into(),
+        };
+        let silent = call(
+            serde_json::json!({"actions": [], "reply": "He encendido la luz.", "speak": false}),
+        );
         assert_eq!(execute(&[silent.clone()]).await, SILENT_ACK);
         assert!(!crate::tts::is_speakable(SILENT_ACK));
-        let Resolution::Plan(plan) = resolve(&registry, &corpus_ctx(), "¿Quién eres?") else { panic!("routine") };
+        let Resolution::Plan(plan) = resolve(&registry, &corpus_ctx(), "¿Quién eres?") else {
+            panic!("routine")
+        };
         let mut both = plan.calls;
         assert_eq!(execute(&both).await, "¡Soy BMO!");
         // Silent steps leave the others alone.
@@ -1203,7 +1502,10 @@ mod tests {
 
     #[test]
     fn joined_replies_are_sentences() {
-        assert_eq!(as_sentence("las tres y tres de la noche"), "Las tres y tres de la noche.");
+        assert_eq!(
+            as_sentence("las tres y tres de la noche"),
+            "Las tres y tres de la noche."
+        );
         assert_eq!(as_sentence("¿Vale?"), "¿Vale?");
         assert_eq!(as_sentence("  "), "");
     }

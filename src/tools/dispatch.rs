@@ -591,7 +591,8 @@ pub async fn chat_with_tools_streaming(
                 }
             }
         };
-        let raw = eng.complete_structured_stream(&system_prompt, &past, &message, &tools, &mut on_chunk)?;
+        let raw =
+            eng.complete_structured_stream(&system_prompt, &past, &message, &tools, &mut on_chunk)?;
         if let Some(rest) = splitter.finish() {
             if sentence_tx.send(rest).is_err() {
                 tracing::debug!(target: "bmo_ai::tools", "speech receiver dropped");
@@ -1545,7 +1546,9 @@ mod tests {
     #[test]
     fn tool_call_json_detection() {
         assert!(looks_like_tool_call_json(r#"{"name": "x""#));
-        assert!(looks_like_tool_call_json("```json\n{\"arguments\": {}}\n```"));
+        assert!(looks_like_tool_call_json(
+            "```json\n{\"arguments\": {}}\n```"
+        ));
         assert!(!looks_like_tool_call_json("Hola, soy BMO."));
         assert!(!looks_like_tool_call_json("{no es json} pero habla"));
     }
@@ -1571,18 +1574,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bmo-dispatch-routine-{}", std::process::id()));
         let catalog = Arc::new(CatalogStore::load(dir.join("comandos.json")));
         catalog
-            .upsert_scene(&[], None, Scene {
-                name: "dormir".into(),
-                phrases: vec!["buenas noches [bmo]".into()],
-                reply: Some("¡Que descanses!".into()),
-                ..Scene::default()
-            })
+            .upsert_scene(
+                &[],
+                None,
+                Scene {
+                    name: "dormir".into(),
+                    phrases: vec!["buenas noches [bmo]".into()],
+                    reply: Some("¡Que descanses!".into()),
+                    ..Scene::default()
+                },
+            )
             .await
             .expect("routine");
         let slot: DomoticsSlot = Arc::new(tokio::sync::RwLock::new(None));
         let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(crate::tools::builtin::domotics::ControlDevice::new(slot.clone())));
-        registry.set_context_source(ContextSource { catalog, domotics: slot });
+        registry.register(Arc::new(
+            crate::tools::builtin::domotics::ControlDevice::new(slot.clone()),
+        ));
+        registry.set_context_source(ContextSource {
+            catalog,
+            domotics: slot,
+        });
         let engine = engine_with(vec!["RESPUESTA DEL LLM".into()]);
         let out = chat_with_tools(engine, Arc::new(registry), "SYS", "Buenas noches, BMO", &[])
             .await
@@ -1652,7 +1664,8 @@ mod tests {
     #[tokio::test]
     async fn streaming_speaks_prose_sentence_by_sentence() {
         let engine = engine_with(vec!["¡Claro! Aquí va un chiste. Fin.<|im_end|>".into()]);
-        let (reply, spoken) = stream_reply(engine, time_only_registry(), "Cuéntame un chiste").await;
+        let (reply, spoken) =
+            stream_reply(engine, time_only_registry(), "Cuéntame un chiste").await;
         assert_eq!(reply, "¡Claro! Aquí va un chiste. Fin.");
         assert_eq!(spoken, vec!["¡Claro!", "Aquí va un chiste.", "Fin."]);
     }

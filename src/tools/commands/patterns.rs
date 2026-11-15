@@ -118,15 +118,22 @@ pub fn expand(pattern: &str) -> Result<Vec<String>, PatternError> {
 /// Words that may wrap a trigger phrase without changing it ("oye BMO,
 /// buenas noches, por favor").
 const WRAPPER_WORDS: &[&str] = &[
-    "oye", "hey", "ey", "eh", "bmo", "bimo", "beemo", "por", "favor", "porfa", "porfi", "gracias", "vale",
+    "oye", "hey", "ey", "eh", "bmo", "bimo", "beemo", "por", "favor", "porfa", "porfi", "gracias",
+    "vale",
 ];
 
 /// `normalized` without wrapper words at either end, so "oye bmo buenas
 /// noches" and "buenas noches por favor" both compare as "buenas noches".
 pub fn strip_wrappers(normalized: &str) -> String {
     let words: Vec<&str> = normalized.split(' ').filter(|w| !w.is_empty()).collect();
-    let start = words.iter().position(|w| !WRAPPER_WORDS.contains(w)).unwrap_or(words.len());
-    let end = words.iter().rposition(|w| !WRAPPER_WORDS.contains(w)).map_or(start, |i| i + 1);
+    let start = words
+        .iter()
+        .position(|w| !WRAPPER_WORDS.contains(w))
+        .unwrap_or(words.len());
+    let end = words
+        .iter()
+        .rposition(|w| !WRAPPER_WORDS.contains(w))
+        .map_or(start, |i| i + 1);
     words[start..end.max(start)].join(" ")
 }
 
@@ -146,22 +153,40 @@ mod tests {
             ["buenas noches bmo", "buenas noches bimo", "buenas noches"]
         );
         // Accents and case never matter; duplicates collapse.
-        assert_eq!(expand("[Ya] me voy (a casa|a  casa)").unwrap(), ["ya me voy a casa", "me voy a casa"]);
+        assert_eq!(
+            expand("[Ya] me voy (a casa|a  casa)").unwrap(),
+            ["ya me voy a casa", "me voy a casa"]
+        );
     }
 
     #[test]
     fn rejects_malformed_patterns() {
-        assert!(matches!(expand("hola (a|b"), Err(PatternError::Unbalanced(_))));
-        assert!(matches!(expand("hola a)"), Err(PatternError::Unbalanced(_))));
+        assert!(matches!(
+            expand("hola (a|b"),
+            Err(PatternError::Unbalanced(_))
+        ));
+        assert!(matches!(
+            expand("hola a)"),
+            Err(PatternError::Unbalanced(_))
+        ));
         assert!(matches!(expand("(a|[b])"), Err(PatternError::Nested(_))));
-        assert!(matches!(expand("(a|) noche"), Err(PatternError::EmptyAlternative(_))));
+        assert!(matches!(
+            expand("(a|) noche"),
+            Err(PatternError::EmptyAlternative(_))
+        ));
         assert!(matches!(expand("[¿?]"), Err(PatternError::Empty(_))));
-        assert!(matches!(expand("(a|b|c|d) (a|b|c|d) (a|b|c|d) (a|b)"), Err(PatternError::TooMany(_))));
+        assert!(matches!(
+            expand("(a|b|c|d) (a|b|c|d) (a|b|c|d) (a|b)"),
+            Err(PatternError::TooMany(_))
+        ));
     }
 
     #[test]
     fn wrappers_are_stripped_only_at_the_ends() {
-        assert_eq!(strip_wrappers("oye bmo buenas noches por favor"), "buenas noches");
+        assert_eq!(
+            strip_wrappers("oye bmo buenas noches por favor"),
+            "buenas noches"
+        );
         assert_eq!(strip_wrappers("buenas noches bmo"), "buenas noches");
         assert_eq!(strip_wrappers("me voy por la tarde"), "me voy por la tarde");
         assert_eq!(strip_wrappers("bmo"), "");

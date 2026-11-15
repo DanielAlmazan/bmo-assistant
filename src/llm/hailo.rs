@@ -127,7 +127,10 @@ impl HailoLlmEngine {
             .arg(&self.hef)
             // Share the NPU with the vision pipeline instead of taking it
             // exclusively (see `HAILO_VDEVICE_GROUP`).
-            .env("HAILO_BMO_VDEVICE_GROUP", crate::config::HAILO_VDEVICE_GROUP)
+            .env(
+                "HAILO_BMO_VDEVICE_GROUP",
+                crate::config::HAILO_VDEVICE_GROUP,
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Surface the bridge's human-readable logs (init
@@ -514,7 +517,8 @@ impl LlmEngine for HailoLlmEngine {
     /// audio instead of ~1.5 s (2026-11-12).
     fn warm_up(&mut self) -> Result<(), LlmError> {
         let system_prompt = self.system_prompt.clone();
-        let reply = self.complete_structured_stream(&system_prompt, &[], "Hola", &[], &mut |_| {})?;
+        let reply =
+            self.complete_structured_stream(&system_prompt, &[], "Hola", &[], &mut |_| {})?;
         tracing::debug!(len = reply.len(), "Hailo warm-up reply discarded");
         Ok(())
     }
@@ -618,8 +622,8 @@ mod tests {
         wire.extend(frame(&text[split..]));
         wire.extend(frame(b""));
         let mut chunks = Vec::new();
-        let reply = read_stream(&mut wire.as_slice(), &mut |c| chunks.push(c.to_string()))
-            .expect("stream");
+        let reply =
+            read_stream(&mut wire.as_slice(), &mut |c| chunks.push(c.to_string())).expect("stream");
         assert_eq!(reply, "¿Qué?");
         assert_eq!(chunks.concat(), "¿Qué?");
         assert!(chunks.iter().all(|c| !c.contains('\u{FFFD}')));

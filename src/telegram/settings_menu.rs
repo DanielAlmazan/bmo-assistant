@@ -75,7 +75,8 @@ fn parse_schedule_arg(arg: &str) -> Result<ScheduleArg, String> {
     let (start, end) = arg
         .split_once(['-', '–'])
         .ok_or_else(|| format!("Formato de horario no válido.\n\n{USAGE}"))?;
-    let start = parse_hhmm(start).ok_or_else(|| format!("Hora de inicio no válida: «{}».", start.trim()))?;
+    let start = parse_hhmm(start)
+        .ok_or_else(|| format!("Hora de inicio no válida: «{}».", start.trim()))?;
     let end = parse_hhmm(end).ok_or_else(|| format!("Hora de fin no válida: «{}».", end.trim()))?;
     if start == end {
         return Err("El inicio y el fin del horario deben ser distintos.".into());
@@ -118,7 +119,10 @@ fn parse_confidence_arg(arg: &str) -> Result<u8, String> {
 }
 
 /// Patch produced by a parsed `/horario`, `/intervalo` or `/confianza` command.
-pub fn command_patch(command: &SettingsCommand, current: &RuntimeSettings) -> Option<SettingsPatch> {
+pub fn command_patch(
+    command: &SettingsCommand,
+    current: &RuntimeSettings,
+) -> Option<SettingsPatch> {
     match command {
         SettingsCommand::Show => None,
         SettingsCommand::Schedule(ScheduleArg::Always) => Some(SettingsPatch {
@@ -271,7 +275,10 @@ pub fn keyboard(settings: &RuntimeSettings) -> InlineKeyboardMarkup {
                 "confianza",
             ),
             button(
-                format!("🧍 Ignorar en personas: {}", on_off(settings.ignore_cats_on_person)),
+                format!(
+                    "🧍 Ignorar en personas: {}",
+                    on_off(settings.ignore_cats_on_person)
+                ),
                 "personas",
             ),
         ],
@@ -288,7 +295,10 @@ pub fn keyboard(settings: &RuntimeSettings) -> InlineKeyboardMarkup {
             "intervalo",
         )],
         vec![button(
-            format!("🎵 Sonido de confirmación: {}", on_off(settings.confirm_chime)),
+            format!(
+                "🎵 Sonido de confirmación: {}",
+                on_off(settings.confirm_chime)
+            ),
             "sonido",
         )],
     ])
@@ -344,10 +354,22 @@ mod tests {
     #[test]
     fn rejects_bad_schedule_and_cooldown_arguments() {
         assert!(matches!(parse_settings_command("/horario"), Some(Err(_))));
-        assert!(matches!(parse_settings_command("/horario 25-3"), Some(Err(_))));
-        assert!(matches!(parse_settings_command("/horario 9-9"), Some(Err(_))));
-        assert!(matches!(parse_settings_command("/intervalo diez"), Some(Err(_))));
-        assert!(matches!(parse_settings_command("/intervalo 5000"), Some(Err(_))));
+        assert!(matches!(
+            parse_settings_command("/horario 25-3"),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            parse_settings_command("/horario 9-9"),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            parse_settings_command("/intervalo diez"),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            parse_settings_command("/intervalo 5000"),
+            Some(Err(_))
+        ));
     }
 
     #[test]
@@ -372,11 +394,8 @@ mod tests {
             },
             ..RuntimeSettings::default()
         };
-        let patch = command_patch(
-            &SettingsCommand::Schedule(ScheduleArg::Always),
-            &current,
-        )
-        .expect("patch");
+        let patch = command_patch(&SettingsCommand::Schedule(ScheduleArg::Always), &current)
+            .expect("patch");
         let schedule = patch.alert_schedule.expect("schedule");
         assert!(!schedule.enabled);
         assert_eq!((schedule.start, schedule.end), (t(8, 0), t(22, 0)));
@@ -386,8 +405,7 @@ mod tests {
     fn buttons_toggle_and_cycle() {
         let current = RuntimeSettings::default();
         assert_eq!(
-            callback_patch("ajustes:deteccion", &current)
-                .and_then(|patch| patch.cat_detection),
+            callback_patch("ajustes:deteccion", &current).and_then(|patch| patch.cat_detection),
             Some(false)
         );
         assert_eq!(
@@ -419,8 +437,14 @@ mod tests {
             parse_settings_command("/confianza 70 %"),
             Some(Ok(SettingsCommand::Confidence(70)))
         );
-        assert!(matches!(parse_settings_command("/confianza 5"), Some(Err(_))));
-        assert!(matches!(parse_settings_command("/confianza alta"), Some(Err(_))));
+        assert!(matches!(
+            parse_settings_command("/confianza 5"),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            parse_settings_command("/confianza alta"),
+            Some(Err(_))
+        ));
     }
 
     #[test]

@@ -19,17 +19,25 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::state::AppState;
-use crate::tools::commands::catalog::{Catalog, CatalogError, DeviceEntry, DeviceTrigger, Room, Scene, SceneAction};
+use crate::tools::commands::catalog::{
+    Catalog, CatalogError, DeviceEntry, DeviceTrigger, Room, Scene, SceneAction,
+};
 use crate::tools::commands::{self, LiveDevice, Resolution, patterns};
 
 /// Routes mounted by [`super::AppServer::router`].
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         // The page used to be "Órdenes" at /comandos.
-        .route("/comandos", get(|| async { Redirect::permanent("/rutinas") }))
+        .route(
+            "/comandos",
+            get(|| async { Redirect::permanent("/rutinas") }),
+        )
         .route("/api/catalog", get(get_catalog))
         .route("/api/catalog/rooms", put(put_room).delete(delete_room))
-        .route("/api/catalog/devices", put(put_device).delete(delete_device))
+        .route(
+            "/api/catalog/devices",
+            put(put_device).delete(delete_device),
+        )
         .route("/api/catalog/scenes", put(put_scene).delete(delete_scene))
         .route("/api/catalog/scenes/enabled", put(put_scene_enabled))
         .route("/api/catalog/scenes/run", post(run_scene))
@@ -63,7 +71,13 @@ async fn view(state: &AppState, catalog: Catalog) -> Json<CatalogView> {
     let (live, _) = known_devices(state).await;
     Json(CatalogView {
         catalog,
-        devices: live.into_iter().map(|d| LiveDeviceView { name: d.name, state: d.state }).collect(),
+        devices: live
+            .into_iter()
+            .map(|d| LiveDeviceView {
+                name: d.name,
+                state: d.state,
+            })
+            .collect(),
     })
 }
 
@@ -73,7 +87,10 @@ fn api_error(error: CatalogError) -> ApiError {
         CatalogError::NotFound(_) => (StatusCode::NOT_FOUND, error.to_string()),
         other => {
             tracing::error!(error = %other, "command catalog could not be saved");
-            (StatusCode::INTERNAL_SERVER_ERROR, "no se pudo guardar el catálogo".to_string())
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "no se pudo guardar el catálogo".to_string(),
+            )
         }
     }
 }
@@ -109,8 +126,14 @@ async fn put_room(
     State(state): State<Arc<AppState>>,
     Json(body): Json<RoomBody>,
 ) -> Result<Json<CatalogView>, ApiError> {
-    let room = Room { name: body.room.name.trim().to_string(), aliases: clean_list(body.room.aliases) };
-    let previous = body.previous.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    let room = Room {
+        name: body.room.name.trim().to_string(),
+        aliases: clean_list(body.room.aliases),
+    };
+    let previous = body
+        .previous
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
     let members = body.members.map(clean_list);
     let (_, known) = known_devices(&state).await;
     tracing::info!(room = %room.name, ?previous, aliases = ?room.aliases, ?members, "catalog: room saved");
@@ -128,7 +151,11 @@ async fn delete_room(
 ) -> Result<Json<CatalogView>, ApiError> {
     let (_, known) = known_devices(&state).await;
     tracing::info!(room = %query.name, "catalog: room deleted");
-    let catalog = state.catalog.delete_room(&known, &query.name).await.map_err(api_error)?;
+    let catalog = state
+        .catalog
+        .delete_room(&known, &query.name)
+        .await
+        .map_err(api_error)?;
     Ok(view(&state, catalog).await)
 }
 
@@ -139,7 +166,10 @@ async fn put_device(
     let entry = DeviceEntry {
         name: entry.name.trim().to_string(),
         aliases: clean_list(entry.aliases),
-        room: entry.room.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
+        room: entry
+            .room
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty()),
         kind: entry.kind,
         backend: entry.backend,
     };
@@ -155,7 +185,11 @@ async fn put_device(
         backend = ?entry.backend,
         "catalog: device saved"
     );
-    let catalog = state.catalog.upsert_device(&known, entry).await.map_err(api_error)?;
+    let catalog = state
+        .catalog
+        .upsert_device(&known, entry)
+        .await
+        .map_err(api_error)?;
     Ok(view(&state, catalog).await)
 }
 
@@ -170,7 +204,11 @@ async fn delete_device(
 ) -> Result<Json<CatalogView>, ApiError> {
     let (_, known) = known_devices(&state).await;
     tracing::info!(device = %query.name, "catalog: device entry deleted");
-    let catalog = state.catalog.delete_device(&known, &query.name).await.map_err(api_error)?;
+    let catalog = state
+        .catalog
+        .delete_device(&known, &query.name)
+        .await
+        .map_err(api_error)?;
     Ok(view(&state, catalog).await)
 }
 
@@ -190,14 +228,22 @@ async fn put_scene(
         name: body.scene.name.trim().to_string(),
         aliases: clean_list(body.scene.aliases),
         phrases: clean_list(body.scene.phrases),
-        reply: body.scene.reply.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
+        reply: body
+            .scene
+            .reply
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty()),
         actions: body
             .scene
             .actions
             .into_iter()
             .map(|a| SceneAction {
                 device: a.device.trim().to_string(),
-                except: if a.all.is_some() { clean_list(a.except) } else { Vec::new() },
+                except: if a.all.is_some() {
+                    clean_list(a.except)
+                } else {
+                    Vec::new()
+                },
                 all: a.all,
                 on: a.on,
             })
@@ -218,12 +264,18 @@ async fn put_scene(
             .scene
             .device_triggers
             .into_iter()
-            .map(|t| DeviceTrigger { device: t.device.trim().to_string(), on: t.on })
+            .map(|t| DeviceTrigger {
+                device: t.device.trim().to_string(),
+                on: t.on,
+            })
             .collect(),
         speak_on: body.scene.speak_on,
     };
     let (_, known) = known_devices(&state).await;
-    let previous = body.previous.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    let previous = body
+        .previous
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
     tracing::info!(scene = %scene.name, ?previous, actions = scene.actions.len(), "catalog: scene saved");
     let catalog = state
         .catalog
@@ -280,9 +332,19 @@ async fn run_scene(
         .scenes
         .iter()
         .find(|s| s.name == query.name)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no existe la rutina «{}»", query.name)))?;
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                format!("no existe la rutina «{}»", query.name),
+            )
+        })?;
     let plan = commands::routine_plan(&state.tools, &ctx, scene, "ejecutar desde la web")
-        .ok_or_else(|| (StatusCode::SERVICE_UNAVAILABLE, "no hay herramienta de domótica".to_string()))?;
+        .ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "no hay herramienta de domótica".to_string(),
+            )
+        })?;
     tracing::info!(scene = %scene.name, "catalog: scene run from the web");
     let reply = commands::run(&plan).await;
     Ok(Json(RunResult { reply }))
@@ -294,7 +356,11 @@ async fn delete_scene(
 ) -> Result<Json<CatalogView>, ApiError> {
     let (_, known) = known_devices(&state).await;
     tracing::info!(scene = %query.name, "catalog: scene deleted");
-    let catalog = state.catalog.delete_scene(&known, &query.name).await.map_err(api_error)?;
+    let catalog = state
+        .catalog
+        .delete_scene(&known, &query.name)
+        .await
+        .map_err(api_error)?;
     Ok(view(&state, catalog).await)
 }
 
@@ -312,7 +378,10 @@ struct ExpandResult {
 /// the user types.
 async fn expand_pattern(Json(body): Json<ExpandBody>) -> Result<Json<ExpandResult>, ApiError> {
     if body.pattern.chars().count() > MAX_TRY_CHARS {
-        return Err((StatusCode::UNPROCESSABLE_ENTITY, format!("el patrón pasa de {MAX_TRY_CHARS} caracteres")));
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("el patrón pasa de {MAX_TRY_CHARS} caracteres"),
+        ));
     }
     patterns::expand(&body.pattern)
         .map(|phrases| Json(ExpandResult { phrases }))
@@ -354,14 +423,25 @@ async fn try_sentence(
     Json(body): Json<TryBody>,
 ) -> Result<Json<TryResult>, ApiError> {
     if body.text.chars().count() > MAX_TRY_CHARS {
-        return Err((StatusCode::UNPROCESSABLE_ENTITY, format!("la frase pasa de {MAX_TRY_CHARS} caracteres")));
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("la frase pasa de {MAX_TRY_CHARS} caracteres"),
+        ));
     }
     let ctx = state.tools.command_context().await;
     let result = match commands::resolve(&state.tools, &ctx, &body.text) {
-        Resolution::NotACommand => TryResult { outcome: "llm", reply: None, calls: Vec::new(), unknown: Vec::new() },
-        Resolution::Rejected(reply) => {
-            TryResult { outcome: "rejected", reply: Some(reply), calls: Vec::new(), unknown: Vec::new() }
-        }
+        Resolution::NotACommand => TryResult {
+            outcome: "llm",
+            reply: None,
+            calls: Vec::new(),
+            unknown: Vec::new(),
+        },
+        Resolution::Rejected(reply) => TryResult {
+            outcome: "rejected",
+            reply: Some(reply),
+            calls: Vec::new(),
+            unknown: Vec::new(),
+        },
         Resolution::Plan(plan) => TryResult {
             outcome: "plan",
             reply: None,
@@ -393,7 +473,12 @@ mod tests {
 
     #[test]
     fn clean_list_trims_and_dedupes() {
-        let cleaned = clean_list(vec![" lámpara ".into(), "".into(), "lámpara".into(), "tele".into()]);
+        let cleaned = clean_list(vec![
+            " lámpara ".into(),
+            "".into(),
+            "lámpara".into(),
+            "tele".into(),
+        ]);
         assert_eq!(cleaned, ["lámpara", "tele"]);
     }
 
@@ -402,23 +487,45 @@ mod tests {
         let slot: DomoticsSlot = Arc::new(tokio::sync::RwLock::new(None));
         let mut tools = ToolRegistry::new();
         tools.register(Arc::new(ControlDevice::new(slot.clone())));
-        tools.set_context_source(ContextSource { catalog: catalog.clone(), domotics: slot.clone() });
-        let settings = Arc::new(crate::settings::SettingsStore::load(dir.join("settings.json")));
-        let state = Arc::new(AppState::with_parts(Arc::new(tools), settings, catalog, slot));
+        tools.set_context_source(ContextSource {
+            catalog: catalog.clone(),
+            domotics: slot.clone(),
+        });
+        let settings = Arc::new(crate::settings::SettingsStore::load(
+            dir.join("settings.json"),
+        ));
+        let state = Arc::new(AppState::with_parts(
+            Arc::new(tools),
+            settings,
+            catalog,
+            slot,
+        ));
         routes().with_state(state)
     }
 
-    async fn call(app: &Router, method: &str, uri: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+    async fn call(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
         let request = Request::builder()
             .method(method)
             .uri(uri)
             .header("content-type", "application/json")
-            .body(if body.is_null() { Body::empty() } else { Body::from(body.to_string()) })
+            .body(if body.is_null() {
+                Body::empty()
+            } else {
+                Body::from(body.to_string())
+            })
             .expect("request");
         let response = app.clone().oneshot(request).await.expect("response");
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.expect("body");
-        let json = serde_json::from_slice(&bytes).unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into()));
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        let json = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into()));
         (status, json)
     }
 
@@ -427,30 +534,49 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bmo-catalog-api-{}", std::process::id()));
         let app = app(&dir);
 
-        let (status, view) = call(&app, "PUT", "/api/catalog/rooms", json!({
-            "room": {"name": " despacho ", "aliases": ["estudio", ""]},
-            "members": ["enchufe monitor", "interruptor despacho"],
-        }))
+        let (status, view) = call(
+            &app,
+            "PUT",
+            "/api/catalog/rooms",
+            json!({
+                "room": {"name": " despacho ", "aliases": ["estudio", ""]},
+                "members": ["enchufe monitor", "interruptor despacho"],
+            }),
+        )
         .await;
         assert_eq!(status, StatusCode::OK, "{view}");
         assert_eq!(view["catalog"]["rooms"][0]["aliases"], json!(["estudio"]));
         assert_eq!(view["catalog"]["devices"].as_array().map(Vec::len), Some(2));
 
-        let (status, _) = call(&app, "PUT", "/api/catalog/devices", json!({
-            "name": "enchufe monitor", "aliases": [], "room": "despacho", "kind": "plug",
-        }))
+        let (status, _) = call(
+            &app,
+            "PUT",
+            "/api/catalog/devices",
+            json!({
+                "name": "enchufe monitor", "aliases": [], "room": "despacho", "kind": "plug",
+            }),
+        )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let (status, _) = call(&app, "PUT", "/api/catalog/devices", json!({
-            "name": "interruptor despacho", "aliases": [], "room": "despacho", "kind": "switch",
-        }))
+        let (status, _) = call(
+            &app,
+            "PUT",
+            "/api/catalog/devices",
+            json!({
+                "name": "interruptor despacho", "aliases": [], "room": "despacho", "kind": "switch",
+            }),
+        )
         .await;
         assert_eq!(status, StatusCode::OK);
         let (status, view) = call(&app, "PUT", "/api/catalog/devices", json!({
             "name": "ventilador", "aliases": [], "room": "salón", "kind": "plug", "backend": "wifi",
         }))
         .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "unknown room: {view}");
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unknown room: {view}"
+        );
 
         let (status, view) = call(&app, "PUT", "/api/catalog/scenes", json!({
             "scene": {"name": "dormir", "aliases": [], "phrases": ["buenas noches [bmo]", " "], "reply": "¡Hasta mañana!",
@@ -458,26 +584,65 @@ mod tests {
         }))
         .await;
         assert_eq!(status, StatusCode::OK, "{view}");
-        assert_eq!(view["catalog"]["scenes"][0]["phrases"], json!(["buenas noches [bmo]"]));
+        assert_eq!(
+            view["catalog"]["scenes"][0]["phrases"],
+            json!(["buenas noches [bmo]"])
+        );
 
-        let (_, tried) = call(&app, "POST", "/api/catalog/try", json!({"text": "Buenas noches, BMO"})).await;
+        let (_, tried) = call(
+            &app,
+            "POST",
+            "/api/catalog/try",
+            json!({"text": "Buenas noches, BMO"}),
+        )
+        .await;
         assert_eq!(tried["outcome"], "plan", "{tried}");
         assert_eq!(tried["calls"][0]["args"]["reply"], "¡Hasta mañana!");
-        let (_, tried) = call(&app, "POST", "/api/catalog/try", json!({"text": "enciende el monitor y la luz del despacho"})).await;
+        let (_, tried) = call(
+            &app,
+            "POST",
+            "/api/catalog/try",
+            json!({"text": "enciende el monitor y la luz del despacho"}),
+        )
+        .await;
         assert_eq!(tried["calls"].as_array().map(Vec::len), Some(2), "{tried}");
-        assert_eq!(tried["calls"][1]["args"]["actions"][0]["device"], "interruptor despacho");
+        assert_eq!(
+            tried["calls"][1]["args"]["actions"][0]["device"],
+            "interruptor despacho"
+        );
 
-        let (status, expanded) = call(&app, "POST", "/api/catalog/expand", json!({"pattern": "(hola|buenas) [bmo]"})).await;
+        let (status, expanded) = call(
+            &app,
+            "POST",
+            "/api/catalog/expand",
+            json!({"pattern": "(hola|buenas) [bmo]"}),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(expanded["phrases"].as_array().map(Vec::len), Some(4));
-        let (status, _) = call(&app, "POST", "/api/catalog/expand", json!({"pattern": "(hola"})).await;
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/catalog/expand",
+            json!({"pattern": "(hola"}),
+        )
+        .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-        let (status, view) = call(&app, "DELETE", "/api/catalog/rooms?name=despacho", serde_json::Value::Null).await;
+        let (status, view) = call(
+            &app,
+            "DELETE",
+            "/api/catalog/rooms?name=despacho",
+            serde_json::Value::Null,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(view["catalog"]["rooms"], json!([]));
 
-        let request = Request::builder().uri("/comandos").body(Body::empty()).expect("request");
+        let request = Request::builder()
+            .uri("/comandos")
+            .body(Body::empty())
+            .expect("request");
         let response = app.clone().oneshot(request).await.expect("response");
         assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
         let _ = std::fs::remove_dir_all(&dir);

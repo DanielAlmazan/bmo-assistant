@@ -93,12 +93,26 @@ pub enum DeviceKind {
 
 impl DeviceKind {
     /// Every kind, in the order the UI lists them.
-    pub const ALL: [DeviceKind; 4] = [DeviceKind::Light, DeviceKind::Switch, DeviceKind::Plug, DeviceKind::Other];
+    pub const ALL: [DeviceKind; 4] = [
+        DeviceKind::Light,
+        DeviceKind::Switch,
+        DeviceKind::Plug,
+        DeviceKind::Other,
+    ];
 
     /// Normalized words that name this kind, singular first.
     pub fn words(self) -> &'static [&'static str] {
         match self {
-            DeviceKind::Light => &["luz", "lampara", "bombilla", "foco", "luces", "lamparas", "bombillas", "focos"],
+            DeviceKind::Light => &[
+                "luz",
+                "lampara",
+                "bombilla",
+                "foco",
+                "luces",
+                "lamparas",
+                "bombillas",
+                "focos",
+            ],
             DeviceKind::Switch => &["interruptor", "interruptores"],
             DeviceKind::Plug => &["enchufe", "enchufes"],
             DeviceKind::Other => &[],
@@ -112,7 +126,9 @@ impl DeviceKind {
 
     /// Kind named by a normalized word, if any.
     pub fn from_word(word: &str) -> Option<DeviceKind> {
-        Self::ALL.into_iter().find(|kind| kind.words().contains(&word))
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.words().contains(&word))
     }
 }
 
@@ -187,7 +203,12 @@ pub struct SceneAction {
 impl SceneAction {
     /// Switch one device.
     pub fn device(device: impl Into<String>, on: bool) -> Self {
-        Self { device: device.into(), all: None, except: Vec::new(), on }
+        Self {
+            device: device.into(),
+            all: None,
+            except: Vec::new(),
+            on,
+        }
     }
 }
 
@@ -225,7 +246,9 @@ impl Schedule {
     /// (1 = Monday).
     pub fn fires_at(&self, time: chrono::NaiveTime, weekday: u8) -> bool {
         use chrono::Timelike;
-        let Some(at) = crate::settings::parse_hhmm(&self.at) else { return false };
+        let Some(at) = crate::settings::parse_hhmm(&self.at) else {
+            return false;
+        };
         at.hour() == time.hour()
             && at.minute() == time.minute()
             && (self.days.is_empty() || self.days.contains(&weekday))
@@ -347,7 +370,9 @@ impl Catalog {
     pub fn adopt_device_rooms(&mut self) -> bool {
         let mut changed = false;
         for index in 0..self.devices.len() {
-            let Some(room) = self.devices[index].room.clone() else { continue };
+            let Some(room) = self.devices[index].room.clone() else {
+                continue;
+            };
             match self.room(&room) {
                 // Use the room's own spelling everywhere.
                 Some(existing) if existing.name != room => {
@@ -356,7 +381,10 @@ impl Catalog {
                 }
                 Some(_) => {}
                 None => {
-                    self.rooms.push(Room { name: room, aliases: Vec::new() });
+                    self.rooms.push(Room {
+                        name: room,
+                        aliases: Vec::new(),
+                    });
                     changed = true;
                 }
             }
@@ -401,7 +429,9 @@ impl Catalog {
         let mut claim = |phrase: &str, owner: String| -> Result<(), CatalogError> {
             let key = check_phrase(phrase)?;
             if RESERVED_PHRASES.contains(&key.as_str()) {
-                return Err(invalid(format!("«{phrase}» está reservado para «todos los dispositivos»")));
+                return Err(invalid(format!(
+                    "«{phrase}» está reservado para «todos los dispositivos»"
+                )));
             }
             if let Some(previous) = phrases.get(&key) {
                 if *previous != owner {
@@ -416,10 +446,15 @@ impl Catalog {
         let mut seen_rooms = std::collections::HashSet::new();
         for room in &self.rooms {
             if !seen_rooms.insert(normalize(&room.name)) {
-                return Err(invalid(format!("la estancia «{}» está repetida", room.name)));
+                return Err(invalid(format!(
+                    "la estancia «{}» está repetida",
+                    room.name
+                )));
             }
             if room.aliases.len() > MAX_ALIASES {
-                return Err(invalid(format!("como mucho {MAX_ALIASES} alias por estancia")));
+                return Err(invalid(format!(
+                    "como mucho {MAX_ALIASES} alias por estancia"
+                )));
             }
             let owner = format!("la estancia «{}»", room.name);
             claim(&room.name, owner.clone())?;
@@ -431,10 +466,15 @@ impl Catalog {
         let mut seen_devices = std::collections::HashSet::new();
         for device in &self.devices {
             if !seen_devices.insert(device.name.as_str()) {
-                return Err(invalid(format!("el dispositivo «{}» está repetido", device.name)));
+                return Err(invalid(format!(
+                    "el dispositivo «{}» está repetido",
+                    device.name
+                )));
             }
             if device.aliases.len() > MAX_ALIASES {
-                return Err(invalid(format!("como mucho {MAX_ALIASES} alias por dispositivo")));
+                return Err(invalid(format!(
+                    "como mucho {MAX_ALIASES} alias por dispositivo"
+                )));
             }
             let owner = format!("el dispositivo «{}»", device.name);
             claim(&device.name, owner.clone())?;
@@ -456,7 +496,9 @@ impl Catalog {
                 return Err(invalid(format!("la escena «{}» está repetida", scene.name)));
             }
             if scene.aliases.len() > MAX_ALIASES {
-                return Err(invalid(format!("como mucho {MAX_ALIASES} alias por escena")));
+                return Err(invalid(format!(
+                    "como mucho {MAX_ALIASES} alias por escena"
+                )));
             }
             if scene.actions.is_empty() && scene.reply.is_none() {
                 return Err(invalid(format!(
@@ -465,11 +507,16 @@ impl Catalog {
                 )));
             }
             if scene.phrases.len() > MAX_TRIGGER_PATTERNS {
-                return Err(invalid(format!("como mucho {MAX_TRIGGER_PATTERNS} frases por rutina")));
+                return Err(invalid(format!(
+                    "como mucho {MAX_TRIGGER_PATTERNS} frases por rutina"
+                )));
             }
             if let Some(reply) = &scene.reply {
                 if reply.trim().is_empty() {
-                    return Err(invalid(format!("la respuesta de «{}» está vacía", scene.name)));
+                    return Err(invalid(format!(
+                        "la respuesta de «{}» está vacía",
+                        scene.name
+                    )));
                 }
                 if reply.chars().count() > MAX_REPLY_CHARS {
                     return Err(invalid(format!(
@@ -482,23 +529,37 @@ impl Catalog {
                 match action.all {
                     Some(DeviceKind::Light | DeviceKind::Plug) if action.device.is_empty() => {
                         if action.except.len() > MAX_SCENE_ACTIONS {
-                            return Err(invalid(format!("«{}» deja fuera demasiados dispositivos", scene.name)));
+                            return Err(invalid(format!(
+                                "«{}» deja fuera demasiados dispositivos",
+                                scene.name
+                            )));
                         }
                     }
                     Some(_) => {
-                        return Err(invalid(format!("«{}»: solo se puede elegir todas las luces o todos los enchufes", scene.name)));
+                        return Err(invalid(format!(
+                            "«{}»: solo se puede elegir todas las luces o todos los enchufes",
+                            scene.name
+                        )));
                     }
                     None if action.device.trim().is_empty() => {
-                        return Err(invalid(format!("«{}» tiene una acción sin dispositivo", scene.name)));
+                        return Err(invalid(format!(
+                            "«{}» tiene una acción sin dispositivo",
+                            scene.name
+                        )));
                     }
                     None if !action.except.is_empty() => {
-                        return Err(invalid(format!("«{}»: solo se pueden dejar fuera dispositivos de «todas»", scene.name)));
+                        return Err(invalid(format!(
+                            "«{}»: solo se pueden dejar fuera dispositivos de «todas»",
+                            scene.name
+                        )));
                     }
                     None => {}
                 }
             }
             if scene.actions.len() > MAX_SCENE_ACTIONS {
-                return Err(invalid(format!("como mucho {MAX_SCENE_ACTIONS} acciones por escena")));
+                return Err(invalid(format!(
+                    "como mucho {MAX_SCENE_ACTIONS} acciones por escena"
+                )));
             }
             let owner = format!("la escena «{}»", scene.name);
             claim(&scene.name, owner.clone())?;
@@ -506,14 +567,22 @@ impl Catalog {
                 claim(alias, owner.clone())?;
             }
             if scene.schedules.len() > MAX_TRIGGERS || scene.device_triggers.len() > MAX_TRIGGERS {
-                return Err(invalid(format!("como mucho {MAX_TRIGGERS} horas y {MAX_TRIGGERS} dispositivos por rutina")));
+                return Err(invalid(format!(
+                    "como mucho {MAX_TRIGGERS} horas y {MAX_TRIGGERS} dispositivos por rutina"
+                )));
             }
             for schedule in &scene.schedules {
                 if crate::settings::parse_hhmm(&schedule.at).is_none() {
-                    return Err(invalid(format!("«{}» no es una hora válida en «{}»", schedule.at, scene.name)));
+                    return Err(invalid(format!(
+                        "«{}» no es una hora válida en «{}»",
+                        schedule.at, scene.name
+                    )));
                 }
                 if schedule.days.iter().any(|d| !(1..=7).contains(d)) {
-                    return Err(invalid(format!("días de la semana inválidos en «{}»", scene.name)));
+                    return Err(invalid(format!(
+                        "días de la semana inválidos en «{}»",
+                        scene.name
+                    )));
                 }
             }
             if let Some(known) = known_devices {
@@ -544,7 +613,9 @@ impl Catalog {
                 for phrase in patterns::expand(pattern)? {
                     let key = patterns::strip_wrappers(&phrase);
                     if key.is_empty() {
-                        return Err(invalid(format!("«{pattern}» solo tiene palabras de cortesía")));
+                        return Err(invalid(format!(
+                            "«{pattern}» solo tiene palabras de cortesía"
+                        )));
                     }
                     if let Some(previous) = triggers.get(&key) {
                         if *previous != scene.name {
@@ -568,7 +639,9 @@ fn invalid(message: String) -> CatalogError {
 /// Normalize `phrase` and reject empty or overlong ones.
 fn check_phrase(phrase: &str) -> Result<String, CatalogError> {
     if phrase.chars().count() > MAX_NAME_CHARS {
-        return Err(invalid(format!("«{phrase}» es demasiado largo (máximo {MAX_NAME_CHARS} caracteres)")));
+        return Err(invalid(format!(
+            "«{phrase}» es demasiado largo (máximo {MAX_NAME_CHARS} caracteres)"
+        )));
     }
     let key = normalize(phrase);
     if key.is_empty() {
@@ -663,7 +736,11 @@ impl CatalogStore {
     }
 
     /// Insert or replace the entry for device `entry.name`.
-    pub async fn upsert_device(&self, known: &[String], entry: DeviceEntry) -> Result<Catalog, CatalogError> {
+    pub async fn upsert_device(
+        &self,
+        known: &[String],
+        entry: DeviceEntry,
+    ) -> Result<Catalog, CatalogError> {
         self.update(known, |catalog| {
             match catalog.devices.iter_mut().find(|d| d.name == entry.name) {
                 Some(existing) => *existing = entry,
@@ -678,7 +755,11 @@ impl CatalogStore {
     /// A Wi-Fi device only exists in the catalogue, so its routine actions
     /// go too, and a routine left with nothing to do is deleted. A Zigbee
     /// device is still reported by Zigbee2MQTT, so routines keep it.
-    pub async fn delete_device(&self, known: &[String], name: &str) -> Result<Catalog, CatalogError> {
+    pub async fn delete_device(
+        &self,
+        known: &[String],
+        name: &str,
+    ) -> Result<Catalog, CatalogError> {
         self.update(known, |catalog| {
             let Some(index) = catalog.devices.iter().position(|d| d.name == name) else {
                 return Err(CatalogError::NotFound(name.to_string()));
@@ -688,11 +769,18 @@ impl CatalogStore {
                 return Ok(());
             }
             for scene in &mut catalog.scenes {
-                scene.actions.retain(|a| a.all.is_some() || a.device != name);
-                scene.actions.iter_mut().for_each(|a| a.except.retain(|d| d != name));
+                scene
+                    .actions
+                    .retain(|a| a.all.is_some() || a.device != name);
+                scene
+                    .actions
+                    .iter_mut()
+                    .for_each(|a| a.except.retain(|d| d != name));
                 scene.device_triggers.retain(|t| t.device != name);
             }
-            catalog.scenes.retain(|s| !s.actions.is_empty() || s.reply.is_some());
+            catalog
+                .scenes
+                .retain(|s| !s.actions.is_empty() || s.reply.is_some());
             Ok(())
         })
         .await
@@ -784,7 +872,11 @@ impl CatalogStore {
     }
 
     /// Remove scene `name`.
-    pub async fn delete_scene(&self, known: &[String], name: &str) -> Result<Catalog, CatalogError> {
+    pub async fn delete_scene(
+        &self,
+        known: &[String],
+        name: &str,
+    ) -> Result<Catalog, CatalogError> {
         self.update(known, |catalog| {
             let before = catalog.scenes.len();
             catalog.scenes.retain(|s| s.name != name);
@@ -804,11 +896,16 @@ fn read_catalog(path: &Path) -> Result<Option<Catalog>, CatalogError> {
         Err(error) => return Err(error.into()),
     };
     if metadata.len() > MAX_CATALOG_BYTES {
-        return Err(invalid(format!("el catálogo pasa de {MAX_CATALOG_BYTES} bytes")));
+        return Err(invalid(format!(
+            "el catálogo pasa de {MAX_CATALOG_BYTES} bytes"
+        )));
     }
     let mut catalog: Catalog = serde_json::from_slice(&std::fs::read(path)?)?;
     if catalog.adopt_device_rooms() {
-        tracing::info!(rooms = catalog.rooms.len(), "command catalog: rooms migrated from device entries");
+        tracing::info!(
+            rooms = catalog.rooms.len(),
+            "command catalog: rooms migrated from device entries"
+        );
     }
     catalog.validate(None)?;
     Ok(Some(catalog))
@@ -817,7 +914,10 @@ fn read_catalog(path: &Path) -> Result<Option<Catalog>, CatalogError> {
 async fn write_catalog_atomically(path: &Path, catalog: &Catalog) -> Result<(), CatalogError> {
     let mut bytes = serde_json::to_vec_pretty(catalog)?;
     bytes.push(b'\n');
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         tokio::fs::create_dir_all(parent).await?;
     }
     let mut tmp = path.as_os_str().to_owned();
@@ -842,7 +942,10 @@ mod tests {
     }
 
     fn room(name: &str, aliases: &[&str]) -> Room {
-        Room { name: name.into(), aliases: aliases.iter().map(|a| a.to_string()).collect() }
+        Room {
+            name: name.into(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        }
     }
 
     fn known(names: &[&str]) -> Vec<String> {
@@ -850,24 +953,42 @@ mod tests {
     }
 
     fn catalog(rooms: Vec<Room>, devices: Vec<DeviceEntry>) -> Catalog {
-        Catalog { rooms, devices, scenes: vec![] }
+        Catalog {
+            rooms,
+            devices,
+            scenes: vec![],
+        }
     }
 
     #[test]
     fn shared_rooms_are_fine_but_aliases_must_be_unique() {
         let ok = catalog(
             vec![room("pasillo", &["recibidor"])],
-            vec![device("luz pasillo", &["entrada"], Some("pasillo")), device("lampara", &[], Some("Pasillo"))],
+            vec![
+                device("luz pasillo", &["entrada"], Some("pasillo")),
+                device("lampara", &[], Some("Pasillo")),
+            ],
         );
         // "luz pasillo" and the room "pasillo" are different phrases.
         assert!(ok.validate(None).is_ok());
         assert_eq!(ok.devices_in("pasillo"), ["luz pasillo", "lampara"]);
 
-        let clash = catalog(vec![], vec![device("luz pasillo", &["lámpara"], None), device("lampara", &[], None)]);
-        let error = clash.validate(None).expect_err("alias collides after normalization");
+        let clash = catalog(
+            vec![],
+            vec![
+                device("luz pasillo", &["lámpara"], None),
+                device("lampara", &[], None),
+            ],
+        );
+        let error = clash
+            .validate(None)
+            .expect_err("alias collides after normalization");
         assert!(error.to_string().contains("ya se usa"), "{error}");
 
-        let room_alias_clash = catalog(vec![room("pasillo", &["entrada"])], vec![device("luz", &["entrada"], None)]);
+        let room_alias_clash = catalog(
+            vec![room("pasillo", &["entrada"])],
+            vec![device("luz", &["entrada"], None)],
+        );
         assert!(room_alias_clash.validate(None).is_err());
     }
 
@@ -875,7 +996,8 @@ mod tests {
     fn devices_must_point_to_an_existing_room() {
         let orphan = catalog(vec![], vec![device("luz techo", &[], Some("cocina"))]);
         assert!(orphan.validate(None).is_err());
-        let named_like_a_room = catalog(vec![room("Cocina", &[])], vec![device("cocina", &[], None)]);
+        let named_like_a_room =
+            catalog(vec![room("Cocina", &[])], vec![device("cocina", &[], None)]);
         assert!(named_like_a_room.validate(None).is_err());
     }
 
@@ -891,7 +1013,10 @@ mod tests {
         assert!(!old.adopt_device_rooms());
         // Kind and backend are left out of the JSON while unset.
         let json = serde_json::to_string(&old.devices[0]).expect("serializes");
-        assert!(!json.contains("kind") && !json.contains("backend"), "{json}");
+        assert!(
+            !json.contains("kind") && !json.contains("backend"),
+            "{json}"
+        );
     }
 
     #[test]
@@ -910,12 +1035,30 @@ mod tests {
             actions: vec![SceneAction::device(device, false)],
             ..Scene::default()
         };
-        let with = |scene: Scene| Catalog { scenes: vec![scene], ..Catalog::default() };
-        assert!(with(scene("luz pasillo")).validate(Some(&known(&["luz pasillo"]))).is_ok());
-        assert!(with(scene("luz pasillo")).validate(Some(&known(&["otra"]))).is_err());
-        let empty = Scene { name: "vacía".into(), ..Scene::default() };
+        let with = |scene: Scene| Catalog {
+            scenes: vec![scene],
+            ..Catalog::default()
+        };
+        assert!(
+            with(scene("luz pasillo"))
+                .validate(Some(&known(&["luz pasillo"])))
+                .is_ok()
+        );
+        assert!(
+            with(scene("luz pasillo"))
+                .validate(Some(&known(&["otra"])))
+                .is_err()
+        );
+        let empty = Scene {
+            name: "vacía".into(),
+            ..Scene::default()
+        };
         assert!(with(empty.clone()).validate(None).is_err());
-        let answer = Scene { reply: Some("¡Soy BMO!".into()), phrases: vec!["quién eres".into()], ..empty };
+        let answer = Scene {
+            reply: Some("¡Soy BMO!".into()),
+            phrases: vec!["quién eres".into()],
+            ..empty
+        };
         assert!(with(answer).validate(None).is_ok());
     }
 
@@ -928,22 +1071,45 @@ mod tests {
             ..Scene::default()
         };
         let two = Catalog {
-            scenes: vec![routine("dormir", &["(me voy a dormir|buenas noches) [bmo]"]), routine("salir", &["me voy"])],
+            scenes: vec![
+                routine("dormir", &["(me voy a dormir|buenas noches) [bmo]"]),
+                routine("salir", &["me voy"]),
+            ],
             ..Catalog::default()
         };
         assert!(two.validate(None).is_ok());
         let phrases: Vec<String> = two.trigger_phrases().into_iter().map(|(p, _)| p).collect();
-        assert_eq!(phrases, ["me voy a dormir", "me voy a dormir", "buenas noches", "buenas noches", "me voy"]);
+        assert_eq!(
+            phrases,
+            [
+                "me voy a dormir",
+                "me voy a dormir",
+                "buenas noches",
+                "buenas noches",
+                "me voy"
+            ]
+        );
 
         let clash = Catalog {
-            scenes: vec![routine("dormir", &["buenas noches"]), routine("otra", &["oye bmo, buenas noches"])],
+            scenes: vec![
+                routine("dormir", &["buenas noches"]),
+                routine("otra", &["oye bmo, buenas noches"]),
+            ],
             ..Catalog::default()
         };
-        let error = clash.validate(None).expect_err("same phrase after stripping wrappers");
+        let error = clash
+            .validate(None)
+            .expect_err("same phrase after stripping wrappers");
         assert!(error.to_string().contains("ya dispara"), "{error}");
-        let broken = Catalog { scenes: vec![routine("x", &["(a|b"])], ..Catalog::default() };
+        let broken = Catalog {
+            scenes: vec![routine("x", &["(a|b"])],
+            ..Catalog::default()
+        };
         assert!(broken.validate(None).is_err());
-        let courtesy = Catalog { scenes: vec![routine("x", &["por favor"])], ..Catalog::default() };
+        let courtesy = Catalog {
+            scenes: vec![routine("x", &["por favor"])],
+            ..Catalog::default()
+        };
         assert!(courtesy.validate(None).is_err());
     }
 
@@ -953,8 +1119,16 @@ mod tests {
         let path = dir.join("comandos.json");
         let store = CatalogStore::load(&path);
         let names = known(&["luz pasillo"]);
-        assert!(store.upsert_device(&names, device("luz pasillo", &[], Some("pasillo"))).await.is_err());
-        store.upsert_room(&names, None, room("pasillo", &[]), None).await.expect("room");
+        assert!(
+            store
+                .upsert_device(&names, device("luz pasillo", &[], Some("pasillo")))
+                .await
+                .is_err()
+        );
+        store
+            .upsert_room(&names, None, room("pasillo", &[]), None)
+            .await
+            .expect("room");
         store
             .upsert_device(&names, device("luz pasillo", &["entrada"], Some("pasillo")))
             .await
@@ -962,7 +1136,9 @@ mod tests {
         let reloaded = CatalogStore::load(&path).current();
         assert_eq!(reloaded.devices.len(), 1);
 
-        let bad = store.upsert_device(&names, device("otra", &["entrada"], None)).await;
+        let bad = store
+            .upsert_device(&names, device("otra", &["entrada"], None))
+            .await;
         assert!(bad.is_err());
         assert_eq!(CatalogStore::load(&path).current(), reloaded);
 
@@ -980,31 +1156,58 @@ mod tests {
         let store = CatalogStore::load(&path);
         let live = known(&["luz techo", "enchufe monitor"]);
         store
-            .upsert_room(&live, None, room("estudio", &[]), Some(known(&["luz techo"])))
+            .upsert_room(
+                &live,
+                None,
+                room("estudio", &[]),
+                Some(known(&["luz techo"])),
+            )
             .await
             .expect("new room with a member");
         let renamed = store
-            .upsert_room(&live, Some("Estudio"), room("despacho", &["estudio"]), Some(known(&["enchufe monitor"])))
+            .upsert_room(
+                &live,
+                Some("Estudio"),
+                room("despacho", &["estudio"]),
+                Some(known(&["enchufe monitor"])),
+            )
             .await
             .expect("rename and change members");
         assert_eq!(renamed.rooms, [room("despacho", &["estudio"])]);
         assert_eq!(renamed.devices_in("despacho"), ["enchufe monitor"]);
-        assert_eq!(renamed.device("luz techo").and_then(|d| d.room.clone()), None);
+        assert_eq!(
+            renamed.device("luz techo").and_then(|d| d.room.clone()),
+            None
+        );
 
-        let wifi = DeviceEntry { backend: Backend::Wifi, kind: Some(DeviceKind::Plug), ..device("ventilador", &[], Some("despacho")) };
+        let wifi = DeviceEntry {
+            backend: Backend::Wifi,
+            kind: Some(DeviceKind::Plug),
+            ..device("ventilador", &[], Some("despacho"))
+        };
         store.upsert_device(&live, wifi).await.expect("wifi device");
         store
-            .upsert_scene(&live, None, Scene {
-                name: "calor".into(),
-                actions: vec![SceneAction::device("ventilador", true)],
-                ..Scene::default()
-            })
+            .upsert_scene(
+                &live,
+                None,
+                Scene {
+                    name: "calor".into(),
+                    actions: vec![SceneAction::device("ventilador", true)],
+                    ..Scene::default()
+                },
+            )
             .await
             .expect("scene on a catalogue-only device");
-        let after = store.delete_device(&live, "ventilador").await.expect("delete wifi device");
+        let after = store
+            .delete_device(&live, "ventilador")
+            .await
+            .expect("delete wifi device");
         assert!(after.scenes.is_empty(), "a routine left empty is removed");
 
-        let after = store.delete_room(&live, "despacho").await.expect("delete room");
+        let after = store
+            .delete_room(&live, "despacho")
+            .await
+            .expect("delete room");
         assert!(after.rooms.is_empty());
         assert!(after.devices.iter().all(|d| d.room.is_none()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1017,19 +1220,35 @@ mod tests {
             name: "despertar".into(),
             phrases: vec!["buenos dias".into()],
             actions: vec![on("lampara")],
-            schedules: vec![Schedule { at: "07:30".into(), days: vec![1, 5] }],
-            device_triggers: vec![DeviceTrigger { device: "puerta".into(), on: true }],
+            schedules: vec![Schedule {
+                at: "07:30".into(),
+                days: vec![1, 5],
+            }],
+            device_triggers: vec![DeviceTrigger {
+                device: "puerta".into(),
+                on: true,
+            }],
             ..Scene::default()
         };
-        let with = |scene: &Scene| Catalog { scenes: vec![scene.clone()], ..Catalog::default() };
-        assert!(with(&scene).validate(Some(&known(&["lampara", "puerta"]))).is_ok());
+        let with = |scene: &Scene| Catalog {
+            scenes: vec![scene.clone()],
+            ..Catalog::default()
+        };
+        assert!(
+            with(&scene)
+                .validate(Some(&known(&["lampara", "puerta"])))
+                .is_ok()
+        );
         // Trigger devices must exist too.
         assert!(with(&scene).validate(Some(&known(&["lampara"]))).is_err());
         assert_eq!(with(&scene).trigger_phrases().len(), 1);
 
         scene.schedules[0].at = "25:00".into();
         assert!(with(&scene).validate(None).is_err());
-        scene.schedules[0] = Schedule { at: "07:30".into(), days: vec![8] };
+        scene.schedules[0] = Schedule {
+            at: "07:30".into(),
+            days: vec![8],
+        };
         assert!(with(&scene).validate(None).is_err());
 
         // Off: its phrases no longer trigger it; "enabled" is only stored
@@ -1040,14 +1259,19 @@ mod tests {
         let json = serde_json::to_value(&scene).expect("json");
         assert_eq!(json["enabled"], false);
         let back: Scene = serde_json::from_str(r#"{"name":"x","actions":[]}"#).expect("old scene");
-        assert!(back.enabled);        assert_eq!(back.speak_on, SpeakOn::Source);
+        assert!(back.enabled);
+        assert_eq!(back.speak_on, SpeakOn::Source);
         assert!(json.get("speak_on").is_none(), "the default is not stored");
     }
 
     #[test]
     fn only_all_actions_leave_devices_out_and_pi_is_stored() {
         let with = |action: SceneAction| Catalog {
-            scenes: vec![Scene { name: "salir".into(), actions: vec![action], ..Scene::default() }],
+            scenes: vec![Scene {
+                name: "salir".into(),
+                actions: vec![action],
+                ..Scene::default()
+            }],
             ..Catalog::default()
         };
         let all_but = SceneAction {
@@ -1057,10 +1281,24 @@ mod tests {
             ..SceneAction::default()
         };
         assert!(with(all_but).validate(Some(&known(&["lampara"]))).is_ok());
-        let one_but = SceneAction { except: vec!["lampara".into()], ..SceneAction::device("tele", false) };
-        assert!(with(one_but).validate(Some(&known(&["lampara", "tele"]))).is_err());
+        let one_but = SceneAction {
+            except: vec!["lampara".into()],
+            ..SceneAction::device("tele", false)
+        };
+        assert!(
+            with(one_but)
+                .validate(Some(&known(&["lampara", "tele"])))
+                .is_err()
+        );
 
-        let scene = Scene { name: "x".into(), speak_on: SpeakOn::Pi, ..Scene::default() };
-        assert_eq!(serde_json::to_value(&scene).expect("json")["speak_on"], "pi");
+        let scene = Scene {
+            name: "x".into(),
+            speak_on: SpeakOn::Pi,
+            ..Scene::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&scene).expect("json")["speak_on"],
+            "pi"
+        );
     }
 }

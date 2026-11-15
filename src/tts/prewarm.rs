@@ -76,7 +76,9 @@ pub fn spawn(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
 
 /// Synthesize every phrase of `list` that is not cached yet.
 async fn warm(state: &AppState, list: &[String]) {
-    let Some(tts) = state.tts.read().await.clone() else { return };
+    let Some(tts) = state.tts.read().await.clone() else {
+        return;
+    };
     let started = std::time::Instant::now();
     let mut made = 0usize;
     for phrase in list.iter().take(MAX_PHRASES) {
@@ -121,14 +123,29 @@ mod tests {
     fn phrases_are_greetings_and_routine_replies() {
         let catalog = Catalog {
             scenes: vec![
-                Scene { name: "dormir".into(), reply: Some("¡buenas noches!".into()), ..Scene::default() },
-                Scene { name: "modo cine".into(), ..Scene::default() },
-                Scene { name: "otra".into(), reply: Some("¡Buenas noches!".into()), ..Scene::default() },
+                Scene {
+                    name: "dormir".into(),
+                    reply: Some("¡buenas noches!".into()),
+                    ..Scene::default()
+                },
+                Scene {
+                    name: "modo cine".into(),
+                    ..Scene::default()
+                },
+                Scene {
+                    name: "otra".into(),
+                    reply: Some("¡Buenas noches!".into()),
+                    ..Scene::default()
+                },
             ],
             ..Catalog::default()
         };
         let list = phrases(&catalog);
-        assert_eq!(list.len(), GREETING_REPLIES.len() + oops::INTERJECTIONS.len() + 2, "{list:?}");
+        assert_eq!(
+            list.len(),
+            GREETING_REPLIES.len() + oops::INTERJECTIONS.len() + 2,
+            "{list:?}"
+        );
         assert_eq!(list.last().map(String::as_str), Some("¡buenas noches!"));
     }
 }

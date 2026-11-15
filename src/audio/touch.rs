@@ -47,9 +47,20 @@ pub enum Step {
 
 #[derive(Debug)]
 enum Phase {
-    Calibrating { frames: usize, sum: f32 },
-    Waiting { start: f32, end: f32, loud: usize, waited: usize },
-    Speaking { end: f32, quiet: usize },
+    Calibrating {
+        frames: usize,
+        sum: f32,
+    },
+    Waiting {
+        start: f32,
+        end: f32,
+        loud: usize,
+        waited: usize,
+    },
+    Speaking {
+        end: f32,
+        quiet: usize,
+    },
 }
 
 /// One touch-triggered capture.
@@ -65,7 +76,10 @@ impl TouchCapture {
     pub fn new(sample_rate: u32) -> Self {
         Self {
             rate: sample_rate as usize,
-            phase: Phase::Calibrating { frames: 0, sum: 0.0 },
+            phase: Phase::Calibrating {
+                frames: 0,
+                sum: 0.0,
+            },
             audio: Vec::new(),
         }
     }
@@ -96,12 +110,22 @@ impl TouchCapture {
                     let start = (background * START_FACTOR).max(START_MIN);
                     let end = (background * END_FACTOR).max(END_MIN).min(start);
                     tracing::debug!(background, start, end, "touch capture calibrated");
-                    self.phase = Phase::Waiting { start, end, loud: 0, waited: recorded };
+                    self.phase = Phase::Waiting {
+                        start,
+                        end,
+                        loud: 0,
+                        waited: recorded,
+                    };
                 }
                 self.trim_lead();
                 Step::Continue
             }
-            Phase::Waiting { start, end, loud, waited } => {
+            Phase::Waiting {
+                start,
+                end,
+                loud,
+                waited,
+            } => {
                 *waited += frame;
                 *loud = if level > *start { *loud + 1 } else { 0 };
                 if *loud >= START_FRAMES {
@@ -159,7 +183,9 @@ mod tests {
     /// A 10 ms frame at roughly the given RMS.
     fn frame(level: f32) -> Vec<i16> {
         let amplitude = (level * f32::from(i16::MAX)) as i16;
-        (0..160).map(|i| if i % 2 == 0 { amplitude } else { -amplitude }).collect()
+        (0..160)
+            .map(|i| if i % 2 == 0 { amplitude } else { -amplitude })
+            .collect()
     }
 
     fn feed(capture: &mut TouchCapture, level: f32, frames: usize) -> Option<Step> {
@@ -183,7 +209,10 @@ mod tests {
             Some(Step::Done(audio)) => {
                 let voiced = audio.chunks(160).filter(|f| rms(f) > 0.02).count();
                 assert_eq!(voiced, 150, "every voiced frame, including the first ones");
-                assert!(audio.len() <= (50 + 150 + 70) * 160, "lead + voice + end silence");
+                assert!(
+                    audio.len() <= (50 + 150 + 70) * 160,
+                    "lead + voice + end silence"
+                );
             }
             other => panic!("expected a command, got {other:?}"),
         }

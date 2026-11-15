@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::domotics::{CONFIRM_TIMEOUT, SetError};
 use crate::tools::commands::{self, oops};
-use crate::tools::commands::{Backend, Clause, ClauseMatch, DomoticsSlot, ResolveContext, Target, Verb};
+use crate::tools::commands::{
+    Backend, Clause, ClauseMatch, DomoticsSlot, ResolveContext, Target, Verb,
+};
 use crate::tools::intents::normalize;
 use crate::tools::{Tool, ToolError};
 
@@ -64,7 +66,10 @@ pub type PiVoice = tokio::sync::mpsc::UnboundedSender<String>;
 impl ControlDevice {
     /// Tool that switches devices through `domotics` (filled at startup).
     pub fn new(domotics: DomoticsSlot) -> Self {
-        Self { domotics, pi_voice: None }
+        Self {
+            domotics,
+            pi_voice: None,
+        }
     }
 
     /// Speak the replies of routines set to "Raspberry Pi" through
@@ -88,7 +93,10 @@ fn say_on_pi(pi_voice: &PiVoice, reply: &str) {
 }
 
 /// Words removed from a clause to keep only what it points at.
-const COURTESY: &[&str] = &["por", "favor", "porfa", "porfi", "bmo", "bimo", "oye", "ahora", "ya", "me", "puedes", "podrias"];
+const COURTESY: &[&str] = &[
+    "por", "favor", "porfa", "porfi", "bmo", "bimo", "oye", "ahora", "ya", "me", "puedes",
+    "podrias",
+];
 
 /// The clause minus verbs and courtesy words: "Enciende la luz del
 /// pasillo, por favor" → "la luz del pasillo". Keeps the user's articles,
@@ -138,7 +146,9 @@ impl Tool for ControlDevice {
     }
 
     fn match_clause(&self, clause: &Clause, ctx: &ResolveContext) -> ClauseMatch {
-        let Some(verb) = clause.verb else { return ClauseMatch::NoMatch };
+        let Some(verb) = clause.verb else {
+            return ClauseMatch::NoMatch;
+        };
         let targets = ctx.targets(clause);
         if targets.is_empty() {
             return ClauseMatch::NoMatch;
@@ -147,7 +157,11 @@ impl Tool for ControlDevice {
         let mut actions: Vec<DeviceAction> = Vec::new();
         let mut push = |device: &str, on: bool| {
             actions.retain(|a| a.device != device);
-            actions.push(DeviceAction { device: device.to_string(), on, backend: ctx.backend_of(device) });
+            actions.push(DeviceAction {
+                device: device.to_string(),
+                on,
+                backend: ctx.backend_of(device),
+            });
         };
         let mut scene = false;
         let mut scene_reply: Option<String> = None;
@@ -158,7 +172,9 @@ impl Tool for ControlDevice {
                 Target::Device { name, .. } => push(name, on),
                 Target::Room { name, devices } => {
                     if devices.is_empty() {
-                        return ClauseMatch::Invalid(format!("En «{name}» no hay ningún dispositivo todavía."));
+                        return ClauseMatch::Invalid(format!(
+                            "En «{name}» no hay ningún dispositivo todavía."
+                        ));
                     }
                     devices.iter().for_each(|d| push(d, on));
                 }
@@ -166,7 +182,9 @@ impl Tool for ControlDevice {
                 Target::All => {
                     let names = ctx.device_names();
                     if names.is_empty() {
-                        return ClauseMatch::Invalid("No conozco ningún dispositivo todavía.".into());
+                        return ClauseMatch::Invalid(
+                            "No conozco ningún dispositivo todavía.".into(),
+                        );
                     }
                     names.iter().for_each(|d| push(d, on));
                 }
@@ -178,7 +196,9 @@ impl Tool for ControlDevice {
                     }
                     scene = true;
                     if let Some(found) = ctx.catalog.scenes.iter().find(|s| s.name == *name) {
-                        commands::scene_steps(ctx, found).iter().for_each(|(d, on)| push(d, *on));
+                        commands::scene_steps(ctx, found)
+                            .iter()
+                            .for_each(|(d, on)| push(d, *on));
                         if targets.len() == 1 {
                             scene_reply = found.reply.clone();
                             on_pi = found.speak_on == commands::SpeakOn::Pi;
@@ -199,7 +219,12 @@ impl Tool for ControlDevice {
             None if object.is_empty() => format!("{past} lo que me has pedido."),
             None => format!("{past} {object}."),
         };
-        let args = ControlArgs { actions, reply, speak, on_pi };
+        let args = ControlArgs {
+            actions,
+            reply,
+            speak,
+            on_pi,
+        };
         match serde_json::to_string(&args) {
             Ok(json) => ClauseMatch::Call(json),
             Err(error) => {
@@ -210,11 +235,17 @@ impl Tool for ControlDevice {
     }
 
     async fn execute(&self, args: &str) -> Result<String, ToolError> {
-        let fail = |source: anyhow::Error| ToolError { name: self.name().into(), source };
+        let fail = |source: anyhow::Error| ToolError {
+            name: self.name().into(),
+            source,
+        };
         let args: ControlArgs = serde_json::from_str(args).map_err(|e| fail(e.into()))?;
         let pi_voice = self.pi_target(&args);
         // Said on the Pi instead: this channel only hears about problems.
-        let done = args.speak.then_some(args.reply.as_str()).filter(|_| pi_voice.is_none());
+        let done = args
+            .speak
+            .then_some(args.reply.as_str())
+            .filter(|_| pi_voice.is_none());
         if args.actions.is_empty() {
             // A routine that only answers.
             if let Some(pi_voice) = pi_voice {
@@ -226,8 +257,10 @@ impl Tool for ControlDevice {
         // Wi-Fi devices can be catalogued before BMO can reach them: skip
         // them and say so instead of failing the whole order.
         let wifi_ready = domotics.as_ref().is_some_and(|d| d.has_wifi_backend());
-        let (skipped, runnable): (Vec<&DeviceAction>, Vec<&DeviceAction>) =
-            args.actions.iter().partition(|a| a.backend == Backend::Wifi && !wifi_ready);
+        let (skipped, runnable): (Vec<&DeviceAction>, Vec<&DeviceAction>) = args
+            .actions
+            .iter()
+            .partition(|a| a.backend == Backend::Wifi && !wifi_ready);
         let skipped: Vec<String> = skipped.into_iter().map(|a| a.device.clone()).collect();
         if !skipped.is_empty() {
             tracing::info!(devices = ?skipped, "no Wi-Fi backend; skipping Wi-Fi devices");
@@ -256,11 +289,15 @@ impl ControlDevice {
         domotics: Option<std::sync::Arc<crate::domotics::Domotics>>,
         done: Option<&str>,
     ) -> Result<String, ToolError> {
-        let fail = |source: anyhow::Error| ToolError { name: self.name().into(), source };
+        let fail = |source: anyhow::Error| ToolError {
+            name: self.name().into(),
+            source,
+        };
         if runnable.is_empty() {
             return Ok(wifi_pending_reply(done, skipped));
         }
-        let domotics = domotics.ok_or_else(|| fail(anyhow::anyhow!("domotics is not connected")))?;
+        let domotics =
+            domotics.ok_or_else(|| fail(anyhow::anyhow!("domotics is not connected")))?;
         // Every order goes out at once: Zigbee ones in one batch that waits
         // for the devices to confirm, Wi-Fi ones side by side.
         let orders = |backend: Backend| -> Vec<(String, bool)> {
@@ -275,7 +312,12 @@ impl ControlDevice {
             domotics.set_many(&zigbee, CONFIRM_TIMEOUT),
             futures::future::join_all(wifi.iter().map(|(name, on)| {
                 let domotics = domotics.clone();
-                async move { (name.clone(), domotics.set_wifi(name, *on).await.map_err(SetError::Failed)) }
+                async move {
+                    (
+                        name.clone(),
+                        domotics.set_wifi(name, *on).await.map_err(SetError::Failed),
+                    )
+                }
             })),
         );
         let results: Vec<(String, Result<(), SetError>)> =
@@ -322,11 +364,18 @@ pub fn outcome_reply(
     let silent = names(|e| matches!(e, SetError::NoReply(_)));
     let failed = names(|e| matches!(e, SetError::Failed(_)));
     let plural = |list: &[String], one: &str, many: &str| {
-        format!("{} {}", quoted_list(list), if list.len() == 1 { one } else { many })
+        format!(
+            "{} {}",
+            quoted_list(list),
+            if list.len() == 1 { one } else { many }
+        )
     };
 
     let any_ok = results.iter().any(|(_, r)| r.is_ok());
-    let mut parts = vec![wifi_pending_reply(done.filter(|_| any_ok || results.is_empty()), skipped)];
+    let mut parts = vec![wifi_pending_reply(
+        done.filter(|_| any_ok || results.is_empty()),
+        skipped,
+    )];
     if !unreachable.is_empty() {
         parts.push(oops::mark(&format!(
             "No he podido llegar a {}: el Zigbee no está en marcha ahora mismo.",
@@ -334,13 +383,24 @@ pub fn outcome_reply(
         )));
     }
     if !offline.is_empty() {
-        parts.push(oops::mark(&plural(&offline, "está desconectado.", "están desconectados.")));
+        parts.push(oops::mark(&plural(
+            &offline,
+            "está desconectado.",
+            "están desconectados.",
+        )));
     }
     if !silent.is_empty() {
-        parts.push(oops::mark(&plural(&silent, "no me ha contestado.", "no me han contestado.")));
+        parts.push(oops::mark(&plural(
+            &silent,
+            "no me ha contestado.",
+            "no me han contestado.",
+        )));
     }
     if !failed.is_empty() {
-        parts.push(oops::mark(&format!("No he podido cambiar {}.", quoted_list(&failed))));
+        parts.push(oops::mark(&format!(
+            "No he podido cambiar {}.",
+            quoted_list(&failed)
+        )));
     }
     parts.retain(|p| !p.is_empty());
     parts.join(" ")
@@ -403,8 +463,16 @@ const LIST_PHRASES: &[&str] = &[
 ];
 
 const STATE_WORDS: &[&str] = &[
-    "encendida", "encendido", "encendidas", "encendidos", "apagada", "apagado", "apagadas", "apagados",
-    "prendida", "prendido",
+    "encendida",
+    "encendido",
+    "encendidas",
+    "encendidos",
+    "apagada",
+    "apagado",
+    "apagadas",
+    "apagados",
+    "prendida",
+    "prendido",
 ];
 
 const QUERY_WORDS: &[&str] = &["esta", "estan", "sigue", "siguen", "queda", "quedan"];
@@ -439,20 +507,31 @@ impl Tool for DeviceStatus {
             }
         };
         if clause.has_any(LIST_PHRASES) {
-            return encode(StatusArgs { devices: Vec::new(), spoken: String::new(), feminine: false, plural: true });
+            return encode(StatusArgs {
+                devices: Vec::new(),
+                spoken: String::new(),
+                feminine: false,
+                plural: true,
+            });
         }
         let asks_state = clause.words().any(|w| STATE_WORDS.contains(&w))
             || clause.has("como esta")
             || clause.has("como estan")
             || clause.has("estado de");
-        if !asks_state || !clause.words().any(|w| QUERY_WORDS.contains(&w) || w == "estado") {
+        if !asks_state
+            || !clause
+                .words()
+                .any(|w| QUERY_WORDS.contains(&w) || w == "estado")
+        {
             return ClauseMatch::NoMatch;
         }
         let mut devices: Vec<String> = Vec::new();
         for target in ctx.targets(clause) {
             match target {
                 Target::Device { name, .. } => devices.push(name),
-                Target::Room { devices: room, .. } | Target::Group { devices: room, .. } => devices.extend(room),
+                Target::Room { devices: room, .. } | Target::Group { devices: room, .. } => {
+                    devices.extend(room)
+                }
                 Target::All => devices.extend(ctx.device_names()),
                 Target::Invalid(reason) => return ClauseMatch::Invalid(reason),
                 Target::Scene { .. } => {}
@@ -466,18 +545,36 @@ impl Tool for DeviceStatus {
             .split_whitespace()
             .filter(|w| {
                 let key = normalize(w);
-                !STATE_WORDS.contains(&key.as_str()) && !QUERY_WORDS.contains(&key.as_str()) && key != "como"
+                !STATE_WORDS.contains(&key.as_str())
+                    && !QUERY_WORDS.contains(&key.as_str())
+                    && key != "como"
             })
             .collect::<Vec<_>>()
             .join(" ");
         let words: Vec<&str> = clause.words().collect();
-        let feminine = words.iter().any(|w| matches!(*w, "la" | "las" | "encendida" | "encendidas" | "apagada" | "apagadas" | "prendida"));
-        let plural = devices.len() > 1 || words.iter().any(|w| matches!(*w, "las" | "los" | "estan" | "siguen"));
-        encode(StatusArgs { devices, spoken, feminine, plural })
+        let feminine = words.iter().any(|w| {
+            matches!(
+                *w,
+                "la" | "las" | "encendida" | "encendidas" | "apagada" | "apagadas" | "prendida"
+            )
+        });
+        let plural = devices.len() > 1
+            || words
+                .iter()
+                .any(|w| matches!(*w, "las" | "los" | "estan" | "siguen"));
+        encode(StatusArgs {
+            devices,
+            spoken,
+            feminine,
+            plural,
+        })
     }
 
     async fn execute(&self, args: &str) -> Result<String, ToolError> {
-        let fail = |source: anyhow::Error| ToolError { name: self.name().into(), source };
+        let fail = |source: anyhow::Error| ToolError {
+            name: self.name().into(),
+            source,
+        };
         let args: StatusArgs = serde_json::from_str(args).map_err(|e| fail(e.into()))?;
         let live = match self.domotics.read().await.clone() {
             Some(domotics) => domotics.local_devices().await,
@@ -499,17 +596,32 @@ pub fn status_reply(args: &StatusArgs, live: &[crate::domotics::DeviceInfo]) -> 
             1 => format!("Conozco un dispositivo: {}.", live[0].name),
             n => format!(
                 "Conozco {n} dispositivos: {}.",
-                live.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")
+                live.iter()
+                    .map(|d| d.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         };
     }
-    let state = |name: &str| live.iter().find(|d| d.name == name).and_then(|d| d.state.as_deref());
-    if args.devices.len() == 1 || args.devices.iter().all(|d| state(d) == state(&args.devices[0])) {
+    let state = |name: &str| {
+        live.iter()
+            .find(|d| d.name == name)
+            .and_then(|d| d.state.as_deref())
+    };
+    if args.devices.len() == 1
+        || args
+            .devices
+            .iter()
+            .all(|d| state(d) == state(&args.devices[0]))
+    {
         let adjective = match state(&args.devices[0]) {
             Some(s) if s.eq_ignore_ascii_case("on") => "encendid",
             Some(s) if s.eq_ignore_ascii_case("off") => "apagad",
             _ => {
-                return oops::mark(&format!("No sé cómo está {}: no me ha llegado su estado.", args.spoken));
+                return oops::mark(&format!(
+                    "No sé cómo está {}: no me ha llegado su estado.",
+                    args.spoken
+                ));
             }
         };
         let ending = match (args.feminine, args.plural) {
@@ -528,7 +640,11 @@ pub fn status_reply(args: &StatusArgs, live: &[crate::domotics::DeviceInfo]) -> 
             .filter(|d| state(d).is_some_and(|s| s.eq_ignore_ascii_case(wanted)))
             .map(String::as_str)
             .collect();
-        if names.is_empty() { "ninguno".to_string() } else { names.join(", ") }
+        if names.is_empty() {
+            "ninguno".to_string()
+        } else {
+            names.join(", ")
+        }
     };
     format!("Encendidos: {}. Apagados: {}.", list("on"), list("off"))
 }
@@ -549,15 +665,25 @@ mod tests {
     fn ctx() -> ResolveContext {
         ResolveContext {
             catalog: Catalog {
-                rooms: vec![Room { name: "pasillo".into(), aliases: vec![] }],
-                devices: vec![DeviceEntry { name: "luz pasillo".into(), room: Some("pasillo".into()), ..DeviceEntry::default() }],
+                rooms: vec![Room {
+                    name: "pasillo".into(),
+                    aliases: vec![],
+                }],
+                devices: vec![DeviceEntry {
+                    name: "luz pasillo".into(),
+                    room: Some("pasillo".into()),
+                    ..DeviceEntry::default()
+                }],
                 scenes: vec![Scene {
                     name: "modo noche".into(),
                     actions: vec![SceneAction::device("luz pasillo", false)],
                     ..Scene::default()
                 }],
             },
-            devices: vec![LiveDevice { name: "luz pasillo".into(), state: Some("ON".into()) }],
+            devices: vec![LiveDevice {
+                name: "luz pasillo".into(),
+                state: Some("ON".into()),
+            }],
         }
     }
 
@@ -579,11 +705,25 @@ mod tests {
     #[test]
     fn control_builds_actions_and_a_natural_reply() {
         let a = args(control("Enciende la luz del pasillo, por favor"));
-        assert_eq!(a.actions, [DeviceAction { device: "luz pasillo".into(), on: true, backend: Backend::Zigbee }]);
+        assert_eq!(
+            a.actions,
+            [DeviceAction {
+                device: "luz pasillo".into(),
+                on: true,
+                backend: Backend::Zigbee
+            }]
+        );
         assert_eq!(a.reply, "He encendido la luz del pasillo.");
 
         let a = args(control("apaga todas las luces"));
-        assert_eq!(a.actions, [DeviceAction { device: "luz pasillo".into(), on: false, backend: Backend::Zigbee }]);
+        assert_eq!(
+            a.actions,
+            [DeviceAction {
+                device: "luz pasillo".into(),
+                on: false,
+                backend: Backend::Zigbee
+            }]
+        );
 
         // Lead-in text before a colon is its own clause, not part of the reply.
         let clauses = split_clauses("Dime una cosa: enciende la luz del pasillo");
@@ -592,7 +732,10 @@ mod tests {
 
         let a = args(control("activa el modo noche"));
         assert_eq!(a.reply, "He activado el modo noche.");
-        assert!(matches!(control("desactiva el modo noche"), ClauseMatch::Invalid(_)));
+        assert!(matches!(
+            control("desactiva el modo noche"),
+            ClauseMatch::Invalid(_)
+        ));
         assert_eq!(control("enciende la cocina"), ClauseMatch::NoMatch);
         assert_eq!(control("la luz del pasillo"), ClauseMatch::NoMatch);
     }
@@ -603,14 +746,25 @@ mod tests {
         let err = |n: &str, e: SetError| (n.to_string(), Err(e));
         let wait = std::time::Duration::from_secs(3);
         // All good: the routine's reply, or silence.
-        assert_eq!(plain(outcome_reply(Some("¡Buenas noches!"), &[], &[ok("salon"), ok("cocina")])), "¡Buenas noches!");
+        assert_eq!(
+            plain(outcome_reply(
+                Some("¡Buenas noches!"),
+                &[],
+                &[ok("salon"), ok("cocina")]
+            )),
+            "¡Buenas noches!"
+        );
         assert_eq!(plain(outcome_reply(None, &[], &[ok("salon")])), "");
         // Some devices fail: the reply still runs, then what went wrong.
         assert_eq!(
             plain(outcome_reply(
                 Some("¡Buenas noches!"),
                 &[],
-                &[ok("salon"), err("cocina", SetError::NoReply(wait)), err("patio", SetError::Offline)]
+                &[
+                    ok("salon"),
+                    err("cocina", SetError::NoReply(wait)),
+                    err("patio", SetError::Offline)
+                ]
             )),
             "¡Buenas noches! «patio» está desconectado. «cocina» no me ha contestado."
         );
@@ -619,7 +773,10 @@ mod tests {
             plain(outcome_reply(
                 Some("¡Buenas noches!"),
                 &[],
-                &[err("salon", SetError::Unreachable), err("cocina", SetError::Unreachable)]
+                &[
+                    err("salon", SetError::Unreachable),
+                    err("cocina", SetError::Unreachable)
+                ]
             )),
             "No he podido llegar a «salon» y «cocina»: el Zigbee no está en marcha ahora mismo."
         );
@@ -645,7 +802,10 @@ mod tests {
             "Todavía no sé controlar «enchufe monitor»: los dispositivos wifi aún no están conectados a BMO."
         );
         assert_eq!(
-            plain(wifi_pending_reply(Some("He encendido el despacho."), &names(&["a", "b", "c"]))),
+            plain(wifi_pending_reply(
+                Some("He encendido el despacho."),
+                &names(&["a", "b", "c"])
+            )),
             "He encendido el despacho. «a», «b» y «c» no: los dispositivos wifi todavía no los sé controlar."
         );
         assert_eq!(wifi_pending_reply(Some("Hecho."), &[]), "Hecho.");
@@ -656,13 +816,23 @@ mod tests {
     async fn wifi_only_orders_answer_even_without_domotics() {
         let tool = ControlDevice::new(slot());
         let args = ControlArgs {
-            actions: vec![DeviceAction { device: "ventilador".into(), on: true, backend: Backend::Wifi }],
+            actions: vec![DeviceAction {
+                device: "ventilador".into(),
+                on: true,
+                backend: Backend::Wifi,
+            }],
             reply: "He encendido el ventilador.".into(),
             speak: false,
             on_pi: false,
         };
-        let reply = tool.execute(&serde_json::to_string(&args).expect("json")).await.expect("not an error");
-        assert!(plain(reply.clone()).starts_with("Todavía no sé controlar «ventilador»"), "{reply}");
+        let reply = tool
+            .execute(&serde_json::to_string(&args).expect("json"))
+            .await
+            .expect("not an error");
+        assert!(
+            plain(reply.clone()).starts_with("Todavía no sé controlar «ventilador»"),
+            "{reply}"
+        );
     }
 
     #[tokio::test]
@@ -670,32 +840,74 @@ mod tests {
         let tool = ControlDevice::new(slot());
         let a = args(control("activa el modo noche"));
         assert!(!a.speak, "a scene without its own reply is silent");
-        let silent = ControlArgs { actions: vec![], reply: "He activado algo.".into(), speak: false, on_pi: false };
-        assert_eq!(tool.execute(&serde_json::to_string(&silent).expect("json")).await.expect("ok"), "");
-        let said = ControlArgs { speak: true, reply: "¡Buenas noches!".into(), ..silent };
-        assert_eq!(tool.execute(&serde_json::to_string(&said).expect("json")).await.expect("ok"), "¡Buenas noches!");
+        let silent = ControlArgs {
+            actions: vec![],
+            reply: "He activado algo.".into(),
+            speak: false,
+            on_pi: false,
+        };
+        assert_eq!(
+            tool.execute(&serde_json::to_string(&silent).expect("json"))
+                .await
+                .expect("ok"),
+            ""
+        );
+        let said = ControlArgs {
+            speak: true,
+            reply: "¡Buenas noches!".into(),
+            ..silent
+        };
+        assert_eq!(
+            tool.execute(&serde_json::to_string(&said).expect("json"))
+                .await
+                .expect("ok"),
+            "¡Buenas noches!"
+        );
     }
 
     #[tokio::test]
     async fn pi_replies_are_said_on_the_pi_not_answered() {
         let (pi_voice, mut queue) = tokio::sync::mpsc::unbounded_channel();
         let tool = ControlDevice::new(slot()).with_pi_voice(pi_voice);
-        let on_pi = ControlArgs { actions: vec![], reply: "¡A dormir!".into(), speak: true, on_pi: true };
-        assert_eq!(tool.execute(&serde_json::to_string(&on_pi).expect("json")).await.expect("ok"), "");
+        let on_pi = ControlArgs {
+            actions: vec![],
+            reply: "¡A dormir!".into(),
+            speak: true,
+            on_pi: true,
+        };
+        assert_eq!(
+            tool.execute(&serde_json::to_string(&on_pi).expect("json"))
+                .await
+                .expect("ok"),
+            ""
+        );
         assert_eq!(queue.try_recv().ok().as_deref(), Some("¡A dormir!"));
 
         // Problems still go back to whoever asked.
         let wifi = ControlArgs {
-            actions: vec![DeviceAction { device: "ventilador".into(), on: true, backend: Backend::Wifi }],
+            actions: vec![DeviceAction {
+                device: "ventilador".into(),
+                on: true,
+                backend: Backend::Wifi,
+            }],
             ..on_pi.clone()
         };
-        let reply = tool.execute(&serde_json::to_string(&wifi).expect("json")).await.expect("ok");
-        assert!(plain(reply.clone()).starts_with("Todavía no sé controlar «ventilador»"), "{reply}");
+        let reply = tool
+            .execute(&serde_json::to_string(&wifi).expect("json"))
+            .await
+            .expect("ok");
+        assert!(
+            plain(reply.clone()).starts_with("Todavía no sé controlar «ventilador»"),
+            "{reply}"
+        );
         assert_eq!(queue.try_recv().ok().as_deref(), Some("¡A dormir!"));
 
         // Without the Pi voice (or with "where you talk") it is answered.
         let plain_tool = ControlDevice::new(slot());
-        let reply = plain_tool.execute(&serde_json::to_string(&on_pi).expect("json")).await.expect("ok");
+        let reply = plain_tool
+            .execute(&serde_json::to_string(&on_pi).expect("json"))
+            .await
+            .expect("ok");
         assert_eq!(reply, "¡A dormir!");
     }
 
@@ -703,8 +915,14 @@ mod tests {
     fn status_matches_questions_not_orders() {
         let tool = DeviceStatus::new(slot());
         let check = |text: &str| tool.match_clause(&split_clauses(text).remove(0), &ctx());
-        assert!(matches!(check("¿Está encendida la luz del pasillo?"), ClauseMatch::Call(_)));
-        assert!(matches!(check("qué dispositivos tienes"), ClauseMatch::Call(_)));
+        assert!(matches!(
+            check("¿Está encendida la luz del pasillo?"),
+            ClauseMatch::Call(_)
+        ));
+        assert!(matches!(
+            check("qué dispositivos tienes"),
+            ClauseMatch::Call(_)
+        ));
         assert_eq!(check("enciende la luz del pasillo"), ClauseMatch::NoMatch);
         assert_eq!(check("está encendida la cocina"), ClauseMatch::NoMatch);
     }
@@ -712,16 +930,51 @@ mod tests {
     #[test]
     fn status_reply_agrees_with_the_question() {
         let live = vec![
-            DeviceInfo { name: "luz pasillo".into(), state: Some("OFF".into()) },
-            DeviceInfo { name: "lampara".into(), state: Some("ON".into()) },
+            DeviceInfo {
+                name: "luz pasillo".into(),
+                state: Some("OFF".into()),
+            },
+            DeviceInfo {
+                name: "lampara".into(),
+                state: Some("ON".into()),
+            },
         ];
-        let one = StatusArgs { devices: vec!["luz pasillo".into()], spoken: "la luz del pasillo".into(), feminine: true, plural: false };
-        assert_eq!(status_reply(&one, &live), "La luz del pasillo está apagada.");
-        let both = StatusArgs { devices: vec!["luz pasillo".into(), "lampara".into()], spoken: "todas las luces".into(), feminine: true, plural: true };
-        assert_eq!(status_reply(&both, &live), "Encendidos: lampara. Apagados: luz pasillo.");
-        let list = StatusArgs { devices: vec![], spoken: String::new(), feminine: false, plural: true };
-        assert_eq!(status_reply(&list, &live), "Conozco 2 dispositivos: luz pasillo, lampara.");
-        let unknown = StatusArgs { devices: vec!["otra".into()], spoken: "la otra".into(), feminine: true, plural: false };
+        let one = StatusArgs {
+            devices: vec!["luz pasillo".into()],
+            spoken: "la luz del pasillo".into(),
+            feminine: true,
+            plural: false,
+        };
+        assert_eq!(
+            status_reply(&one, &live),
+            "La luz del pasillo está apagada."
+        );
+        let both = StatusArgs {
+            devices: vec!["luz pasillo".into(), "lampara".into()],
+            spoken: "todas las luces".into(),
+            feminine: true,
+            plural: true,
+        };
+        assert_eq!(
+            status_reply(&both, &live),
+            "Encendidos: lampara. Apagados: luz pasillo."
+        );
+        let list = StatusArgs {
+            devices: vec![],
+            spoken: String::new(),
+            feminine: false,
+            plural: true,
+        };
+        assert_eq!(
+            status_reply(&list, &live),
+            "Conozco 2 dispositivos: luz pasillo, lampara."
+        );
+        let unknown = StatusArgs {
+            devices: vec!["otra".into()],
+            spoken: "la otra".into(),
+            feminine: true,
+            plural: false,
+        };
         assert!(plain(status_reply(&unknown, &live)).starts_with("No sé cómo está"));
     }
 }

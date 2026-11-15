@@ -42,17 +42,55 @@ impl BmoSettings {
     }
 }
 
-const DETECTION: &[&str] = &["deteccion", "detector", "detectar", "vigilancia", "vigilar", "vigila"];
-const ALERTS: &[&str] = &["alertas", "alerta", "avisos", "aviso", "avisar", "avisame", "avises", "avisa", "notificaciones", "notificacion"];
+const DETECTION: &[&str] = &[
+    "deteccion",
+    "detector",
+    "detectar",
+    "vigilancia",
+    "vigilar",
+    "vigila",
+];
+const ALERTS: &[&str] = &[
+    "alertas",
+    "alerta",
+    "avisos",
+    "aviso",
+    "avisar",
+    "avisame",
+    "avises",
+    "avisa",
+    "notificaciones",
+    "notificacion",
+];
 /// Verbs only meaningful for settings (too ambiguous for the generic list).
-const EXTRA_OFF: &[&str] = &["pausa", "pausar", "para", "parar", "silencia", "silenciar", "quita", "deja"];
+const EXTRA_OFF: &[&str] = &[
+    "pausa",
+    "pausar",
+    "para",
+    "parar",
+    "silencia",
+    "silenciar",
+    "quita",
+    "deja",
+];
 const EXTRA_ON: &[&str] = &["reanuda", "reanudar", "vuelve", "pon"];
 const QUERY: &[&str] = &["estan", "esta", "como", "estado", "tengo", "tienes"];
 
 /// Spanish words for the cooldown values people say most.
 const NUMBER_WORDS: &[(&str, u32)] = &[
-    ("un", 1), ("uno", 1), ("dos", 2), ("tres", 3), ("cinco", 5), ("diez", 10), ("quince", 15),
-    ("veinte", 20), ("treinta", 30), ("cuarenta", 40), ("sesenta", 60), ("media", 30), ("noventa", 90),
+    ("un", 1),
+    ("uno", 1),
+    ("dos", 2),
+    ("tres", 3),
+    ("cinco", 5),
+    ("diez", 10),
+    ("quince", 15),
+    ("veinte", 20),
+    ("treinta", 30),
+    ("cuarenta", 40),
+    ("sesenta", 60),
+    ("media", 30),
+    ("noventa", 90),
 ];
 
 /// Minutes in "cada 10 minutos" / "cada media hora" / "cada hora".
@@ -66,10 +104,12 @@ fn cooldown_minutes(clause: &Clause) -> Option<u32> {
         [n, unit, ..] => (*n, *unit),
         _ => return None,
     };
-    let n = value
-        .parse::<u32>()
-        .ok()
-        .or_else(|| NUMBER_WORDS.iter().find(|(w, _)| *w == value).map(|(_, n)| *n))?;
+    let n = value.parse::<u32>().ok().or_else(|| {
+        NUMBER_WORDS
+            .iter()
+            .find(|(w, _)| *w == value)
+            .map(|(_, n)| *n)
+    })?;
     match unit {
         "minuto" | "minutos" | "min" => Some(n),
         "hora" | "horas" => n.checked_mul(60),
@@ -141,12 +181,19 @@ impl Tool for BmoSettings {
     }
 
     async fn execute(&self, args: &str) -> Result<String, ToolError> {
-        let fail = |source: anyhow::Error| ToolError { name: self.name().into(), source };
+        let fail = |source: anyhow::Error| ToolError {
+            name: self.name().into(),
+            source,
+        };
         let args: SettingsArgs = serde_json::from_str(args).map_err(|e| fail(e.into()))?;
         if args.query {
             let now = self.settings.current();
             let state = |on: bool| if on { "activada" } else { "desactivada" };
-            let alerts = if now.cat_alerts { "activados" } else { "desactivados" };
+            let alerts = if now.cat_alerts {
+                "activados"
+            } else {
+                "desactivados"
+            };
             let cooldown = match now.alert_cooldown_minutes {
                 0 => String::new(),
                 n => format!(", como mucho uno cada {n} minutos"),
@@ -165,7 +212,9 @@ impl Tool for BmoSettings {
         match self.settings.update(&patch).await {
             Ok(_) => Ok(settings_reply(&args)),
             // Out-of-range values are the user's to fix: say why.
-            Err(crate::settings::SettingsError::Invalid(reason)) => Ok(format!("No puedo: {reason}.")),
+            Err(crate::settings::SettingsError::Invalid(reason)) => {
+                Ok(format!("No puedo: {reason}."))
+            }
             Err(error) => Err(fail(error.into())),
         }
     }
@@ -179,10 +228,24 @@ impl Tool for BmoSettings {
 pub fn settings_reply(args: &SettingsArgs) -> String {
     let mut parts = Vec::new();
     if let Some(on) = args.cat_detection {
-        parts.push(if on { "He activado la detección de gatos." } else { "He pausado la detección de gatos." }.to_string());
+        parts.push(
+            if on {
+                "He activado la detección de gatos."
+            } else {
+                "He pausado la detección de gatos."
+            }
+            .to_string(),
+        );
     }
     if let Some(on) = args.cat_alerts {
-        parts.push(if on { "He activado los avisos de gatos." } else { "He desactivado los avisos de gatos." }.to_string());
+        parts.push(
+            if on {
+                "He activado los avisos de gatos."
+            } else {
+                "He desactivado los avisos de gatos."
+            }
+            .to_string(),
+        );
     }
     if let Some(minutes) = args.alert_cooldown_minutes {
         parts.push(match minutes {
@@ -203,14 +266,18 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "bmo-settings-tool-{}-{}.json",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
         ));
         (Arc::new(SettingsStore::load(&path)), path)
     }
 
     fn matched(text: &str) -> ClauseMatch {
         let (settings, _) = store();
-        BmoSettings::new(settings).match_clause(&split_clauses(text).remove(0), &ResolveContext::default())
+        BmoSettings::new(settings)
+            .match_clause(&split_clauses(text).remove(0), &ResolveContext::default())
     }
 
     fn call(args: SettingsArgs) -> ClauseMatch {
@@ -219,16 +286,55 @@ mod tests {
 
     #[test]
     fn understands_toggles_cooldowns_and_questions() {
-        assert_eq!(matched("Desactiva las alertas de gatos"), call(SettingsArgs { cat_alerts: Some(false), ..Default::default() }));
-        assert_eq!(matched("pausa la detección"), call(SettingsArgs { cat_detection: Some(false), ..Default::default() }));
-        assert_eq!(matched("reanuda la vigilancia"), call(SettingsArgs { cat_detection: Some(true), ..Default::default() }));
-        assert_eq!(matched("no me avises de los gatos"), call(SettingsArgs { cat_alerts: Some(false), ..Default::default() }));
+        assert_eq!(
+            matched("Desactiva las alertas de gatos"),
+            call(SettingsArgs {
+                cat_alerts: Some(false),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            matched("pausa la detección"),
+            call(SettingsArgs {
+                cat_detection: Some(false),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            matched("reanuda la vigilancia"),
+            call(SettingsArgs {
+                cat_detection: Some(true),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            matched("no me avises de los gatos"),
+            call(SettingsArgs {
+                cat_alerts: Some(false),
+                ..Default::default()
+            })
+        );
         assert_eq!(
             matched("avísame como mucho cada diez minutos"),
-            call(SettingsArgs { alert_cooldown_minutes: Some(10), ..Default::default() })
+            call(SettingsArgs {
+                alert_cooldown_minutes: Some(10),
+                ..Default::default()
+            })
         );
-        assert_eq!(matched("avisos cada media hora"), call(SettingsArgs { alert_cooldown_minutes: Some(30), ..Default::default() }));
-        assert_eq!(matched("¿están activadas las alertas?"), call(SettingsArgs { query: true, ..Default::default() }));
+        assert_eq!(
+            matched("avisos cada media hora"),
+            call(SettingsArgs {
+                alert_cooldown_minutes: Some(30),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            matched("¿están activadas las alertas?"),
+            call(SettingsArgs {
+                query: true,
+                ..Default::default()
+            })
+        );
         assert_eq!(matched("apaga la luz del pasillo"), ClauseMatch::NoMatch);
         assert_eq!(matched("las alertas"), ClauseMatch::NoMatch);
     }
@@ -242,7 +348,10 @@ mod tests {
         assert!(!settings.current().cat_alerts);
         let reply = tool.execute(r#"{"query":true}"#).await.expect("ok");
         assert!(reply.contains("desactivados"), "{reply}");
-        let reply = tool.execute(r#"{"alert_cooldown_minutes":100000}"#).await.expect("ok");
+        let reply = tool
+            .execute(r#"{"alert_cooldown_minutes":100000}"#)
+            .await
+            .expect("ok");
         assert!(reply.starts_with("No puedo"), "{reply}");
         if let Err(error) = std::fs::remove_file(&path) {
             eprintln!("cleanup: {error}");

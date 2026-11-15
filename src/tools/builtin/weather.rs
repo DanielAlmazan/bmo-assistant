@@ -89,7 +89,11 @@ impl GetWeather {
                 tracing::warn!(%error, "weather: default HTTP client without timeout");
                 reqwest::Client::new()
             });
-        Self { config, http, cache: Mutex::new(None) }
+        Self {
+            config,
+            http,
+            cache: Mutex::new(None),
+        }
     }
 
     async fn forecast(&self) -> anyhow::Result<Forecast> {
@@ -152,21 +156,60 @@ fn glance_of(place: &str, forecast: &Forecast) -> Glance {
         sky: crate::tools::builtin::domotics::capitalize(now_phrase(forecast.current.weather_code)),
         max: daily.temperature_2m_max.first().map(|t| t.round() as i64),
         min: daily.temperature_2m_min.first().map(|t| t.round() as i64),
-        rain: daily.precipitation_probability_max.first().copied().flatten().map(|p| p.round() as i64),
+        rain: daily
+            .precipitation_probability_max
+            .first()
+            .copied()
+            .flatten()
+            .map(|p| p.round() as i64),
     }
 }
 
 const WEATHER_PHRASES: &[&str] = &[
-    "que tiempo", "tiempo hace", "tiempo hara", "tiempo va a hacer", "el tiempo", "prevision",
-    "pronostico", "temperatura", "cuantos grados", "que grados", "hace calor", "hace frio",
-    "hara calor", "hara frio", "va a hacer calor", "va a hacer frio", "necesito paraguas",
-    "coger paraguas", "llevar paraguas", "el paraguas",
+    "que tiempo",
+    "tiempo hace",
+    "tiempo hara",
+    "tiempo va a hacer",
+    "el tiempo",
+    "prevision",
+    "pronostico",
+    "temperatura",
+    "cuantos grados",
+    "que grados",
+    "hace calor",
+    "hace frio",
+    "hara calor",
+    "hara frio",
+    "va a hacer calor",
+    "va a hacer frio",
+    "necesito paraguas",
+    "coger paraguas",
+    "llevar paraguas",
+    "el paraguas",
 ];
-const RAIN_WORDS: &[&str] = &["llover", "llueve", "lloviendo", "llovera", "lluvia", "llueva", "paraguas"];
+const RAIN_WORDS: &[&str] = &[
+    "llover",
+    "llueve",
+    "lloviendo",
+    "llovera",
+    "lluvia",
+    "llueva",
+    "paraguas",
+];
 /// "Tiempo" meaning duration, or temperatures that are not the weather.
 const EXCLUSIONS: &[&str] = &[
-    "cuanto tiempo", "mucho tiempo", "poco tiempo", "tiempo libre", "hace tiempo", "a tiempo",
-    "al mismo tiempo", "tiempo de", "temperatura de la", "temperatura del", "cpu", "procesador",
+    "cuanto tiempo",
+    "mucho tiempo",
+    "poco tiempo",
+    "tiempo libre",
+    "hace tiempo",
+    "a tiempo",
+    "al mismo tiempo",
+    "tiempo de",
+    "temperatura de la",
+    "temperatura del",
+    "cpu",
+    "procesador",
 ];
 
 #[async_trait::async_trait]
@@ -197,7 +240,8 @@ impl Tool for GetWeather {
         }
         let day = if clause.has("pasado manana") {
             Day::DayAfter
-        } else if clause.has("manana") && !clause.has("por la manana") && !clause.has("esta manana") {
+        } else if clause.has("manana") && !clause.has("por la manana") && !clause.has("esta manana")
+        {
             Day::Tomorrow
         } else {
             Day::Today
@@ -212,10 +256,14 @@ impl Tool for GetWeather {
     }
 
     async fn execute(&self, args: &str) -> Result<String, ToolError> {
-        let fail = |source: anyhow::Error| ToolError { name: self.name().into(), source };
+        let fail = |source: anyhow::Error| ToolError {
+            name: self.name().into(),
+            source,
+        };
         let args: WeatherArgs = serde_json::from_str(args).map_err(|e| fail(e.into()))?;
         let forecast = self.forecast().await.map_err(fail)?;
-        weather_reply(&self.config.place, &args, &forecast).ok_or_else(|| fail(anyhow::anyhow!("forecast is missing days")))
+        weather_reply(&self.config.place, &args, &forecast)
+            .ok_or_else(|| fail(anyhow::anyhow!("forecast is missing days")))
     }
 
     fn user_facing_summary(&self, _user_message: &str, result: &str) -> Option<String> {
@@ -262,7 +310,11 @@ fn day_phrase(code: u8) -> &'static str {
 /// Whole degrees as words Piper reads well ("menos 2").
 fn degrees(value: f64) -> String {
     let rounded = value.round() as i64;
-    if rounded < 0 { format!("menos {}", -rounded) } else { rounded.to_string() }
+    if rounded < 0 {
+        format!("menos {}", -rounded)
+    } else {
+        rounded.to_string()
+    }
 }
 
 /// Spoken weather for `args`. `None` if the forecast lacks that day.
@@ -276,7 +328,12 @@ pub fn weather_reply(place: &str, args: &WeatherArgs, forecast: &Forecast) -> Op
     let code = *daily.weather_code.get(index)?;
     let max = degrees(*daily.temperature_2m_max.get(index)?);
     let min = degrees(*daily.temperature_2m_min.get(index)?);
-    let rain = daily.precipitation_probability_max.get(index).copied().flatten().map(|p| p.round() as i64);
+    let rain = daily
+        .precipitation_probability_max
+        .get(index)
+        .copied()
+        .flatten()
+        .map(|p| p.round() as i64);
     let when = match args.day {
         Day::Today => "hoy",
         Day::Tomorrow => "mañana",
@@ -285,14 +342,18 @@ pub fn weather_reply(place: &str, args: &WeatherArgs, forecast: &Forecast) -> Op
 
     if args.rain {
         let Some(chance) = rain else {
-            return Some(format!("No tengo la probabilidad de lluvia de {when} en {place}."));
+            return Some(format!(
+                "No tengo la probabilidad de lluvia de {when} en {place}."
+            ));
         };
         let answer = match chance {
             0..=19 => format!("No parece que vaya a llover {when} en {place}"),
             20..=49 => format!("Puede que llueva {when} en {place}"),
             _ => format!("Sí, es probable que llueva {when} en {place}"),
         };
-        return Some(format!("{answer}: la probabilidad es del {chance} por ciento."));
+        return Some(format!(
+            "{answer}: la probabilidad es del {chance} por ciento."
+        ));
     }
 
     let rain_text = rain
@@ -327,7 +388,10 @@ mod tests {
         let glance = glance_of("Alicante", &forecast);
         assert_eq!(glance.now, 19);
         assert_eq!(glance.sky, "Hay algunas nubes");
-        assert_eq!((glance.max, glance.min, glance.rain), (Some(22), Some(12), Some(10)));
+        assert_eq!(
+            (glance.max, glance.min, glance.rain),
+            (Some(22), Some(12), Some(10))
+        );
     }
 
     use super::*;
@@ -352,10 +416,34 @@ mod tests {
 
     #[test]
     fn recognizes_weather_questions_only() {
-        assert_eq!(matched("¿Qué tiempo hace?"), Some(WeatherArgs { day: Day::Today, rain: false }));
-        assert_eq!(matched("¿va a llover mañana?"), Some(WeatherArgs { day: Day::Tomorrow, rain: true }));
-        assert_eq!(matched("qué tiempo hará pasado mañana"), Some(WeatherArgs { day: Day::DayAfter, rain: false }));
-        assert_eq!(matched("¿lloverá esta mañana?"), Some(WeatherArgs { day: Day::Today, rain: true }));
+        assert_eq!(
+            matched("¿Qué tiempo hace?"),
+            Some(WeatherArgs {
+                day: Day::Today,
+                rain: false
+            })
+        );
+        assert_eq!(
+            matched("¿va a llover mañana?"),
+            Some(WeatherArgs {
+                day: Day::Tomorrow,
+                rain: true
+            })
+        );
+        assert_eq!(
+            matched("qué tiempo hará pasado mañana"),
+            Some(WeatherArgs {
+                day: Day::DayAfter,
+                rain: false
+            })
+        );
+        assert_eq!(
+            matched("¿lloverá esta mañana?"),
+            Some(WeatherArgs {
+                day: Day::Today,
+                rain: true
+            })
+        );
         assert_eq!(matched("¿cuánto tiempo falta para Navidad?"), None);
         assert_eq!(matched("hace tiempo que no te veo"), None);
         assert_eq!(matched("cuál es la temperatura de la CPU"), None);
@@ -365,13 +453,57 @@ mod tests {
     #[test]
     fn replies_are_spoken_spanish() {
         let f = forecast();
-        let today = weather_reply("Alicante", &WeatherArgs { day: Day::Today, rain: false }, &f).expect("today");
-        assert_eq!(today, "Ahora en Alicante hay 19 grados y hay algunas nubes. Hoy, máxima de 22 y mínima de 14.");
-        let rain = weather_reply("Alicante", &WeatherArgs { day: Day::Tomorrow, rain: true }, &f).expect("rain");
-        assert_eq!(rain, "Sí, es probable que llueva mañana en Alicante: la probabilidad es del 80 por ciento.");
-        let later = weather_reply("Alicante", &WeatherArgs { day: Day::DayAfter, rain: false }, &f).expect("later");
-        assert_eq!(later, "Pasado mañana en Alicante: despejado, entre menos 3 y 0 grados.");
-        let tomorrow = weather_reply("Alicante", &WeatherArgs { day: Day::Tomorrow, rain: false }, &f).expect("tomorrow");
-        assert!(tomorrow.contains("con lluvia") && tomorrow.contains("80 por ciento"), "{tomorrow}");
+        let today = weather_reply(
+            "Alicante",
+            &WeatherArgs {
+                day: Day::Today,
+                rain: false,
+            },
+            &f,
+        )
+        .expect("today");
+        assert_eq!(
+            today,
+            "Ahora en Alicante hay 19 grados y hay algunas nubes. Hoy, máxima de 22 y mínima de 14."
+        );
+        let rain = weather_reply(
+            "Alicante",
+            &WeatherArgs {
+                day: Day::Tomorrow,
+                rain: true,
+            },
+            &f,
+        )
+        .expect("rain");
+        assert_eq!(
+            rain,
+            "Sí, es probable que llueva mañana en Alicante: la probabilidad es del 80 por ciento."
+        );
+        let later = weather_reply(
+            "Alicante",
+            &WeatherArgs {
+                day: Day::DayAfter,
+                rain: false,
+            },
+            &f,
+        )
+        .expect("later");
+        assert_eq!(
+            later,
+            "Pasado mañana en Alicante: despejado, entre menos 3 y 0 grados."
+        );
+        let tomorrow = weather_reply(
+            "Alicante",
+            &WeatherArgs {
+                day: Day::Tomorrow,
+                rain: false,
+            },
+            &f,
+        )
+        .expect("tomorrow");
+        assert!(
+            tomorrow.contains("con lluvia") && tomorrow.contains("80 por ciento"),
+            "{tomorrow}"
+        );
     }
 }

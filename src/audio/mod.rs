@@ -37,7 +37,6 @@ pub enum AudioEvent {
     ListenCancelled,
 }
 
-
 pub struct AudioPipeline {
     config: AudioConfig,
 
@@ -94,7 +93,9 @@ impl AudioPipeline {
         }
         tracing::info!("Listening on request (touch)");
         self.touch = Some(touch::TouchCapture::new(self.config.sample_rate));
-        self.emit(AudioEvent::WakeWordDetected { wake_word: WakeWord::Touch });
+        self.emit(AudioEvent::WakeWordDetected {
+            wake_word: WakeWord::Touch,
+        });
     }
 
     fn poll_listen_requests(&mut self) {
@@ -174,7 +175,13 @@ impl AudioPipeline {
             }
 
             self.poll_listen_requests();
-            self.process_frames(&mut vad, engine, respeaker_vad, &frame_buf[..n], &keep_buf[..n]);
+            self.process_frames(
+                &mut vad,
+                engine,
+                respeaker_vad,
+                &frame_buf[..n],
+                &keep_buf[..n],
+            );
         }
     }
 
@@ -220,7 +227,10 @@ impl AudioPipeline {
                 touch::Step::Done(audio) => {
                     self.touch = None;
                     tracing::debug!(samples = audio.len(), "Touched command ready");
-                    self.emit(AudioEvent::UtteranceReady { wake_word: WakeWord::Touch, audio });
+                    self.emit(AudioEvent::UtteranceReady {
+                        wake_word: WakeWord::Touch,
+                        audio,
+                    });
                 }
                 touch::Step::Cancelled => {
                     self.touch = None;
@@ -366,7 +376,7 @@ mod tests {
                 wake_word_min_silence_ms: 100,
                 wake_word_detection_window_ms: 1_200,
                 capture_channel: None,
-            respeaker_vad: Default::default(),
+                respeaker_vad: Default::default(),
             },
             tx,
         );
@@ -430,7 +440,9 @@ mod tests {
         pipeline.listen_now();
         assert!(matches!(
             rx.try_recv(),
-            Ok(AudioEvent::WakeWordDetected { wake_word: WakeWord::Touch })
+            Ok(AudioEvent::WakeWordDetected {
+                wake_word: WakeWord::Touch
+            })
         ));
         // A second of silence before speaking does not end the capture.
         for _ in 0..100 {
@@ -468,7 +480,10 @@ mod tests {
         let silence = vec![0; 160];
 
         pipeline.listen_now();
-        assert!(matches!(rx.try_recv(), Ok(AudioEvent::WakeWordDetected { .. })));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(AudioEvent::WakeWordDetected { .. })
+        ));
         for _ in 0..20 {
             pipeline.process_frames(&mut vad, &mut engine, None, &silence, &silence);
         }
@@ -480,7 +495,10 @@ mod tests {
         }
         match rx.try_recv() {
             Ok(AudioEvent::UtteranceReady { audio, .. }) => {
-                assert!(audio.iter().all(|s| s.abs() <= 1_200), "recorded the quiet channel");
+                assert!(
+                    audio.iter().all(|s| s.abs() <= 1_200),
+                    "recorded the quiet channel"
+                );
                 assert_eq!(audio.iter().filter(|s| **s != 0).count(), 10 * quiet.len());
             }
             other => panic!("expected the command, got {other:?}"),
@@ -499,8 +517,14 @@ mod tests {
         pipeline.set_listen_trigger(listen_rx);
         assert!(listen_tx.send(()).is_ok() && listen_tx.send(()).is_ok());
         pipeline.poll_listen_requests();
-        assert!(matches!(rx.try_recv(), Ok(AudioEvent::WakeWordDetected { .. })));
-        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)), "two taps, one listen");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(AudioEvent::WakeWordDetected { .. })
+        ));
+        assert!(
+            matches!(rx.try_recv(), Err(TryRecvError::Empty)),
+            "two taps, one listen"
+        );
         for _ in 0..(touch::WAIT_MS / 10 + 10) {
             pipeline.process_frame(&mut vad, &mut engine, None, &silence);
         }
@@ -521,7 +545,7 @@ mod tests {
                 wake_word_min_silence_ms: 100,
                 wake_word_detection_window_ms: 1_200,
                 capture_channel: None,
-            respeaker_vad: Default::default(),
+                respeaker_vad: Default::default(),
             },
             tx,
         );

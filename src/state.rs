@@ -74,7 +74,11 @@ impl ListenTrigger {
     /// A trigger whose receiver has not been taken yet.
     pub fn new() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
-        Self { tx, rx: Mutex::new(Some(rx)), taken: AtomicBool::new(false) }
+        Self {
+            tx,
+            rx: Mutex::new(Some(rx)),
+            taken: AtomicBool::new(false),
+        }
     }
 
     /// Ask the pipeline to listen. False when no pipeline is running
@@ -222,7 +226,10 @@ mod tests {
         assert!(!trigger.request(), "nobody is listening yet");
         let receiver = trigger.take_receiver();
         assert!(receiver.is_some());
-        assert!(trigger.take_receiver().is_none(), "only one pipeline gets it");
+        assert!(
+            trigger.take_receiver().is_none(),
+            "only one pipeline gets it"
+        );
         assert!(trigger.request());
         assert!(receiver.as_ref().is_some_and(|rx| rx.try_recv().is_ok()));
         drop(receiver);

@@ -117,7 +117,8 @@ async fn speak_stream_inner(
     };
 
     // Synthesis runs ahead of playback, at most one sentence buffered.
-    let (audio_tx, mut audio_rx) = tokio::sync::mpsc::channel::<(String, anyhow::Result<Vec<u8>>)>(1);
+    let (audio_tx, mut audio_rx) =
+        tokio::sync::mpsc::channel::<(String, anyhow::Result<Vec<u8>>)>(1);
     let synth = tokio::spawn(async move {
         while let Some(sentence) = sentences.recv().await {
             let wav = if super::is_speakable(&sentence) {
@@ -294,7 +295,15 @@ async fn speak_stream_to_client_inner(
         };
         queued_ms += u64::from(timeline.duration_ms);
         let text = super::is_speakable(&sentence).then_some(sentence);
-        if client.send(ClientSpeech::Sentence { timeline, wav, text }).await.is_err() {
+        if client
+            .send(ClientSpeech::Sentence {
+                timeline,
+                wav,
+                text,
+            })
+            .await
+            .is_err()
+        {
             anyhow::bail!("web client disconnected before the reply was spoken");
         }
         if !started {
@@ -390,7 +399,10 @@ mod tests {
         let result =
             speak_stream_to_client(&state, None, sentences(&[]), &client_tx, &mut ack_rx, 7).await;
         assert!(result.is_ok(), "{result:?}");
-        assert!(matches!(client_rx.try_recv(), Ok(ClientSpeech::End { id: 7 })));
+        assert!(matches!(
+            client_rx.try_recv(),
+            Ok(ClientSpeech::End { id: 7 })
+        ));
     }
 
     /// State with default settings (chime on) unless `chime` is false;
@@ -400,7 +412,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bmo-chime-test-{}", uuid::Uuid::new_v4()));
         let store = SettingsStore::load(dir.join("settings.json"));
         if !chime {
-            let patch = SettingsPatch { confirm_chime: Some(false), ..SettingsPatch::default() };
+            let patch = SettingsPatch {
+                confirm_chime: Some(false),
+                ..SettingsPatch::default()
+            };
             store.update(&patch).await.expect("valid patch");
         }
         let state = AppState::with_tools(
@@ -421,14 +436,21 @@ mod tests {
                 .await;
         assert!(result.is_ok(), "{result:?}");
         match client_rx.try_recv() {
-            Ok(ClientSpeech::Sentence { timeline, wav, text }) => {
+            Ok(ClientSpeech::Sentence {
+                timeline,
+                wav,
+                text,
+            }) => {
                 assert_eq!(wav.as_deref(), Some(chime::wav()));
                 assert_eq!(text, None, "no subtitle for the chime");
                 assert_eq!(timeline.visemes, vec![(0, crate::lipsync::Viseme::Rest)]);
             }
             other => panic!("expected the chime, got {other:?}"),
         }
-        assert!(matches!(client_rx.try_recv(), Ok(ClientSpeech::End { id: 3 })));
+        assert!(matches!(
+            client_rx.try_recv(),
+            Ok(ClientSpeech::End { id: 3 })
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -441,7 +463,10 @@ mod tests {
             speak_stream_to_client(&state, None, sentences(&["✓"]), &client_tx, &mut ack_rx, 4)
                 .await;
         assert!(result.is_ok(), "{result:?}");
-        assert!(matches!(client_rx.try_recv(), Ok(ClientSpeech::End { id: 4 })));
+        assert!(matches!(
+            client_rx.try_recv(),
+            Ok(ClientSpeech::End { id: 4 })
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -451,9 +476,15 @@ mod tests {
         let (client_tx, client_rx) = mpsc::channel(8);
         drop(client_rx);
         let (_ack_tx, mut ack_rx) = mpsc::channel(8);
-        let result =
-            speak_stream_to_client(&state, None, sentences(&["Hola."]), &client_tx, &mut ack_rx, 1)
-                .await;
+        let result = speak_stream_to_client(
+            &state,
+            None,
+            sentences(&["Hola."]),
+            &client_tx,
+            &mut ack_rx,
+            1,
+        )
+        .await;
         assert!(result.is_err());
         assert_eq!(*state.bmo_state.read().await, BmoState::Idle);
     }

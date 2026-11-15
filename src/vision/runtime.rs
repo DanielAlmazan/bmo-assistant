@@ -81,7 +81,10 @@ fn pipeline_description(source: &str, fps: u32, camera_device: &str) -> String {
             "",
         ),
         "v4l2" => (format!("v4l2src device={camera_device}"), ""),
-        _ => ("libcamerasrc".to_string(), "videoflip video-direction=180 ! "),
+        _ => (
+            "libcamerasrc".to_string(),
+            "videoflip video-direction=180 ! ",
+        ),
     };
     format!(
         "{input} ! videorate drop-only=true ! video/x-raw,framerate={fps}/1 ! \
@@ -385,7 +388,12 @@ pub fn run(
                     // Mark what the detector took for a cat, so false
                     // positives are obvious from the Telegram photo.
                     let mut annotated = rgb.clone();
-                    draw_boxes(&mut annotated, FRAME_WIDTH as usize, FRAME_HEIGHT as usize, &selection.accepted);
+                    draw_boxes(
+                        &mut annotated,
+                        FRAME_WIDTH as usize,
+                        FRAME_HEIGHT as usize,
+                        &selection.accepted,
+                    );
                     let photo = match jpeg_encoder.encode(&annotated) {
                         Ok(photo) => photo,
                         Err(error) => {
@@ -452,7 +460,11 @@ struct CatSelection {
 
 /// Keep cats with `confidence >= min_confidence`, optionally discarding
 /// those that sit mostly inside a confidently detected person.
-fn select_cats(detections: &[Detection], min_confidence: f32, ignore_on_person: bool) -> CatSelection {
+fn select_cats(
+    detections: &[Detection],
+    min_confidence: f32,
+    ignore_on_person: bool,
+) -> CatSelection {
     let people: Vec<&Detection> = detections
         .iter()
         .filter(|d| d.class_id == PERSON_CLASS_ID && d.confidence >= PERSON_MIN_CONFIDENCE)
@@ -486,7 +498,11 @@ fn fraction_inside(inner: &Detection, outer: &Detection) -> f32 {
     let width = (inner.x_max.min(outer.x_max) - inner.x_min.max(outer.x_min)).max(0.0);
     let height = (inner.y_max.min(outer.y_max) - inner.y_min.max(outer.y_min)).max(0.0);
     let area = (inner.x_max - inner.x_min).max(0.0) * (inner.y_max - inner.y_min).max(0.0);
-    if area <= 0.0 { 0.0 } else { (width * height / area).min(1.0) }
+    if area <= 0.0 {
+        0.0
+    } else {
+        (width * height / area).min(1.0)
+    }
 }
 
 /// Draw each detection's box outline on a packed RGB frame in place.
@@ -503,7 +519,10 @@ fn draw_boxes(rgb: &mut [u8], width: usize, height: usize, boxes: &[Detection]) 
     };
     for detection in boxes {
         let (x0, x1) = (to_px(detection.x_min, width), to_px(detection.x_max, width));
-        let (y0, y1) = (to_px(detection.y_min, height), to_px(detection.y_max, height));
+        let (y0, y1) = (
+            to_px(detection.y_min, height),
+            to_px(detection.y_max, height),
+        );
         if x1 <= x0 || y1 <= y0 {
             continue;
         }
@@ -609,7 +628,12 @@ mod tests {
     fn draw_boxes_paints_outline_only() {
         let (width, height) = (20, 20);
         let mut rgb = vec![0_u8; width * height * 3];
-        draw_boxes(&mut rgb, width, height, &[det(CAT_CLASS_ID, 0.9, 0.0, 0.0, 0.95, 0.95)]);
+        draw_boxes(
+            &mut rgb,
+            width,
+            height,
+            &[det(CAT_CLASS_ID, 0.9, 0.0, 0.0, 0.95, 0.95)],
+        );
         let pixel = |x: usize, y: usize| &rgb[(y * width + x) * 3..(y * width + x) * 3 + 3];
         assert_eq!(pixel(0, 0), &ALERT_BOX_COLOR);
         assert_eq!(pixel(10, 0), &ALERT_BOX_COLOR);
@@ -619,9 +643,19 @@ mod tests {
     #[test]
     fn draw_boxes_tolerates_degenerate_input() {
         let mut rgb = vec![0_u8; 10];
-        draw_boxes(&mut rgb, 640, 640, &[det(CAT_CLASS_ID, 0.9, 0.0, 0.0, 1.0, 1.0)]);
+        draw_boxes(
+            &mut rgb,
+            640,
+            640,
+            &[det(CAT_CLASS_ID, 0.9, 0.0, 0.0, 1.0, 1.0)],
+        );
         let mut rgb = vec![0_u8; 4 * 4 * 3];
-        draw_boxes(&mut rgb, 4, 4, &[det(CAT_CLASS_ID, 0.9, 0.8, 0.8, 0.2, 0.2)]);
+        draw_boxes(
+            &mut rgb,
+            4,
+            4,
+            &[det(CAT_CLASS_ID, 0.9, 0.8, 0.8, 0.2, 0.2)],
+        );
         assert!(rgb.iter().all(|byte| *byte == 0));
     }
 
@@ -630,10 +664,15 @@ mod tests {
         for source in ["udp", "v4l2", "csi"] {
             let description = pipeline_description(source, 2, "/dev/video0");
             let rate = description.find("videorate").expect("videorate present");
-            let convert = description.find("videoconvert").expect("videoconvert present");
+            let convert = description
+                .find("videoconvert")
+                .expect("videoconvert present");
             let scale = description.find("videoscale").expect("videoscale present");
             assert!(rate < convert && rate < scale, "{source}: {description}");
-            assert!(description.contains("framerate=2/1"), "{source}: {description}");
+            assert!(
+                description.contains("framerate=2/1"),
+                "{source}: {description}"
+            );
         }
     }
 

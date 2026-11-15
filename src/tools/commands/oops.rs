@@ -106,7 +106,10 @@ mod tests {
         // split the sentence.
         for word in INTERJECTIONS {
             assert!(!word.contains(['¡', '!', '.', '?', '¿', ';']), "{word}");
-            assert_eq!(crate::tts::sentences::split_all(&exclaim(word)), [exclaim(word)]);
+            assert_eq!(
+                crate::tts::sentences::split_all(&exclaim(word)),
+                [exclaim(word)]
+            );
         }
     }
 

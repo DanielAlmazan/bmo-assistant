@@ -174,7 +174,8 @@ impl RuntimeSettings {
         }
         if self.face_sleep.enabled && self.face_sleep.start == self.face_sleep.end {
             return Err(SettingsError::Invalid(
-                "el horario nocturno de la pantalla necesita horas de inicio y fin distintas".into(),
+                "el horario nocturno de la pantalla necesita horas de inicio y fin distintas"
+                    .into(),
             ));
         }
         if self.face_screen_off_minutes > MAX_FACE_SCREEN_OFF_MINUTES {
@@ -374,7 +375,10 @@ async fn write_settings_atomically(
 ) -> Result<(), SettingsError> {
     let mut bytes = serde_json::to_vec_pretty(settings)?;
     bytes.push(b'\n');
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         tokio::fs::create_dir_all(parent).await?;
     }
     let mut tmp = path.as_os_str().to_owned();
@@ -472,9 +476,15 @@ mod tests {
         assert!(defaults.face_sleep.enabled && defaults.face_sleep.allows(t(2, 0)));
         assert!(!defaults.face_sleep.allows(t(12, 0)) || !defaults.face_sleep.enabled);
         assert!(defaults.face_subtitles);
-        let bad = RuntimeSettings { face_sleep: window(t(1, 0), t(1, 0)), ..RuntimeSettings::default() };
+        let bad = RuntimeSettings {
+            face_sleep: window(t(1, 0), t(1, 0)),
+            ..RuntimeSettings::default()
+        };
         assert!(bad.validate().is_err());
-        let bad = RuntimeSettings { face_screen_off_minutes: 999, ..RuntimeSettings::default() };
+        let bad = RuntimeSettings {
+            face_screen_off_minutes: 999,
+            ..RuntimeSettings::default()
+        };
         assert!(bad.validate().is_err());
         // Old settings files without the face fields still load.
         let old: RuntimeSettings =
@@ -507,7 +517,10 @@ mod tests {
         assert_eq!(settings.cat_min_confidence_percent, 60);
         assert!(settings.ignore_cats_on_person);
         assert_eq!(settings.alert_cooldown_minutes, 10);
-        assert!(settings.confirm_chime, "the chime is on unless switched off");
+        assert!(
+            settings.confirm_chime,
+            "the chime is on unless switched off"
+        );
     }
 
     #[test]

@@ -226,7 +226,8 @@ impl ToolRegistry {
     pub fn match_intent(&self, user_message: &str) -> Option<(Arc<dyn Tool>, String)> {
         self.names().into_iter().find_map(|name| {
             let tool = self.tools.get(name)?;
-            tool.match_intent(user_message).map(|args| (tool.clone(), args))
+            tool.match_intent(user_message)
+                .map(|args| (tool.clone(), args))
         })
     }
 

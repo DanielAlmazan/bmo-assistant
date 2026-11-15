@@ -185,7 +185,9 @@ impl MicCapture {
     /// Read up to `detect.len()` samples into both buffers (same length);
     /// returns how many were read.
     pub fn read_pair(&mut self, detect: &mut [i16], keep: &mut [i16]) -> usize {
-        let Ok(mut q) = self.buffer.lock() else { return 0 };
+        let Ok(mut q) = self.buffer.lock() else {
+            return 0;
+        };
         let n = q.len().min(detect.len()).min(keep.len());
         for (d, k) in detect.iter_mut().zip(keep.iter_mut()).take(n) {
             let [a, b] = q.pop_front().unwrap_or([0, 0]);
@@ -212,7 +214,11 @@ impl MicCapture {
 /// channel 1, its ASR beam, transcribed «Enciende la luz del salón, por
 /// favor» and «…todas las luces de la casa» correctly, while channel 0 and
 /// the average garbled them.
-pub(crate) fn downmix<T: Copy>(frame: &[T], pick: Option<usize>, convert: impl Fn(T) -> i16) -> i16 {
+pub(crate) fn downmix<T: Copy>(
+    frame: &[T],
+    pick: Option<usize>,
+    convert: impl Fn(T) -> i16,
+) -> i16 {
     if let Some(sample) = pick.and_then(|channel| frame.get(channel)) {
         return convert(*sample);
     }

@@ -79,7 +79,10 @@ impl Domotics {
             Self::Zigbee(z) => z.set_states(orders, timeout).await,
             Self::Ewelink(e) => {
                 join_all(orders.iter().map(|(name, on)| async move {
-                    (name.clone(), ewelink_set(e, name, *on).await.map_err(SetError::Failed))
+                    (
+                        name.clone(),
+                        ewelink_set(e, name, *on).await.map_err(SetError::Failed),
+                    )
                 }))
                 .await
             }
@@ -174,5 +177,7 @@ async fn ewelink_set(ewelink: &EwelinkClient, name: &str, on: bool) -> anyhow::R
         .into_iter()
         .find(|d| d.name == name)
         .ok_or_else(|| anyhow::anyhow!("eWeLink device {name} not found"))?;
-    ewelink.set_switch(&dev.id, if on { "on" } else { "off" }).await
+    ewelink
+        .set_switch(&dev.id, if on { "on" } else { "off" })
+        .await
 }

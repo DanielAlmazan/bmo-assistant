@@ -368,7 +368,11 @@ impl TelegramBot {
         // 3. Optional voice note.
         // A silent device order ("✓") gets no voice note.
         let spoken = crate::tts::spoken_text(&response);
-        let tts = if crate::tts::is_speakable(&spoken) { self.state.tts.read().await.clone() } else { None };
+        let tts = if crate::tts::is_speakable(&spoken) {
+            self.state.tts.read().await.clone()
+        } else {
+            None
+        };
         if let Some(tts) = tts.as_ref() {
             match tts.synthesize(&spoken).await {
                 Ok(wav) => {

@@ -158,7 +158,9 @@ impl AppServer {
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("no-cache"),
             ))
-            .service(ServeFile::new(std::path::Path::new(&self.config.web_dir).join(file)))
+            .service(ServeFile::new(
+                std::path::Path::new(&self.config.web_dir).join(file),
+            ))
     }
 
     pub async fn run(self) -> anyhow::Result<()> {
@@ -209,7 +211,6 @@ async fn live_playlist() -> Result<Response, StatusCode> {
     );
     Ok(response)
 }
-
 
 const WALKIE_TALKIE_MAX_SECONDS: &str = "20";
 
@@ -325,7 +326,6 @@ async fn play_walkie_talkie(
     Ok(StatusCode::NO_CONTENT)
 }
 
-
 async fn camera_stream(State(state): State<Arc<AppState>>) -> Response {
     let receiver = state.camera_frame_tx.subscribe();
     let stream = futures::stream::unfold(receiver, |mut receiver| async move {
@@ -403,11 +403,20 @@ async fn patch_settings(
     }
 }
 
-
 /// The photo of the last cat alert (JPEG), for the Pi's face.
-async fn get_cat_photo(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, StatusCode> {
-    let photo = state.last_cat_photo.read().await.clone().ok_or(StatusCode::NOT_FOUND)?;
-    Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], Bytes::copy_from_slice(&photo)))
+async fn get_cat_photo(
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let photo = state
+        .last_cat_photo
+        .read()
+        .await
+        .clone()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "image/jpeg")],
+        Bytes::copy_from_slice(&photo),
+    ))
 }
 
 /// Weather at a glance for screens (the clock on the Pi's face).
@@ -415,11 +424,17 @@ async fn get_weather(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<crate::tools::builtin::weather::Glance>, (StatusCode, String)> {
     let Some(weather) = state.weather.get() else {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, "weather is not configured".into()));
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "weather is not configured".into(),
+        ));
     };
     weather.glance().await.map(Json).map_err(|error| {
         tracing::warn!(%error, "weather glance failed");
-        (StatusCode::BAD_GATEWAY, "weather service unavailable".into())
+        (
+            StatusCode::BAD_GATEWAY,
+            "weather service unavailable".into(),
+        )
     })
 }
 
@@ -469,8 +484,10 @@ async fn list_cat_events(Query(query): Query<PageQuery>) -> Result<Json<EventPag
     let mut page = paginate_events(events, query.page);
     for event in &page.events {
         if let Some(block) = find_recording_for_event(&blocks, event.started_at) {
-            page.recording_paths.insert(event.id.clone(), block.path.clone());
-            page.recording_offsets.insert(event.id.clone(), seconds_into(block, event.started_at));
+            page.recording_paths
+                .insert(event.id.clone(), block.path.clone());
+            page.recording_offsets
+                .insert(event.id.clone(), seconds_into(block, event.started_at));
         }
     }
     Ok(Json(page))
@@ -590,7 +607,11 @@ impl ReplyOutput {
 fn client_speech_frames(speech: crate::tts::speaker::ClientSpeech) -> Vec<Message> {
     use crate::tts::speaker::ClientSpeech;
     match speech {
-        ClientSpeech::Sentence { timeline, wav, text } => {
+        ClientSpeech::Sentence {
+            timeline,
+            wav,
+            text,
+        } => {
             let event = timeline.to_client_event_json(wav.is_some(), text.as_deref());
             let mut frames = vec![Message::Text(event.into())];
             if let Some(wav) = wav {
@@ -671,7 +692,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             reply_id += 1;
             // Acks for earlier replies that timed out are stale now.
             while ack_rx.try_recv().is_ok() {}
-            answer_chat(&worker_state, request, reply_id, &tx_out, &speech_tx, &mut ack_rx).await;
+            answer_chat(
+                &worker_state,
+                request,
+                reply_id,
+                &tx_out,
+                &speech_tx,
+                &mut ack_rx,
+            )
+            .await;
         }
     });
 
@@ -704,7 +733,13 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     let failed = data.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
                     let error = data.get("error").and_then(|v| v.as_str()).unwrap_or("");
                     if failed > 0 {
-                        tracing::warn!(id, played, failed, error, "web client could not play the reply audio");
+                        tracing::warn!(
+                            id,
+                            played,
+                            failed,
+                            error,
+                            "web client could not play the reply audio"
+                        );
                     } else {
                         tracing::info!(id, played, "web client played the reply");
                     }
@@ -741,7 +776,10 @@ async fn answer_chat(
     let prepared_chat = {
         let llm = state.llm.read().await;
         llm.as_ref().map(|handle| match handle.conv.lock() {
-            Ok(conversation) => Ok((handle.engine.clone(), conversation.system_prompt().to_string())),
+            Ok(conversation) => Ok((
+                handle.engine.clone(),
+                conversation.system_prompt().to_string(),
+            )),
             Err(error) => Err(format!("conversation lock poisoned: {error}")),
         })
     };
@@ -826,16 +864,41 @@ mod tests {
     #[tokio::test]
     async fn pages_are_served_from_the_web_dir() {
         use tower::ServiceExt;
-        let config = ServerConfig { host: "127.0.0.1".into(), port: 0, web_dir: std::path::PathBuf::from("web") };
+        let config = ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            web_dir: std::path::PathBuf::from("web"),
+        };
         let server = AppServer::new(config, Arc::new(AppState::new()));
-        for (uri, marker) in [("/rutinas", "BMO · Rutinas"), ("/dispositivos", "BMO · Dispositivos"), ("/ajustes", "BMO · Ajustes"), ("/live", "BMO · Directo"), ("/review", "BMO · Grabaciones")] {
-            let request = axum::http::Request::builder().uri(uri).body(Body::empty()).expect("request");
+        for (uri, marker) in [
+            ("/rutinas", "BMO · Rutinas"),
+            ("/dispositivos", "BMO · Dispositivos"),
+            ("/ajustes", "BMO · Ajustes"),
+            ("/live", "BMO · Directo"),
+            ("/review", "BMO · Grabaciones"),
+        ] {
+            let request = axum::http::Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .expect("request");
             let response = server.router().oneshot(request).await.expect("response");
             assert_eq!(response.status(), StatusCode::OK, "{uri}");
-            assert_eq!(response.headers().get(header::CACHE_CONTROL).map(|v| v.as_bytes()), Some(&b"no-cache"[..]), "{uri}");
-            let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.expect("body");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .map(|v| v.as_bytes()),
+                Some(&b"no-cache"[..]),
+                "{uri}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .expect("body");
             let text = String::from_utf8_lossy(&body);
-            assert!(text.contains(marker) && text.contains("/theme.css") && text.contains("/nav.js"), "{uri}");
+            assert!(
+                text.contains(marker) && text.contains("/theme.css") && text.contains("/nav.js"),
+                "{uri}"
+            );
         }
     }
 
@@ -859,7 +922,9 @@ mod tests {
             text: Some("Hola".into()),
         });
         assert_eq!(frames.len(), 2);
-        let Message::Text(event) = &frames[0] else { panic!("text first") };
+        let Message::Text(event) = &frames[0] else {
+            panic!("text first")
+        };
         let event: serde_json::Value = serde_json::from_str(event.as_str()).expect("json");
         assert_eq!(event["type"], "speak_audio");
         assert_eq!(event["audio"], true);
@@ -867,7 +932,9 @@ mod tests {
         assert!(matches!(&frames[1], Message::Binary(wav) if wav.as_ref() == [1, 2, 3]));
 
         let frames = client_speech_frames(ClientSpeech::End { id: 4 });
-        let Message::Text(event) = &frames[0] else { panic!("text") };
+        let Message::Text(event) = &frames[0] else {
+            panic!("text")
+        };
         let event: serde_json::Value = serde_json::from_str(event.as_str()).expect("json");
         assert_eq!(event, serde_json::json!({"type": "speak_end", "id": 4}));
     }
@@ -994,6 +1061,9 @@ mod tests {
         };
         let cat = start + chrono::Duration::milliseconds(28 * 60_000 + 21_500);
         assert!((seconds_into(&block, cat) - (1701.5 + ARCHIVE_LAG_SECONDS)).abs() < 1e-9);
-        assert_eq!(seconds_into(&block, start - chrono::Duration::seconds(3)), ARCHIVE_LAG_SECONDS);
+        assert_eq!(
+            seconds_into(&block, start - chrono::Duration::seconds(3)),
+            ARCHIVE_LAG_SECONDS
+        );
     }
 }

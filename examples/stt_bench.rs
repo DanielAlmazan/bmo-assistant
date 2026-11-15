@@ -23,7 +23,10 @@ fn main() -> anyhow::Result<()> {
     let fast = args.next().is_some_and(|a| a == "fast");
     let mut reader = hound::WavReader::open(&wav)?;
     let spec = reader.spec();
-    anyhow::ensure!(spec.sample_rate == 16_000 && spec.channels == 1, "need 16 kHz mono");
+    anyhow::ensure!(
+        spec.sample_rate == 16_000 && spec.channels == 1,
+        "need 16 kHz mono"
+    );
     let samples: Vec<f32> = reader
         .samples::<i16>()
         .map(|s| s.map(|s| f32::from(s) / f32::from(i16::MAX)))
@@ -38,7 +41,9 @@ fn main() -> anyhow::Result<()> {
 
     // Whisper's encoder sees 50 frames per second of audio.
     let fitted = ((seconds * 50.0).ceil() as i32 + 64).min(1500);
-    let mut reused = ctx.create_state().map_err(|e| anyhow::anyhow!("state: {e}"))?;
+    let mut reused = ctx
+        .create_state()
+        .map_err(|e| anyhow::anyhow!("state: {e}"))?;
     for (label, audio_ctx, threads, reuse) in [
         ("default (30 s window), new state", 0, 4, false),
         ("default, reused state", 0, 4, true),
@@ -67,10 +72,14 @@ fn main() -> anyhow::Result<()> {
         let state = if reuse {
             &mut reused
         } else {
-            fresh = ctx.create_state().map_err(|e| anyhow::anyhow!("state: {e}"))?;
+            fresh = ctx
+                .create_state()
+                .map_err(|e| anyhow::anyhow!("state: {e}"))?;
             &mut fresh
         };
-        state.full(params, &samples).map_err(|e| anyhow::anyhow!("full: {e}"))?;
+        state
+            .full(params, &samples)
+            .map_err(|e| anyhow::anyhow!("full: {e}"))?;
         let mut text = String::new();
         for i in 0..state.full_n_segments() {
             if let Some(segment) = state.get_segment(i)
@@ -79,7 +88,11 @@ fn main() -> anyhow::Result<()> {
                 text.push_str(&t);
             }
         }
-        println!("{label:<36} ctx={audio_ctx:<4} {:>6} ms  {:?}", started.elapsed().as_millis(), text.trim());
+        println!(
+            "{label:<36} ctx={audio_ctx:<4} {:>6} ms  {:?}",
+            started.elapsed().as_millis(),
+            text.trim()
+        );
     }
     Ok(())
 }

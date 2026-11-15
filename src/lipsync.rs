@@ -230,7 +230,10 @@ impl SpeechTimeline {
                 // really fail; keep the face moving with an empty timeline.
                 tracing::warn!(%error, "lip-sync: failed to serialize timeline");
                 let audio = audio.map_or(String::new(), |audio| format!(r#","audio":{audio}"#));
-                format!(r#"{{"type":"{kind}"{audio},"duration_ms":{},"frame_ms":{FRAME_MS},"env":[],"visemes":[],"mood":"neutral"}}"#, self.duration_ms)
+                format!(
+                    r#"{{"type":"{kind}"{audio},"duration_ms":{},"frame_ms":{FRAME_MS},"env":[],"visemes":[],"mood":"neutral"}}"#,
+                    self.duration_ms
+                )
             }
         }
     }
@@ -246,10 +249,12 @@ impl Envelope {
     fn from_wav(wav: &[u8]) -> anyhow::Result<Self> {
         let mut reader = hound::WavReader::new(std::io::Cursor::new(wav))?;
         let spec = reader.spec();
-        anyhow::ensure!(spec.sample_rate > 0 && spec.channels > 0, "invalid WAV header");
-        let per_frame = (spec.sample_rate as usize * spec.channels as usize * FRAME_MS as usize
-            / 1000)
-            .max(1);
+        anyhow::ensure!(
+            spec.sample_rate > 0 && spec.channels > 0,
+            "invalid WAV header"
+        );
+        let per_frame =
+            (spec.sample_rate as usize * spec.channels as usize * FRAME_MS as usize / 1000).max(1);
 
         let mut rms = Vec::new();
         let mut acc = 0.0f64;
@@ -382,7 +387,11 @@ fn align(phrases: &[Vec<Unit>], segments: &[Segment]) -> Vec<(u32, Viseme)> {
 fn group_phrases(phrases: &[Vec<Unit>], segments: &[Segment]) -> Vec<Vec<Unit>> {
     let weight = |phrase: &Vec<Unit>| phrase.iter().map(|unit| unit.weight).sum::<f32>();
     let total_weight: f32 = phrases.iter().map(weight).sum::<f32>().max(f32::EPSILON);
-    let total_voiced = segments.iter().map(|segment| segment.len()).sum::<u32>().max(1) as f32;
+    let total_voiced = segments
+        .iter()
+        .map(|segment| segment.len())
+        .sum::<u32>()
+        .max(1) as f32;
 
     // Cumulative weight share at the end of each phrase except the last.
     let mut boundary_share = Vec::with_capacity(phrases.len());
@@ -449,7 +458,10 @@ fn distribute(units: &[Unit], segments: &[Segment], keys: &mut Vec<(u32, Viseme)
         if index > 0 {
             // Resume whatever unit was active when the gap began.
             if let Some(&(_, active)) = out.iter().rev().find(|(_, v)| *v != Viseme::Rest) {
-                if timed.get(next).is_none_or(|(time, _)| *time > segment.start) {
+                if timed
+                    .get(next)
+                    .is_none_or(|(time, _)| *time > segment.start)
+                {
                     out.push((segment.start, active));
                 }
             }
@@ -474,7 +486,9 @@ fn voiced_offset_to_time(offset: u32, segments: &[Segment]) -> u32 {
         }
         cumulative += segment.len();
     }
-    segments.last().map_or(0, |segment| segment.end.saturating_sub(1))
+    segments
+        .last()
+        .map_or(0, |segment| segment.end.saturating_sub(1))
 }
 
 fn dedupe(keys: Vec<(u32, Viseme)>) -> Vec<(u32, Viseme)> {
@@ -495,7 +509,14 @@ fn mood_of(text: &str) -> Mood {
         return Mood::Curious;
     }
     const HAPPY: [&str; 8] = [
-        "jaja", "jeje", "genial", "estupendo", "¡", "!", "perfecto", "hola",
+        "jaja",
+        "jeje",
+        "genial",
+        "estupendo",
+        "¡",
+        "!",
+        "perfecto",
+        "hola",
     ];
     if HAPPY.iter().any(|marker| lower.contains(marker)) {
         Mood::Happy
@@ -529,11 +550,9 @@ fn spanish_phrases(text: &str) -> Vec<Vec<Unit>> {
     let chars: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
     let mut phrases: Vec<Vec<Unit>> = Vec::new();
     let mut current: Vec<Unit> = Vec::new();
-    let push = |current: &mut Vec<Unit>, viseme: Viseme, weight: f32| {
-        match current.last_mut() {
-            Some(last) if last.viseme == viseme => last.weight += weight,
-            _ => current.push(Unit { viseme, weight }),
-        }
+    let push = |current: &mut Vec<Unit>, viseme: Viseme, weight: f32| match current.last_mut() {
+        Some(last) if last.viseme == viseme => last.weight += weight,
+        _ => current.push(Unit { viseme, weight }),
     };
 
     let mut i = 0usize;
@@ -657,10 +676,12 @@ mod tests {
     #[test]
     fn spoken_events_carry_the_sentence_for_subtitles() {
         let timeline = SpeechTimeline::from_text("¿Qué tal?");
-        let plain: serde_json::Value = serde_json::from_str(&timeline.to_event_json()).unwrap_or_default();
+        let plain: serde_json::Value =
+            serde_json::from_str(&timeline.to_event_json()).unwrap_or_default();
         assert!(plain.get("text").is_none());
         let spoken: serde_json::Value =
-            serde_json::from_str(&timeline.to_spoken_event_json("¿Qué tal?")).unwrap_or_default();
+            serde_json::from_str(&timeline.to_spoken_event_json("¿Qué tal?"))
+                .unwrap_or_default();
         assert_eq!(spoken["type"], "speak");
         assert_eq!(spoken["text"], "¿Qué tal?");
         assert!(spoken["visemes"].is_array());
@@ -669,12 +690,30 @@ mod tests {
     #[test]
     fn spanish_digraphs_and_silent_letters() {
         assert_eq!(visemes("hola"), vec![Viseme::O, Viseme::L, Viseme::A]);
-        assert_eq!(visemes("queso"), vec![Viseme::K, Viseme::E, Viseme::S, Viseme::O]);
-        assert_eq!(visemes("chulo"), vec![Viseme::Ch, Viseme::U, Viseme::L, Viseme::O]);
-        assert_eq!(visemes("guiso"), vec![Viseme::K, Viseme::I, Viseme::S, Viseme::O]);
-        assert_eq!(visemes("cielo"), vec![Viseme::S, Viseme::I, Viseme::E, Viseme::L, Viseme::O]);
-        assert_eq!(visemes("perro"), vec![Viseme::Mbp, Viseme::E, Viseme::L, Viseme::O]);
-        assert_eq!(visemes("llave"), vec![Viseme::Ch, Viseme::A, Viseme::Mbp, Viseme::E]);
+        assert_eq!(
+            visemes("queso"),
+            vec![Viseme::K, Viseme::E, Viseme::S, Viseme::O]
+        );
+        assert_eq!(
+            visemes("chulo"),
+            vec![Viseme::Ch, Viseme::U, Viseme::L, Viseme::O]
+        );
+        assert_eq!(
+            visemes("guiso"),
+            vec![Viseme::K, Viseme::I, Viseme::S, Viseme::O]
+        );
+        assert_eq!(
+            visemes("cielo"),
+            vec![Viseme::S, Viseme::I, Viseme::E, Viseme::L, Viseme::O]
+        );
+        assert_eq!(
+            visemes("perro"),
+            vec![Viseme::Mbp, Viseme::E, Viseme::L, Viseme::O]
+        );
+        assert_eq!(
+            visemes("llave"),
+            vec![Viseme::Ch, Viseme::A, Viseme::Mbp, Viseme::E]
+        );
     }
 
     #[test]
@@ -683,7 +722,11 @@ mod tests {
         let phrases = spanish_phrases("Está aquí, ñandú.");
         assert_eq!(phrases.len(), 2);
         let first = &phrases[0];
-        assert!(first.iter().any(|unit| unit.viseme == Viseme::A && unit.weight > 1.0));
+        assert!(
+            first
+                .iter()
+                .any(|unit| unit.viseme == Viseme::A && unit.weight > 1.0)
+        );
     }
 
     #[test]

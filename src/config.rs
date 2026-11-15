@@ -9,7 +9,10 @@ use std::path::PathBuf;
 /// fails with `HAILO_OUT_OF_PHYSICAL_DEVICES`. The Hailo-10H shares the
 /// device across processes with its round-robin scheduler and needs no
 /// HailoRT service for it.
-#[cfg_attr(not(any(feature = "hailo-vision", feature = "hailo-llm")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "hailo-vision", feature = "hailo-llm")),
+    allow(dead_code)
+)]
 pub const HAILO_VDEVICE_GROUP: &str = "SHARED";
 
 #[derive(Clone, Debug, Deserialize)]

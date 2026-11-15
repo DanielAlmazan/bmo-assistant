@@ -252,7 +252,10 @@ mod tests {
         let a = greeting_reply("hola", 0).expect("greeting");
         let b = greeting_reply("hola", 1).expect("greeting");
         assert_ne!(a, b);
-        assert_eq!(greeting_reply("hola", GREETING_REPLIES.len() as u64), Some(a));
+        assert_eq!(
+            greeting_reply("hola", GREETING_REPLIES.len() as u64),
+            Some(a)
+        );
         assert!(greeting_reply("cuéntame un chiste", 0).is_none());
     }
 }

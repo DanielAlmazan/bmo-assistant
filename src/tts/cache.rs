@@ -47,7 +47,11 @@ pub struct PhraseCache {
 /// the audio, so they do not change the key; punctuation does ("¡Hola!"
 /// is said differently from "hola").
 pub fn phrase_key(text: &str) -> String {
-    let canonical = text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let canonical = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
     // FNV-1a, 64 bit. Not cryptographic; collisions among a few thousand
     // phrases are vanishingly unlikely (~1e-11).
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -62,10 +66,20 @@ pub fn phrase_key(text: &str) -> String {
 pub fn voice_dir_name(voice: &str) -> String {
     let name: String = voice
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(120)
         .collect();
-    if name.is_empty() || name.chars().all(|c| c == '.') { "voz".to_string() } else { name }
+    if name.is_empty() || name.chars().all(|c| c == '.') {
+        "voz".to_string()
+    } else {
+        name
+    }
 }
 
 /// Whether `bytes` looks like a WAV file (so an error page is never cached).
@@ -77,17 +91,25 @@ impl PhraseCache {
     /// Cache rooted at `root` (one sub-folder per voice), holding at most
     /// `max_bytes` of audio.
     pub fn new(root: impl Into<PathBuf>, max_bytes: u64) -> Self {
-        Self { root: root.into(), max_bytes, index: std::sync::Mutex::new(Index::default()) }
+        Self {
+            root: root.into(),
+            max_bytes,
+            index: std::sync::Mutex::new(Index::default()),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Index> {
         // A panic while holding the lock leaves the index usable: it only
         // holds sizes and timestamps.
-        self.index.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.index
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn path(&self, voice: &str, key: &str) -> PathBuf {
-        self.root.join(voice_dir_name(voice)).join(format!("{key}.wav"))
+        self.root
+            .join(voice_dir_name(voice))
+            .join(format!("{key}.wav"))
     }
 
     /// Make `voice` the current one: index its folder and delete the
@@ -104,9 +126,18 @@ impl PhraseCache {
         if !removed.is_empty() {
             tracing::info!(voice, removed = ?removed, "TTS cache: removed phrases of other voices");
         }
-        tracing::info!(voice, phrases = entries.len(), bytes = total, "TTS cache ready");
+        tracing::info!(
+            voice,
+            phrases = entries.len(),
+            bytes = total,
+            "TTS cache ready"
+        );
         let mut index = self.lock();
-        *index = Index { voice: Some(voice.to_string()), entries, total };
+        *index = Index {
+            voice: Some(voice.to_string()),
+            entries,
+            total,
+        };
         Ok(())
     }
 
@@ -132,7 +163,11 @@ impl PhraseCache {
                 // The file's mtime is the "last used" time after a restart.
                 let touch = path.clone();
                 tokio::task::spawn_blocking(move || {
-                    if let Err(error) = std::fs::File::options().write(true).open(&touch).and_then(|f| f.set_modified(now)) {
+                    if let Err(error) = std::fs::File::options()
+                        .write(true)
+                        .open(&touch)
+                        .and_then(|f| f.set_modified(now))
+                    {
                         tracing::debug!(%error, "TTS cache: could not update a phrase's mtime");
                     }
                 });
@@ -171,7 +206,13 @@ impl PhraseCache {
 
         let evict = {
             let mut index = self.lock();
-            if let Some(old) = index.entries.insert(key, Entry { bytes, used: SystemTime::now() }) {
+            if let Some(old) = index.entries.insert(
+                key,
+                Entry {
+                    bytes,
+                    used: SystemTime::now(),
+                },
+            ) {
                 index.total = index.total.saturating_sub(old.bytes);
             }
             index.total += bytes;
@@ -205,7 +246,8 @@ fn take_oldest_over(index: &mut Index, max: u64) -> Vec<String> {
     if index.total <= max {
         return Vec::new();
     }
-    let mut by_age: Vec<(String, Entry)> = index.entries.iter().map(|(k, e)| (k.clone(), *e)).collect();
+    let mut by_age: Vec<(String, Entry)> =
+        index.entries.iter().map(|(k, e)| (k.clone(), *e)).collect();
     by_age.sort_by_key(|(_, e)| e.used);
     let mut evicted = Vec::new();
     for (key, entry) in by_age {
@@ -220,7 +262,10 @@ fn take_oldest_over(index: &mut Index, max: u64) -> Vec<String> {
 }
 
 /// Index `root/<dir_name>` and delete every other folder under `root`.
-fn scan(root: &Path, dir_name: &str) -> std::io::Result<(HashMap<String, Entry>, u64, Vec<String>)> {
+fn scan(
+    root: &Path,
+    dir_name: &str,
+) -> std::io::Result<(HashMap<String, Entry>, u64, Vec<String>)> {
     std::fs::create_dir_all(root.join(dir_name))?;
     let mut removed = Vec::new();
     for item in std::fs::read_dir(root)? {
@@ -236,7 +281,11 @@ fn scan(root: &Path, dir_name: &str) -> std::io::Result<(HashMap<String, Entry>,
     for item in std::fs::read_dir(root.join(dir_name))? {
         let item = item?;
         let path = item.path();
-        let Some(key) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".wav")) else {
+        let Some(key) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".wav"))
+        else {
             // Leftover `.wav.tmp` from an interrupted write.
             if let Err(error) = std::fs::remove_file(&path) {
                 tracing::debug!(%error, path = %path.display(), "TTS cache: could not remove a stray file");
@@ -246,7 +295,13 @@ fn scan(root: &Path, dir_name: &str) -> std::io::Result<(HashMap<String, Entry>,
         let metadata = item.metadata()?;
         let used = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         total += metadata.len();
-        entries.insert(key.to_string(), Entry { bytes: metadata.len(), used });
+        entries.insert(
+            key.to_string(),
+            Entry {
+                bytes: metadata.len(),
+                used,
+            },
+        );
     }
     Ok((entries, total, removed))
 }
@@ -263,10 +318,16 @@ mod tests {
 
     #[test]
     fn keys_ignore_case_and_spacing_but_not_punctuation() {
-        assert_eq!(phrase_key("He encendido  la Entrada."), phrase_key(" he encendido la entrada. "));
+        assert_eq!(
+            phrase_key("He encendido  la Entrada."),
+            phrase_key(" he encendido la entrada. ")
+        );
         assert_ne!(phrase_key("¡Hola!"), phrase_key("hola"));
         assert_eq!(phrase_key("x").len(), 16);
-        assert_eq!(voice_dir_name("es_MX-ald-medium 63/1"), "es_MX-ald-medium_63_1");
+        assert_eq!(
+            voice_dir_name("es_MX-ald-medium 63/1"),
+            "es_MX-ald-medium_63_1"
+        );
         assert_eq!(voice_dir_name(".."), "voz");
         assert!(!looks_like_wav(b"{\"error\":\"x\"}"));
     }
@@ -279,7 +340,10 @@ mod tests {
         cache.use_voice("piper-a").await.expect("voice");
         assert_eq!(cache.get("piper-a", "Hola.").await, None);
         cache.put("piper-a", "Hola.", &wav(100)).await.expect("put");
-        cache.put("piper-a", "Adiós.", &wav(100)).await.expect("put");
+        cache
+            .put("piper-a", "Adiós.", &wav(100))
+            .await
+            .expect("put");
         assert_eq!(cache.get("piper-a", "hola.").await, Some(wav(100)));
         // Not a WAV, or another voice: ignored.
         cache.put("piper-a", "Error.", b"oops").await.expect("put");
@@ -288,7 +352,10 @@ mod tests {
 
         // "Hola." was used last, so "Adiós." goes first.
         std::thread::sleep(std::time::Duration::from_millis(5));
-        cache.put("piper-a", "Tercera.", &wav(100)).await.expect("put");
+        cache
+            .put("piper-a", "Tercera.", &wav(100))
+            .await
+            .expect("put");
         assert!(cache.contains("piper-a", "Hola."));
         assert!(!cache.contains("piper-a", "Adiós."));
         assert_eq!(cache.stats(), (2, 200));

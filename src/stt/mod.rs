@@ -58,7 +58,11 @@ pub fn strip_non_speech(text: &str) -> String {
         }
     }
     let cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    if cleaned.chars().any(char::is_alphanumeric) { cleaned } else { String::new() }
+    if cleaned.chars().any(char::is_alphanumeric) {
+        cleaned
+    } else {
+        String::new()
+    }
 }
 
 /// Convert i16 audio samples to f32 normalized [-1, 1].
@@ -87,7 +91,10 @@ mod tests {
         assert_eq!(strip_non_speech("[música]"), "");
         assert_eq!(strip_non_speech(" [RISA] (aplausos) "), "");
         assert_eq!(strip_non_speech("*música* ..."), "");
-        assert_eq!(strip_non_speech("[música] Enciende la luz del salón."), "Enciende la luz del salón.");
+        assert_eq!(
+            strip_non_speech("[música] Enciende la luz del salón."),
+            "Enciende la luz del salón."
+        );
         assert_eq!(strip_non_speech("¿Qué hora es?"), "¿Qué hora es?");
     }
 

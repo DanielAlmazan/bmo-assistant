@@ -108,7 +108,9 @@ impl Orchestrator {
                     })
                     .await
                     .unwrap_or_else(|error| {
-                        Err(stt::SttError::TranscriptionFailed(format!("STT task failed: {error}")))
+                        Err(stt::SttError::TranscriptionFailed(format!(
+                            "STT task failed: {error}"
+                        )))
                     });
                     let text = match transcription {
                         Ok(t) if t.is_empty() => {
@@ -153,7 +155,10 @@ impl Orchestrator {
                                 "Lo siento, no he podido procesar eso.".to_string()
                             }
                             Ok(r) => {
-                                tracing::info!("LLM: \"{}\"", r.chars().take(100).collect::<String>());
+                                tracing::info!(
+                                    "LLM: \"{}\"",
+                                    r.chars().take(100).collect::<String>()
+                                );
                                 r
                             }
                             Err(e) => {

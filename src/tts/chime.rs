@@ -63,9 +63,15 @@ fn render() -> Vec<u8> {
     for (offset, sample) in samples.iter_mut().rev().take(fade).enumerate() {
         *sample *= offset as f32 / fade as f32;
     }
-    let peak = samples.iter().fold(0f32, |max, sample| max.max(sample.abs()));
+    let peak = samples
+        .iter()
+        .fold(0f32, |max, sample| max.max(sample.abs()));
     let gain = if peak > 0.0 { PEAK / peak } else { 0.0 };
-    encode(samples.iter().map(|sample| (sample * gain * f32::from(i16::MAX)) as i16))
+    encode(
+        samples
+            .iter()
+            .map(|sample| (sample * gain * f32::from(i16::MAX)) as i16),
+    )
 }
 
 /// Triangle wave in `[-1, 1]` for a phase given in cycles.

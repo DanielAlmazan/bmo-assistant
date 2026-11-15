@@ -35,7 +35,11 @@ pub fn is_speakable(text: &str) -> bool {
 /// [`commands::run`](crate::tools::commands::run)).
 pub fn spoken_text(text: &str) -> String {
     let ack = crate::tools::commands::SILENT_ACK;
-    text.trim_start().strip_prefix(ack).unwrap_or(text).trim().to_string()
+    text.trim_start()
+        .strip_prefix(ack)
+        .unwrap_or(text)
+        .trim()
+        .to_string()
 }
 
 #[derive(Debug, Default)]
@@ -78,7 +82,9 @@ impl TtsClient {
     pub async fn voice_id(&self) -> Option<String> {
         let cache = self.cache.as_ref()?;
         let mut voice = self.voice.lock().await;
-        let fresh = voice.checked.is_some_and(|at| at.elapsed() < VOICE_CHECK_INTERVAL);
+        let fresh = voice
+            .checked
+            .is_some_and(|at| at.elapsed() < VOICE_CHECK_INTERVAL);
         if !fresh {
             voice.checked = Some(Instant::now());
             match self.read_voice_id().await {
@@ -194,7 +200,10 @@ mod tests {
         assert!(is_speakable("He encendido la luz."));
         assert!(!is_speakable("✓"));
         assert!(!is_speakable("  ¡! "));
-        assert_eq!(spoken_text("✓ ¡Porras! No sé lo que es «x»."), "¡Porras! No sé lo que es «x».");
+        assert_eq!(
+            spoken_text("✓ ¡Porras! No sé lo que es «x»."),
+            "¡Porras! No sé lo que es «x»."
+        );
         assert_eq!(spoken_text("✓"), "");
         assert_eq!(spoken_text("Hola."), "Hola.");
     }
@@ -205,7 +214,12 @@ mod tests {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = calls.clone();
         let app = axum::Router::new()
-            .route("/health", get(move || async move { axum::Json(serde_json::json!({"model_loaded": true, "voice_id": voice})) }))
+            .route(
+                "/health",
+                get(move || async move {
+                    axum::Json(serde_json::json!({"model_loaded": true, "voice_id": voice}))
+                }),
+            )
             .route(
                 "/tts",
                 post(move || {
@@ -218,7 +232,9 @@ mod tests {
                     }
                 }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         tokio::spawn(async move { axum::serve(listener, app).await });
         (url, calls)
@@ -229,10 +245,21 @@ mod tests {
         let (url, calls) = fake_sidecar("piper-test").await;
         let dir = std::env::temp_dir().join(format!("bmo-tts-client-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let client = TtsClient::new(TtsConfig { sidecar_url: url, cache_dir: dir.clone(), ..TtsConfig::default() });
+        let client = TtsClient::new(TtsConfig {
+            sidecar_url: url,
+            cache_dir: dir.clone(),
+            ..TtsConfig::default()
+        });
         assert!(!client.is_cached("He encendido la entrada.").await);
-        let first = client.synthesize("He encendido la entrada.").await.expect("synth");
-        let second = client.clone().synthesize("he encendido  la entrada.").await.expect("cached");
+        let first = client
+            .synthesize("He encendido la entrada.")
+            .await
+            .expect("synth");
+        let second = client
+            .clone()
+            .synthesize("he encendido  la entrada.")
+            .await
+            .expect("cached");
         assert_eq!(first, second);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(client.is_cached("He encendido la entrada.").await);
