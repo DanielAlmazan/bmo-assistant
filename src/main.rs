@@ -17,6 +17,7 @@ mod telegram;
 mod tools;
 mod tts;
 mod vision;
+mod volume;
 
 use config::AppConfig;
 use state::AppState;

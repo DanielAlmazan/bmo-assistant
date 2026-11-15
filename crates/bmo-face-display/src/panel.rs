@@ -1,7 +1,8 @@
 //! Quick panel (swipe down): routines, lights by room and a few settings,
 //! as big buttons. Routines and lights are sent to BMO as chat orders, so
 //! they go through the same resolver, chime and problem replies as voice;
-//! settings are patched through `/api/settings`.
+//! settings are patched through `/api/settings`, and the volume slider
+//! sets the system volume through `/api/volume`.
 
 use bmo_face::Color;
 use serde_json::Value;
@@ -22,6 +23,14 @@ const ON: Color = Color::hex(0x3BB4A5);
 const OFF: Color = Color::hex(0x55615B);
 const TEXT: Color = Color::hex(0xFFFFFF);
 const TITLE: Color = Color::hex(0xC9E4C3);
+const KNOB: Color = Color::hex(0xFFFFFF);
+
+/// Volume slider track, view units: left end, right end, centre line.
+const SLIDER_X0: f64 = 985.0;
+const SLIDER_X1: f64 = 1210.0;
+const SLIDER_Y: f64 = 585.0;
+/// How far above/below the track a press still grabs the slider.
+const SLIDER_GRAB: f64 = 50.0;
 
 /// A toggle in the «Ajustes» column.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,11 +52,14 @@ pub struct PanelData {
     pub rooms: Vec<String>,
     /// Settings toggles.
     pub toggles: Vec<Toggle>,
+    /// System volume `0..=1`, `None` when it could not be read.
+    pub volume: Option<f64>,
 }
 
 impl PanelData {
-    /// Build from the two API replies.
-    pub fn from_api(catalog: &Value, settings: &Value) -> Self {
+    /// Build from the API replies (`volume` is `GET /api/volume`, if it
+    /// answered).
+    pub fn from_api(catalog: &Value, settings: &Value, volume: Option<&Value>) -> Self {
         let catalog = &catalog["catalog"];
         let scenes = catalog["scenes"]
             .as_array()
@@ -101,6 +113,9 @@ impl PanelData {
                 toggle("confirm_chime", "Sonido «tilín»"),
                 toggle("face_subtitles", "Subtítulos"),
             ],
+            volume: volume
+                .and_then(|v| v.get("volume")?.as_f64())
+                .map(|v| v.clamp(0.0, 1.0)),
         }
     }
 }
@@ -158,6 +173,36 @@ impl Panel {
     pub fn set_message(&mut self, message: impl Into<String>, now: f64) {
         self.message = Some(message.into());
         self.last_touch = now;
+    }
+
+    /// Whether a press at view `(x, y)` grabs the volume slider.
+    pub fn on_slider(&self, x: f64, y: f64) -> bool {
+        self.data.as_ref().is_some_and(|d| d.volume.is_some())
+            && (SLIDER_X0 - 30.0..=SLIDER_X1 + 30.0).contains(&x)
+            && (y - SLIDER_Y).abs() <= SLIDER_GRAB
+    }
+
+    /// Move the slider to view `x`; returns the new level (`0..=1`, in
+    /// steps of 1 %).
+    pub fn slide_volume(&mut self, x: f64, now: f64) -> Option<f64> {
+        self.last_touch = now;
+        let data = self.data.as_mut()?;
+        let level = ((x - SLIDER_X0) / (SLIDER_X1 - SLIDER_X0)).clamp(0.0, 1.0);
+        let level = (level * 100.0).round() / 100.0;
+        data.volume = Some(level);
+        Some(level)
+    }
+
+    /// The slider's level, if the volume is known.
+    pub fn volume(&self) -> Option<f64> {
+        self.data.as_ref()?.volume
+    }
+
+    /// Keep `level` on the slider (fresh data arrived mid-slide).
+    pub fn hold_volume(&mut self, level: f64) {
+        if let Some(data) = self.data.as_mut() {
+            data.volume = Some(level);
+        }
     }
 
     /// Restart the idle timer (it has just finished opening).
@@ -265,6 +310,10 @@ impl Panel {
                 );
             }
         }
+        let volume = self.data.as_ref().and_then(|d| d.volume);
+        if let Some(level) = volume {
+            draw_slider(painter, level);
+        }
         let Some(text) = text else { return };
         let px = |size: f64| (size * view.scale) as f32;
         let pixmap = painter.pixmap_mut();
@@ -285,6 +334,11 @@ impl Panel {
             let (cx, y) = view.to_px(b.x + b.w / 2.0, b.y + b.h / 2.0 + size * 0.36);
             text.draw_centered(pixmap, &label, px(size), cx, y, TEXT);
         }
+        if let Some(level) = volume {
+            let label = format!("Volumen {} %", (level * 100.0).round());
+            let (cx, y) = view.to_px((SLIDER_X0 + SLIDER_X1) / 2.0, 535.0);
+            text.draw_centered(pixmap, &label, px(28.0), cx, y, TITLE);
+        }
         let status = match (&self.data, &self.message) {
             (None, _) => Some("Cargando…"),
             (_, Some(message)) => Some(message.as_str()),
@@ -298,6 +352,31 @@ impl Panel {
             let (cx, y) = view.to_px(640.0, 690.0);
             text.draw_centered(pixmap, &label, px(30.0), cx, y, TITLE);
         }
+    }
+}
+
+/// The volume track, filled up to `level`, with a round knob.
+fn draw_slider(painter: &mut Painter, level: f64) {
+    let transform = painter.view().transform();
+    let pixmap = painter.pixmap_mut();
+    let (h, r) = (16.0, 8.0);
+    let knob_x = SLIDER_X0 + (SLIDER_X1 - SLIDER_X0) * level;
+    for (x0, x1, color) in [(SLIDER_X0, SLIDER_X1, OFF), (SLIDER_X0, knob_x, ON)] {
+        if x1 - x0 < 1.0 {
+            continue;
+        }
+        if let Some(path) = rounded(x0, SLIDER_Y - h / 2.0, x1 - x0, h, r) {
+            pixmap.fill_path(
+                &path,
+                &solid(color, 1.0),
+                FillRule::Winding,
+                transform,
+                None,
+            );
+        }
+    }
+    if let Some(knob) = PathBuilder::from_circle(knob_x as f32, SLIDER_Y as f32, 26.0) {
+        pixmap.fill_path(&knob, &solid(KNOB, 1.0), FillRule::Winding, transform, None);
     }
 }
 
@@ -354,7 +433,8 @@ mod tests {
         }});
         let settings =
             serde_json::json!({"settings": {"cat_detection": true, "cat_alerts": false}});
-        PanelData::from_api(&catalog, &settings)
+        let volume = serde_json::json!({"volume": 0.23, "muted": false});
+        PanelData::from_api(&catalog, &settings, Some(&volume))
     }
 
     #[test]
@@ -382,6 +462,23 @@ mod tests {
         );
         assert_eq!(p.tap(5.0, 5.0, 6.0), Action::Close);
         assert_eq!(p.deadline(), 6.0 + PANEL_IDLE_MS);
+    }
+
+    #[test]
+    fn the_volume_slider_follows_the_finger() {
+        let mut p = Panel::open(0.0);
+        assert!(!p.on_slider(1100.0, SLIDER_Y), "no data yet");
+        p.set_data(data());
+        assert_eq!(p.data.as_ref().and_then(|d| d.volume), Some(0.23));
+        assert!(p.on_slider(1100.0, SLIDER_Y + 30.0));
+        assert!(!p.on_slider(1100.0, 300.0), "the toggles are above");
+        assert_eq!(p.slide_volume(SLIDER_X0 - 40.0, 1.0), Some(0.0));
+        assert_eq!(p.slide_volume(SLIDER_X1 + 40.0, 2.0), Some(1.0));
+        let middle = (SLIDER_X0 + SLIDER_X1) / 2.0;
+        assert_eq!(p.slide_volume(middle, 3.0), Some(0.5));
+        assert_eq!(p.deadline(), 3.0 + PANEL_IDLE_MS);
+        let none = PanelData::from_api(&serde_json::json!({}), &serde_json::json!({}), None);
+        assert_eq!(none.volume, None);
     }
 
     #[test]

@@ -284,7 +284,11 @@ mod tests {
         }});
         let settings = serde_json::json!({"settings": {"cat_detection": true, "cat_alerts": true, "confirm_chime": false, "face_subtitles": true}});
         let mut p = panel::Panel::open(0.0);
-        p.set_data(panel::PanelData::from_api(&catalog, &settings));
+        p.set_data(panel::PanelData::from_api(
+            &catalog,
+            &settings,
+            Some(&serde_json::json!({"volume": 0.23})),
+        ));
         p.set_message("He encendido las luces del pasillo.", 0.0);
         painter.paint(&face_after(&|_| {}));
         p.draw(&mut painter, Some(&mut text));

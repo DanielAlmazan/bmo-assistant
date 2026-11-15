@@ -178,6 +178,28 @@ async fn speak_stream_inner(
     }
 }
 
+/// Play the confirmation chime on the Pi speaker so a new volume level can
+/// be heard. Returns `false` (nothing played) when BMO or a walkie-talkie
+/// message is already using the speaker. The face is left alone: this is
+/// a test tone, not BMO talking.
+pub async fn play_volume_preview(state: &AppState) -> anyhow::Result<bool> {
+    let Ok(_speaker) = state.speaker_lock.try_lock() else {
+        return Ok(false);
+    };
+    let audio_path = write_cache_wav("volume_preview", chime::wav()).await?;
+    let mut player = tokio::process::Command::new("pw-play")
+        .arg(&audio_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let status = tokio::time::timeout(PLAYBACK_GRACE, player.wait())
+        .await
+        .map_err(|_| anyhow::anyhow!("pw-play did not finish the volume chime"))??;
+    anyhow::ensure!(status.success(), "pw-play failed: {status}");
+    Ok(true)
+}
+
 /// Play one WAV with `pw-play`, publishing its timeline (and `subtitle`,
 /// the sentence said, if any) as it starts, and wait for it to finish
 /// (killing a stuck player after the audio length plus [`PLAYBACK_GRACE`]).

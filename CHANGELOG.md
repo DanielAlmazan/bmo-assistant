@@ -1,5 +1,28 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-15 — Volumen del sistema desde la pantalla de BMO (rama `feature/cara-rust`)
+
+Hasta ahora no había forma de cambiar el volumen desde la pantalla de BMO.
+
+- **Panel rápido** (deslizar hacia abajo): deslizador «Volumen» bajo los
+  interruptores de «Ajustes». Sigue al dedo, o se puede tocar en un punto
+  concreto, y se aplica al levantarlo. Si no se puede leer el volumen, el
+  deslizador no aparece.
+- **Web:** en `/ajustes`, sección «Voz», el mismo deslizador a todo el
+  ancho (con el porcentaje encima), para cambiarlo desde el móvil.
+- **Servidor:** `GET`/`PUT /api/volume` (`src/volume.rs`). Lee y cambia
+  con `wpctl` la salida por defecto de PipeWire (el HDMI, por donde habla
+  BMO), entre 0 y 100 %. Al subirlo quita el silencio.
+- Al soltar el deslizador (en la pantalla o en la web) suena el «tilín» de
+  confirmación con el volumen nuevo (`PUT /api/volume` con
+  `"preview": true`). Suena siempre, aunque el ajuste «Sonido de
+  confirmación» esté apagado. Se salta si BMO está hablando, y la cara no
+  se mueve.
+
+Probado: tests del deslizador y de cómo se lee `wpctl`, imagen renderizada
+del panel y de `/ajustes` en el móvil, y la API en la Pi sin cambiar el
+volumen. Falta probarlo con el dedo y oír el «tilín» (no se probó de noche).
+
 ## 2026-11-14 — Toques en los ojos y en la boca de BMO (rama `feature/cara-rust`)
 
 Con el estilo de Hora de Aventuras y en la biblioteca compartida

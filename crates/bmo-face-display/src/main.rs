@@ -16,6 +16,9 @@
 //!   lights, settings). Drag left: live camera. The screen follows the
 //!   finger and finishes opening past a threshold (see `slide`); dragging
 //!   back, or a tap, closes it.
+//! - In the quick panel, the «Volumen» slider sets the system volume
+//!   (`/api/volume`) when the finger lifts, and the confirmation chime
+//!   plays at the new level.
 //! - Drag right across the face: a pat (BMO is happy).
 //! - Hold still 2.5 s: menu with «Ir al escritorio» (clean exit; the
 //!   service only restarts after failures) and «Cancelar».
@@ -138,6 +141,8 @@ struct App {
     cat: Option<(Arc<Pixmap>, f64)>,
     /// The sheet in motion (following the finger or settling), if any.
     slide: Option<Slide>,
+    /// Contact holding the panel's volume slider, if any.
+    volume_drag: Option<u64>,
     last_draw: f64,
     /// Set when the window could not be opened, so the process exits with
     /// an error and systemd retries (a clean exit means "go to desktop").
@@ -205,10 +210,16 @@ impl App {
         self.api.spawn(&self.proxy, |api| {
             let catalog = api.get_json("/api/catalog");
             let settings = api.get_json("/api/settings");
+            let volume = api
+                .get_json("/api/volume")
+                .inspect_err(|error| tracing::warn!(%error, "could not read the volume"))
+                .ok();
             match (catalog, settings) {
-                (Ok(catalog), Ok(settings)) => {
-                    Some(Event::PanelLoaded(PanelData::from_api(&catalog, &settings)))
-                }
+                (Ok(catalog), Ok(settings)) => Some(Event::PanelLoaded(PanelData::from_api(
+                    &catalog,
+                    &settings,
+                    volume.as_ref(),
+                ))),
                 (Err(error), _) | (_, Err(error)) => {
                     tracing::warn!(%error, "could not load the panel");
                     Some(Event::PanelResult("No he podido cargar el panel".into()))
@@ -254,12 +265,46 @@ impl App {
         let (x, y) = self.to_view(position);
         let now = self.now();
         self.gestures.press(id, x, y, now);
+        if let Overlay::Panel(panel) = &mut self.overlay
+            && self.slide.is_none()
+            && self.screen == Screen::Awake
+            && panel.on_slider(x, y)
+        {
+            panel.slide_volume(x, now);
+            self.volume_drag = Some(id);
+        }
         self.redraw();
+    }
+
+    /// The finger left the volume slider: apply the level it was left at.
+    fn set_volume(&mut self) {
+        let Overlay::Panel(panel) = &self.overlay else {
+            return;
+        };
+        let Some(level) = panel.volume() else { return };
+        self.api.spawn(&self.proxy, move |api| {
+            let body = serde_json::json!({ "volume": level, "preview": true });
+            match api.send_json("PUT", "/api/volume", &body) {
+                Ok(_) => None,
+                Err(error) => {
+                    tracing::warn!(%error, "could not set the volume");
+                    Some(Event::PanelResult("No he podido cambiar el volumen".into()))
+                }
+            }
+        });
     }
 
     fn moved(&mut self, id: u64, position: PhysicalPosition<f64>) {
         let (x, y) = self.to_view(position);
         self.gestures.moved(id, x, y);
+        if self.volume_drag == Some(id) {
+            let now = self.now();
+            if let Overlay::Panel(panel) = &mut self.overlay {
+                panel.slide_volume(x, now);
+            }
+            self.redraw();
+            return;
+        }
         if let Some(drag) = self.gestures.drag() {
             self.on_drag(&drag);
         }
@@ -341,6 +386,16 @@ impl App {
         let now = self.now();
         let drag = self.gestures.drag();
         let gesture = self.gestures.release(id, x, y, now);
+        if self.volume_drag == Some(id) {
+            self.volume_drag = None;
+            if let Overlay::Panel(panel) = &mut self.overlay {
+                panel.slide_volume(x, now);
+            }
+            self.set_volume();
+            self.night.poke(now);
+            self.redraw();
+            return;
+        }
         if let (Some(slide), Some(drag)) = (self.slide.as_mut(), drag)
             && slide.is_dragging()
         {
@@ -725,7 +780,12 @@ impl ApplicationHandler<Event> for App {
             }
             Event::PanelLoaded(data) => {
                 if let Overlay::Panel(panel) = &mut self.overlay {
+                    // Keep the level under a finger that is still sliding.
+                    let held = self.volume_drag.and(panel.volume());
                     panel.set_data(data);
+                    if let Some(level) = held {
+                        panel.hold_volume(level);
+                    }
                 }
             }
             Event::PanelResult(message) => {
@@ -879,6 +939,7 @@ fn main() -> anyhow::Result<()> {
         weather: None,
         cat: None,
         slide: None,
+        volume_drag: None,
         last_draw: 0.0,
         failed: None,
     };

@@ -114,6 +114,7 @@ impl AppServer {
             .route("/api/state", get(get_state))
             .route("/api/settings", get(get_settings).patch(patch_settings))
             .route("/api/weather", get(get_weather))
+            .route("/api/volume", get(get_volume).put(put_volume))
             .route("/api/cat-photo", get(get_cat_photo))
             .route("/api/recordings", get(list_recordings))
             .route("/api/cat-events", get(list_cat_events))
@@ -436,6 +437,62 @@ async fn get_weather(
             "weather service unavailable".into(),
         )
     })
+}
+
+/// Body of `PUT /api/volume`.
+#[derive(Debug, Deserialize)]
+struct VolumeRequest {
+    /// New level, `0..=1`.
+    volume: f32,
+    /// Play the confirmation chime afterwards, so the level can be heard
+    /// (sliders ask for it when the finger lifts).
+    #[serde(default)]
+    preview: bool,
+}
+
+fn volume_error(error: crate::volume::VolumeError) -> (StatusCode, String) {
+    match error {
+        crate::volume::VolumeError::OutOfRange => (StatusCode::BAD_REQUEST, error.to_string()),
+        other => {
+            tracing::warn!(error = %other, "system volume unavailable");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "system volume unavailable".into(),
+            )
+        }
+    }
+}
+
+/// System output volume (the speaker BMO talks through).
+async fn get_volume() -> Result<Json<crate::volume::Volume>, (StatusCode, String)> {
+    crate::volume::get().await.map(Json).map_err(volume_error)
+}
+
+/// Set the system output volume; replies with the new level. With
+/// `preview`, the chime then plays on the Pi speaker (in the background,
+/// skipped if BMO is talking).
+async fn put_volume(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<VolumeRequest>,
+) -> Result<Json<crate::volume::Volume>, (StatusCode, String)> {
+    let volume = crate::volume::set(request.volume)
+        .await
+        .map_err(volume_error)?;
+    tracing::info!(
+        volume = volume.volume,
+        preview = request.preview,
+        "system volume changed"
+    );
+    if request.preview {
+        tokio::spawn(async move {
+            match crate::tts::speaker::play_volume_preview(&state).await {
+                Ok(true) => {}
+                Ok(false) => tracing::debug!("volume chime skipped: the speaker is busy"),
+                Err(error) => tracing::warn!(%error, "could not play the volume chime"),
+            }
+        });
+    }
+    Ok(Json(volume))
 }
 
 async fn get_state(State(s): State<Arc<AppState>>) -> impl IntoResponse {
