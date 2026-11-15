@@ -1,10 +1,15 @@
 mod audio;
 mod config;
 mod domotics;
+mod lipsync;
 mod llm;
 mod orchestrator;
 mod recording;
+mod routines;
 mod server;
+// Alert gating and detection thresholds are only consumed by the vision
+// runtime; builds without `hailo-vision` still need the store for the UI.
+#[cfg_attr(not(feature = "hailo-vision"), allow(dead_code))]
 mod settings;
 mod state;
 mod stt;
@@ -12,6 +17,7 @@ mod telegram;
 mod tools;
 mod tts;
 mod vision;
+mod volume;
 
 use config::AppConfig;
 use state::AppState;
@@ -44,8 +50,34 @@ async fn main() -> anyhow::Result<()> {
     // here. With no tools registered the dispatch path is identical to
     // the pre-tools behaviour — so it's safe to register more tools
     // without touching call sites.
+    // Command tools resolve text deterministically (see `tools::commands`)
+    // and share the domotics slot that is filled once MQTT is up.
+    let settings_store = Arc::new(settings::SettingsStore::load_default());
+    let catalog_store = Arc::new(crate::tools::commands::CatalogStore::load_default());
+    let domotics_slot: crate::tools::commands::DomoticsSlot =
+        Arc::new(tokio::sync::RwLock::new(None));
     let mut tools_builder = crate::tools::ToolRegistry::new();
     tools_builder.register(Arc::new(crate::tools::builtin::get_time::GetTime));
+    // Replies said on the Pi's speaker whoever asked (see `routines`).
+    let (pi_voice, pi_voice_queue) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tools_builder.register(Arc::new(
+        crate::tools::builtin::domotics::ControlDevice::new(domotics_slot.clone())
+            .with_pi_voice(pi_voice.clone()),
+    ));
+    tools_builder.register(Arc::new(
+        crate::tools::builtin::domotics::DeviceStatus::new(domotics_slot.clone()),
+    ));
+    tools_builder.register(Arc::new(
+        crate::tools::builtin::bmo_settings::BmoSettings::new(settings_store.clone()),
+    ));
+    let weather = Arc::new(crate::tools::builtin::weather::GetWeather::new(
+        config.weather.clone(),
+    ));
+    tools_builder.register(weather.clone());
+    tools_builder.set_context_source(crate::tools::commands::ContextSource {
+        catalog: catalog_store.clone(),
+        domotics: domotics_slot.clone(),
+    });
     let tools_registry: Arc<crate::tools::ToolRegistry> = Arc::new(tools_builder);
     // Surface the active tool set at boot so it's obvious from logs which
     // capabilities are wired. Updated every time a tool is registered.
@@ -56,8 +88,15 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // User-editable feature toggles, persisted under `data/`.
-    let settings_store = Arc::new(settings::SettingsStore::load_default());
-    let app_state = Arc::new(AppState::with_tools(tools_registry, settings_store.clone()));
+    let app_state = Arc::new(AppState::with_parts(
+        tools_registry,
+        settings_store.clone(),
+        catalog_store,
+        domotics_slot,
+    ));
+    if app_state.weather.set(weather).is_err() {
+        tracing::warn!("weather handle was already set");
+    }
 
     // ── STT engine ──────────────────────────────────────────────────────
     let stt: Arc<dyn stt::SpeechToTextEngine> = {
@@ -138,6 +177,26 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    // Warm the engine up in the background so the first chat after a
+    // restart is not slowed by model loading. A chat that arrives meanwhile
+    // waits on the engine mutex, which is no slower than loading it itself.
+    {
+        let engine = llm.clone();
+        tokio::task::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            let result = match engine.lock() {
+                Ok(mut eng) => eng.warm_up(),
+                Err(_) => Err(llm::LlmError::InferenceFailed("LLM mutex poisoned".into())),
+            };
+            match result {
+                Ok(()) => tracing::info!("LLM warmed up in {:?}", started.elapsed()),
+                Err(error) => {
+                    tracing::warn!(%error, "LLM warm-up failed; first chat will be slower")
+                }
+            }
+        });
+    }
+
     // Share LLM with web UI chat
     let conv = llm::ConversationManager::new(config.llm.system_prompt.clone());
     *app_state.llm.write().await = Some(state::LlmHandle {
@@ -146,15 +205,28 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // ── TTS client ──────────────────────────────────────────────────────
+    // One client, cloned: clones share the phrase cache and its index.
     let tts = tts::TtsClient::new(config.tts.clone());
-    let tts_for_state = tts::TtsClient::new(config.tts.clone());
-    *app_state.tts.write().await = Some(tts_for_state);
+    *app_state.tts.write().await = Some(tts.clone());
+    // Fill the phrase cache with predictable replies while BMO is idle.
+    let _prewarm = tts::prewarm::spawn(app_state.clone());
 
     // ── Domotics: Zigbee2MQTT (Dongle-E) + eWeLink (ZB Bridge-U) ─────
     let _domotics = build_domotics(&config.mqtt).await;
     if let Some(ref d) = _domotics {
         *app_state.domotics.write().await = Some(std::sync::Arc::new(d.clone()));
     }
+    // Routines that run by themselves (time of day, device changes).
+    routines::spawn_pi_voice(
+        app_state.clone(),
+        config
+            .audio
+            .output_device
+            .clone()
+            .unwrap_or_else(|| "hdmi_stereo".to_string()),
+        pi_voice_queue,
+    );
+    routines::spawn(app_state.clone(), pi_voice);
     let server = server::AppServer::new(config.server.clone(), app_state.clone());
     let telegram = telegram::TelegramBot::new(app_state.clone());
 
@@ -180,9 +252,25 @@ async fn main() -> anyhow::Result<()> {
         });
         let telegram_token = config.telegram.bot_token.clone();
         let alert_settings = settings_store.subscribe();
+        // Every cat alert also reaches the face on the Pi's screen.
+        let (telegram_alert_tx, telegram_alert_rx) = tokio::sync::mpsc::channel(8);
+        let face_state = app_state.clone();
+        tokio::spawn(async move {
+            let mut alert_rx = alert_rx;
+            while let Some(alert) = alert_rx.recv().await {
+                face_state.show_cat(alert.jpeg.clone()).await;
+                if let Err(error) = telegram_alert_tx.try_send(alert) {
+                    tracing::warn!(%error, "cat alert not forwarded to Telegram");
+                }
+            }
+        });
         let cat_alert_task = tokio::spawn(async move {
-            telegram::alerts::run_cat_alert_notifier(telegram_token, alert_rx, alert_settings)
-                .await;
+            telegram::alerts::run_cat_alert_notifier(
+                telegram_token,
+                telegram_alert_rx,
+                alert_settings,
+            )
+            .await;
         });
         (Some(vision_task), Some(cat_alert_task))
     } else {
@@ -240,9 +328,12 @@ async fn build_domotics(mqtt_config: &crate::config::MqttConfig) -> Option<domot
     // ── Zigbee2MQTT (local) ────────────────────────────────────────
     let mut zigbee =
         domotics::ZigbeeClient::new(&mqtt_config.host, mqtt_config.port, &mqtt_config.client_id);
-    if let Err(e) = zigbee.connect().await {
-        tracing::warn!("zigbee2mqtt: {e}");
-    } else {
+    let zigbee_connected = zigbee
+        .connect()
+        .await
+        .map_err(|e| tracing::warn!("zigbee2mqtt: {e}"))
+        .is_ok();
+    if zigbee_connected {
         tracing::info!(
             "zigbee2mqtt: connected to {}:{}",
             mqtt_config.host,
@@ -279,12 +370,10 @@ async fn build_domotics(mqtt_config: &crate::config::MqttConfig) -> Option<domot
         None
     };
 
+    // Devices are discovered from MQTT messages after connecting, so the
+    // list is still empty here: keep Zigbee whenever the broker answered.
     domotics::Domotics::new(
-        if zigbee.devices.read().await.is_empty() {
-            None
-        } else {
-            Some((*zigbee).clone())
-        },
+        zigbee_connected.then(|| (*zigbee).clone()),
         ewelink.map(|a| (*a).clone()),
     )
 }

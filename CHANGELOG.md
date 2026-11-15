@@ -1,5 +1,1227 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-15 — Volumen del sistema desde la pantalla de BMO (rama `feature/cara-rust`)
+
+Hasta ahora no había forma de cambiar el volumen desde la pantalla de BMO.
+
+- **Panel rápido** (deslizar hacia abajo): deslizador «Volumen» bajo los
+  interruptores de «Ajustes». Sigue al dedo, o se puede tocar en un punto
+  concreto, y se aplica al levantarlo. Si no se puede leer el volumen, el
+  deslizador no aparece.
+- **Web:** en `/ajustes`, sección «Voz», el mismo deslizador a todo el
+  ancho (con el porcentaje encima), para cambiarlo desde el móvil.
+- **Servidor:** `GET`/`PUT /api/volume` (`src/volume.rs`). Lee y cambia
+  con `wpctl` la salida por defecto de PipeWire (el HDMI, por donde habla
+  BMO), entre 0 y 100 %. Al subirlo quita el silencio.
+- Al soltar el deslizador (en la pantalla o en la web) suena el «tilín» de
+  confirmación con el volumen nuevo (`PUT /api/volume` con
+  `"preview": true`). Suena siempre, aunque el ajuste «Sonido de
+  confirmación» esté apagado. Se salta si BMO está hablando, y la cara no
+  se mueve.
+
+Probado: tests del deslizador y de cómo se lee `wpctl`, imagen renderizada
+del panel y de `/ajustes` en el móvil, y la API en la Pi sin cambiar el
+volumen. Falta probarlo con el dedo y oír el «tilín» (no se probó de noche).
+
+## 2026-11-14 — Toques en los ojos y en la boca de BMO (rama `feature/cara-rust`)
+
+Con el estilo de Hora de Aventuras y en la biblioteca compartida
+(`Face::poke`), así que funciona igual en la pantalla de la Pi y en la web:
+
+- **Tocar un ojo:** guiña solo ese ojo («>» el izquierdo, «<» el derecho)
+  y pone cara molesta: cejas cruzadas, el otro ojo entornado, boca torcida
+  y la cabeza un poco ladeada. Dura 1,1 s.
+- **Tocar la boca:** aprieta la boca con fuerza. Cierra los dos ojos
+  («> <»), cruza las cejas y deja los labios en una línea ondulada. Dura
+  1,3 s.
+- No hace caso de los toques mientras habla, duerme o está sin conexión.
+- En la Pi, tocar el resto de la cara sigue sirviendo para hablarle. En la
+  web, el doble toque sigue abriendo el chat.
+- `web/bmo-face.wasm` recompilado (función nueva `bmo_poke`).
+
+Probado: tests del modelo (solo se cierra el ojo tocado; con la boca, dos
+ojos cerrados y labios apretados; nada mientras habla), imágenes renderizadas
+de la Pi y la página web de prueba. Falta probarlo con el dedo.
+
+## 2026-11-14 — «Ir al vídeo» salta al momento del gato (rama `feature/cara-rust`)
+
+Antes «Ir al vídeo» abría el bloque de una hora desde el principio. Ahora
+empieza unos 2 s antes de que aparezca el gato.
+
+- **Servidor:** `/api/cat-events` devuelve `recording_offsets`, los
+  segundos dentro del bloque en los que aparece cada evento
+  (`seconds_into`).
+- **Página `/review`:** el botón lleva `data-offset`. Al cargar los
+  metadatos del vídeo, el reproductor salta a ese punto menos 2 s
+  (`LEAD_SECONDS`). El servidor ya admitía saltos (`Range`, respuesta 206).
+- **Calibrado (`ARCHIVE_LAG_SECONDS = 4`):**
+  - La grabadora pone nombre a cada MP4 al abrirlo, con fotogramas ya en
+    cola en ffmpeg, así que el vídeo va unos segundos por detrás del
+    nombre. Además, el detector confirma al gato cuando ya está en el
+    plano.
+  - Medido con fotogramas de cinco eventos: el gato aparecía 2–6,5 s
+    después del cálculo directo (mediana 4,5 s).
+  - Con la corrección, la reproducción empieza 0–4,5 s antes del gato,
+    unos 2,5 s lo normal.
+
+**Probado en la Pi:** Firefox contra el servidor real. Pulsando «Ir al
+vídeo» el reproductor se coloca en el segundo 3488,3 de un bloque de
+3599,5 s, 2 s antes del punto calibrado (3490,3).
+
+Si un día se cambia la grabadora (`scripts/bmo_camera_recorder.sh`), hay que
+volver a medir el desfase.
+
+## 2026-11-14 — La web usa la misma cara en Rust (WebAssembly) y el menú cambia de icono (rama `feature/cara-rust`)
+
+### Cara en la web
+La página principal ya no calcula la cara en JavaScript. Usa la misma
+biblioteca `bmo-face` que la pantalla de la Pi, compilada a WebAssembly.
+Cambias la cara en un sitio y cambia en los dos.
+
+- **`crates/bmo-face-wasm`:** interfaz mínima hecha a mano, sin
+  wasm-bindgen ni herramientas extra. Entran números y sale la escena en
+  JSON por la memoria lineal. Ocupa ~80 KB y se sirve como
+  `web/bmo-face.wasm`.
+- **`web/face.js`:** solo carga el WASM, le pasa los eventos y pinta cada
+  escena en el SVG reutilizando los elementos. La API es la misma
+  (`setState`, `speak`, `demo`) y añade `react`, `setSleeping` y
+  `subtitle`.
+- **La web gana:**
+  - Subtítulos: los eventos `speak_audio` del móvil llevan ahora el texto
+    de cada frase, y también se muestran los `heard`.
+  - Reacciones: tocar un ojo para que se queje y arrastrar a la derecha
+    para que se ponga contento.
+- **El primer fotograma** se pinta en cuanto carga el WASM, sin esperar al
+  siguiente refresco de pantalla.
+- **Paridad:** la cara JS original queda congelada en
+  `crates/bmo-face/tests/golden/face-legacy.js` y los tests siguen
+  comparando contra ella.
+
+### Menú
+- El botón del menú pasa a ser una hamburguesa (☰).
+- La cara de BMO es ahora el icono de «Chat» en el menú y sigue siendo el
+  logo de la cabecera.
+- «Ajustes» se describe como «Gatos, avisos y pantalla».
+
+### Probado
+- Node: exportaciones del WASM, escena válida y memoria alineada.
+- Firefox en la Pi:
+  - La página real pinta la cara sin errores.
+  - Una página de prueba muestra reposo, hablando con subtítulo, contento
+    y pensando, en tamaño escritorio y móvil.
+  - El menú abierto con la cara en «Chat».
+- Un cliente web recibe el texto de cada frase en `speak_audio`.
+
+Falta probarlo en tu móvil. El modo captura de Firefox no ejecuta
+`requestAnimationFrame`, así que la animación continua solo se ha visto en
+la página de prueba, que la simula con temporizadores.
+
+## 2026-11-14 — Pantallas que siguen al dedo y cámara arreglada (rama `feature/cara-rust`)
+
+### Cámara
+Al deslizar a la izquierda se quedaba en «Conectando con la cámara…». Los
+fotogramas de la cámara son JPEG codificados en RGB (marcador Adobe), no
+en el YCbCr habitual, y zune-jpeg no sabe pasarlos directamente a RGBA.
+Fallaba cada fotograma y el error solo salía en modo debug.
+
+Ahora se decodifica a RGB y se añade el alfa a mano, y el fallo sale en el
+log como aviso. Comprobado con un fotograma real de la Pi (640×640). La
+foto de las alertas de gato usa la misma cámara, así que tenía el mismo
+problema.
+
+### Transiciones progresivas (`slide.rs`)
+El reloj, el panel y la cámara entran desde su borde siguiendo el dedo:
+
+| Pantalla | Entra por | Se abre | Se cierra |
+|---|---|---|---|
+| Cámara | la derecha | arrastrando a la izquierda | arrastrando a la derecha |
+| Reloj | abajo | arrastrando hacia arriba | arrastrando hacia abajo |
+| Panel | arriba | arrastrando hacia abajo | arrastrando hacia arriba |
+
+- El eje del arrastre se fija al salir del círculo de tolerancia (30
+  unidades), así que un arrastre diagonal no cambia de pantalla a mitad.
+- Al soltar:
+  - Si se ve el **35 %** o más, termina de abrirse.
+  - Un gesto rápido (menos de 350 ms) basta con un **8 %**.
+  - Si no, vuelve atrás con una animación corta. Al cerrar, lo mismo a
+    la inversa.
+- Un toque o el tiempo de espera también la cierran deslizándola.
+- La caricia pasa a ser arrastrar **hacia la derecha** sobre la cara,
+  porque hacia la izquierda ahora sale la cámara.
+- El contenido de la pantalla se prepara en cuanto empieza el arrastre
+  (tiempo, panel, conexión a la cámara). Si se suelta antes de tiempo, se
+  descarta.
+
+Probado: tests del eje, el seguimiento, los umbrales y el gesto rápido, más
+imágenes a medio camino. Falta probarlo con el dedo.
+
+## 2026-11-14 — La pantalla de BMO: subtítulos, reacciones, reloj, panel, cámara, gatos y modo noche (rama `feature/cara-rust`)
+
+Todo funciona en la cara nativa de la Pi (`bmo-face-display`).
+
+| Gesto | Qué hace |
+|---|---|
+| Tocar | Escucha («tocar para hablar») |
+| Tocar un ojo | Se queja |
+| Caricia (trazo lento) | Se pone contento |
+| Deslizar arriba | Reloj y tiempo |
+| Deslizar abajo | Panel rápido |
+| Deslizar a la izquierda | Cámara en directo |
+| Mantener pulsado | Menú para ir al escritorio |
+
+Un toque, o deslizar a la derecha, cierra lo que esté abierto.
+
+### Subtítulos
+- Mientras BMO habla, la frase sale abajo, en dos líneas como máximo, con
+  «…» si no cabe.
+- Al escucharte, muestra un momento lo que ha entendido Whisper.
+- El servidor añade `text` al evento `speak`
+  (`SpeechTimeline::to_spoken_event_json`) y publica `heard` tras la
+  transcripción.
+
+### Reacciones y modo dormido (`bmo-face`)
+- `Face::react`: molesto (1,2 s), contento (2,2 s) y sorprendido (4 s).
+- `Face::set_sleeping`: ojos cerrados y «z Z Z», sin parpadeos ni
+  miradas.
+- Viven en la biblioteca compartida, así que la web las tendrá en la fase 2.
+
+### Reloj y tiempo (deslizar arriba)
+- Hora grande, fecha en español y el tiempo de `[weather]`, durante 6 s.
+- Usa el nuevo `GET /api/weather` (`GetWeather::glance`), con la misma
+  caché de 10 min que la herramienta.
+
+### Panel rápido (deslizar abajo)
+- **Rutinas activas** del catálogo.
+- **Luces:** «Todas» y cada estancia con luces, con botones «Encender» y
+  «Apagar».
+- **Interruptores:** detectar gatos, avisos de gatos, «tilín» y subtítulos.
+- Rutinas y luces se mandan a BMO como órdenes de chat («Activa Buenas
+  noches», «Enciende las luces del pasillo»). Pasan por el mismo resolvedor
+  y se oyen por el altavoz, con el «tilín» o el aviso de problema. La
+  respuesta aparece abajo.
+- Los interruptores usan `PATCH /api/settings`.
+- Se cierra solo a los 15 s sin tocarlo.
+
+### Gatos
+- Cuando la cámara detecta un gato (y los avisos están activos), BMO pone
+  cara de sorpresa y enseña la foto 6 s.
+- La foto se guarda en `AppState.last_cat_photo` y se sirve en
+  `GET /api/cat-photo`. La cara la recibe con un evento `cat`.
+- Deslizando a la izquierda, la cámara en directo (`/api/camera.mjpeg`,
+  decodificada con zune-jpeg a 8 fps como máximo). Al salir se corta.
+
+### Modo noche
+Ajustes nuevos en `/ajustes` → «Pantalla de BMO», guardados en
+`data/settings.json`:
+- `face_sleep`: por defecto de 23:30 a 7:30.
+- `face_screen_off_minutes`: por defecto 10.
+- `face_subtitles`.
+
+Comportamiento:
+- En esa franja BMO duerme y, pasados esos minutos, la pantalla se queda
+  en negro.
+- Un toque solo lo despierta 3 minutos, igual que si habla.
+- Los gatos no lo despiertan.
+- Cada cambio en los ajustes se avisa a la cara al momento (evento
+  `settings`).
+
+### Memoria
+- Antes de este cambio la cara ocupaba unos 9 MB.
+- Con `fontdue` subía a 29 MB, porque procesaba de golpe los ~6 000 glifos
+  de DejaVu.
+- Con `ab_glyph`, que lee cada letra al usarla, más una caché: **~11 MB**.
+
+### Probado en la Pi
+- `/api/weather` → «23° · Está parcialmente nuboso · máx 25° · mín 14°».
+- Subtítulos con «¿Qué tiempo hace hoy?» y «¿Qué hora es?».
+- Modo noche, con una franja que incluía la hora actual y apagado a 1 min:
+  dormido con «z», pantalla negra al minuto y despierto al restaurar la
+  franja de 23:30 a 7:30.
+- Las órdenes del panel las resuelve bien la prueba en seco.
+- Panel, reloj y reacciones se han comprobado con imágenes renderizadas
+  (test ignorado `preview_screens`).
+
+Falta: todo lo que requiere el dedo (gestos, panel, cámara) y un gato
+real. El menú de Telegram `/ajustes` aún no tiene los ajustes de la
+pantalla.
+
+## 2026-11-14 — Tocar la cara para hablar, Whisper 6× más rápido y mejor canal del micrófono (rama `feature/cara-rust`)
+
+### Tocar para hablar
+
+Con BMO en reposo, tocar su cara en la pantalla de la Pi hace que escuche por
+el ReSpeaker, como si hubiera oído «Bimo». Mientras no haya palabra de
+activación, es la única forma de hablarle por el micrófono de la Pi.
+
+Recorrido:
+1. La pantalla envía `{"action":"listen"}` por `/ws`.
+2. El servidor solo lo acepta si BMO está en reposo.
+3. `AppState.listen` (`ListenTrigger`) lo pasa al hilo de audio por un
+   canal de std.
+4. `AudioPipeline::listen_now` usa su propia detección
+   (`src/audio/touch.rs`), porque al tocar ya sabemos que vas a hablar:
+   - Mide el ruido de la sala en los primeros 200 ms. Si ya estás
+     hablando, el valor se limita para no tomar tu voz por ruido.
+   - Empieza a grabar cuando la voz supera claramente ese ruido (×3,
+     mínimo 0,015) durante 30 ms, y guarda los 500 ms anteriores.
+   - Termina tras 700 ms de silencio, o a los 8 s como máximo.
+   - Si en 6 s nadie habla, vuelve a reposo
+     (`AudioEvent::ListenCancelled`).
+
+El detector de voz general (umbral fijo 0,05 durante 100 ms) cortaba el
+principio de la frase o no la detectaba.
+
+### Whisper
+
+La transcripción tardaba **15–17 s** en la Pi para cualquier frase corta,
+porque Whisper siempre procesa una ventana de 30 s. Para clips de menos de
+~28 s, ahora el codificador se ajusta a la duración real (`audio_ctx`).
+
+Medido con `ggml-small` en la Pi (`examples/stt_bench.rs`):
+
+| Frase (voz de Piper) | Antes | Ahora | Texto |
+|---|---|---|---|
+| «Enciende la luz del salón, por favor» (3,4 s) | 15,3 s | 2,2–2,9 s | igual |
+| «¿Qué tiempo va a hacer mañana en Madrid?» (2,5 s) | 16,3 s | 2,0–2,7 s | igual |
+
+Además:
+- Whisper se ejecuta en `spawn_blocking` y ya no bloquea un hilo de tokio.
+- Las transcripciones que solo son ruido («[música]», «[RISA]») cuentan como
+  «nada dicho» (`stt::strip_non_speech`). Antes BMO respondía a «[música]».
+- Las notas de voz cortas de Telegram también van más rápido.
+
+### Canal del micrófono
+
+El ReSpeaker XVF3800 manda dos señales procesadas distintas, no izquierda y
+derecha, y antes se promediaban. Con tres frases reproducidas en la
+habitación:
+
+| Señal | Resultado |
+|---|---|
+| Canal 1 (haz para reconocimiento) | «Enciende la luz del salón, por favor.» / «para todas las luces de la casa.» |
+| Canal 0 | «¿Qué siente la nuce del salón?» / «…las procesas de la casa.» |
+| Media | «¿Qué siente la luz del salón?» / «…las noces de la casa.» |
+
+El canal 1 llega unas 3 veces más bajo y a tirones, así que la captura
+separa ahora dos señales (`capture::downmix`):
+- La **media** detecta la voz.
+- El **canal elegido** va a la palabra de activación y a Whisper.
+
+Se configura con `[audio] capture_channel = 1`; sin esa línea todo usa la
+media, como antes.
+
+### Probado en la Pi
+
+Sin tocar la pantalla: envié la misma orden que manda la cara y reproduje
+frases sintetizadas por el altavoz HDMI.
+- La cara pasa por escucha → pensando → hablando.
+- «Apaga todas las luces de la casa» → «para todas las luces de la casa».
+- «Enciende la luz del salón, por favor» → «Siente la luz del salón, por
+  favor».
+- Whisper tarda 2,5–5 s, según la carga de la Pi.
+
+Falta probarlo con voz humana real y el dedo en la pantalla. La voz de
+Piper a través del altavoz no es una buena referencia: limpia, también
+falla en frases cortas como «¿Qué hora es?».
+
+## 2026-11-14 — Cara de la Pi: responde al tacto y deja salir al escritorio (rama `feature/cara-rust`)
+
+- **Tocar la cara:** BMO parpadea, como señal de que nota el toque.
+- **Mantener pulsado 2,5 s:** aparece un anillo de progreso y después un menú
+  con «Ir al escritorio» y «Cancelar». Se cierra solo a los 10 s.
+- **«Ir al escritorio»** cierra la cara limpiamente. El servicio pasa a
+  `Restart=on-failure`: tras una salida limpia se queda parado, pero si el
+  programa falla, o no puede abrir la ventana porque el escritorio aún no ha
+  arrancado, se reinicia como antes.
+- **Para volver:** icono «BMO · Cara» en el escritorio y en el menú de
+  aplicaciones (`deploy/desktop/`). Arranca `bmo-face.service`.
+
+Detalles:
+- labwc convierte los toques de esta pantalla en eventos de ratón
+  (`mouseEmulation` en `rc.xml`), así que el programa escucha ratón y toques.
+- El reconocedor de gestos (`gesture.rs`) es lógica pura con tests y ya
+  distingue toque, pulsación larga, deslizar y caricia, para las siguientes
+  tarjetas.
+- Los textos se dibujan con fontdue y DejaVu Sans Bold (cambiable con
+  `BMO_FACE_FONT`).
+
+Probado en la Pi:
+- Tras `kill -9`, systemd la reinicia.
+- Parada, el icono del escritorio la vuelve a abrir.
+- El menú se ha comprobado con una imagen renderizada.
+
+Falta que el dueño lo pruebe con el dedo en la pantalla.
+
+## 2026-11-14 — Cara de BMO en Rust en la pantalla de la Pi (rama `feature/cara-rust`)
+
+La pantalla HDMI de la Pi (7", 800×450) ya muestra la cara de BMO a pantalla
+completa. Lo hace un programa nativo en Rust, sin navegador: ocupa **~9 MB de
+RAM**, frente a los 200–300 MB que gastaría un navegador en kiosko. El
+escritorio sigue debajo, sin cambios.
+
+La lógica de la cara es ahora una biblioteca compartida, para que la web
+pueda usar la misma más adelante (WebAssembly):
+- **`crates/bmo-face`** (Rust puro, sin dependencias): poses por estado, las
+  12 bocas por visema, parpadeos, mirada, suavizado, humor, puntos de
+  «pensando» y el muestreo del lip-sync. Es una copia exacta de
+  `web/face.js` y devuelve una «escena» de formas en 1280×720 que cada
+  pantalla pinta a su manera.
+- **Tests de paridad**: `tests/golden/golden.js` ejecuta en Node las
+  funciones reales de `face.js` y guarda los resultados en
+  `tests/fixtures/face_js.json`. Rust debe sacar exactamente los mismos
+  trazos SVG para cada boca, pose, ojo y ceja. Si cambias `face.js`, hay
+  que regenerar el fichero (el comando está en `tests/parity.rs`).
+- **`crates/bmo-face-display`**: ventana Wayland a pantalla completa
+  (winit + softbuffer) pintada por CPU con tiny-skia.
+  - Escucha `/ws` como un cliente web más y sigue los eventos `state` y
+    `speak`; ignora `speak_audio`, que es audio de otro cliente.
+  - Solo dibuja cuando algo se mueve.
+  - Sin conexión cierra los ojos y se reconecta sola cada 3 s.
+- **Servicio de usuario `bmo-face.service`** (`deploy/systemd/`), activado
+  al arrancar y añadido a `scripts/bmo-services.sh`. Para quitar la cara:
+  `systemctl --user disable --now bmo-face`.
+
+Probado en la Pi:
+- **Reposo**: cara con parpadeos y miradas; ~0,7 % de un núcleo de media.
+- **«¿Qué hora es?» por el altavoz**: pasa por «pensando» (con los puntos) y
+  «hablando», con la boca, los dientes y la lengua siguiendo los visemas.
+- **Reinicio de `bmo-ai`**: ojos cerrados mientras está caído; se reconectó
+  sola a los 12 s.
+
+Pendiente:
+- La web todavía usa `face.js` (fase 2: WebAssembly).
+- Si un móvil escucha la respuesta en el propio móvil, la Pi pone cara de
+  «hablando» con una boca genérica, porque el estado es global.
+- No se ha probado tras un reinicio completo de la Pi. El servicio reintenta
+  cada 5 s hasta que haya escritorio.
+
+## 2026-11-14 — Rutinas: «todas menos…» y «Escucha a BMO desde»
+
+### «Todas las luces» menos algunas
+
+Con «Todas las luces» (o «Todos los enchufes») marcado, ahora se puede
+desmarcar cualquier luz de la lista. La rutina guarda las que quedan fuera
+(`SceneAction.except`), no las que entran. Al ejecutarse sigue calculando el
+grupo, así que una luz nueva entra sola y solo se quedan fuera las
+desmarcadas. En la lista de la rutina sale como «Todas las luces menos
+lámpara».
+
+En pantalla:
+- la casilla «Todas» queda a medias mientras haya alguna desmarcada;
+- tocar «Todas» vuelve a meterlas todas;
+- quitar «Todas» deja elegir luces sueltas, que forman una lista fija (una
+  nota lo avisa).
+
+De paso se ha arreglado un fallo: «activa <rutina>» no sabía ejecutar
+«Todas las luces». Ahora usa la misma expansión que los disparadores
+(`commands::scene_steps`).
+
+### «Escucha a BMO desde»
+
+Una rutina con «BMO dice» elige dónde se oye la respuesta, como en Alexa
+(`Scene.speak_on`):
+- **El dispositivo al que le hablas** (por defecto): la web, Telegram o el
+  micrófono de la Pi, por donde llegó la orden.
+- **Raspberry Pi**: siempre por el altavoz de la Pi, aunque la orden llegue
+  desde el móvil.
+
+Cómo funciona por dentro:
+- `control_device` deja la frase en una cola de voz de la Pi
+  (`routines::spawn_pi_voice`) cuando terminan las órdenes. El canal que
+  dio la orden recibe «✓», o los problemas si los hubo.
+- Las rutinas que se lanzan solas (por hora o por dispositivo) hablan
+  siempre en la Pi y usan la misma cola, así que dos respuestas no se pisan.
+- «Ejecutar ahora» de una rutina en «Raspberry Pi» se oye en la Pi.
+
+En la web, la sección sale debajo de las acciones cuando la rutina dice
+algo. Al tocarla se abre la hoja «BMO responderá desde», como en Alexa.
+
+## 2026-11-14 — Rutinas con el mismo flujo que la app de Alexa
+
+El dueño mandó capturas de la app de Alexa: la primera versión «se parecía, pero
+no lo suficiente». `/rutinas` va ahora por pantallas, como Alexa.
+
+### Pantallas
+
+1. **Rutinas:**
+   - buscador y botón de filtro (tipo de evento y estancia);
+   - cada rutina con su icono, un resumen y un botón ▶ para ejecutarla;
+   - botón «+».
+2. **Nueva rutina:**
+   - nombre con «Cambiar nombre»;
+   - bloque **CUANDO** con «Añade un evento»;
+   - bloque **BMO HARÁ LO SIGUIENTE** con «Añade una acción»;
+   - botón Guardar abajo.
+   - Si la rutina ya existe, también lleva el interruptor «Activada»,
+     «Ejecutar ahora» y «Borrar rutina».
+3. **Cuando:** Voz · Horario · Hogar digital.
+   - **Cuando digo…:** «BMO, …» con «Añadir otra frase», la vista previa de
+     las variantes y ejemplos. Como en Alexa, la primera frase da nombre a
+     la rutina si no le has puesto uno.
+   - **Horario:** repetir (todos los días, de lunes a viernes, fines de
+     semana o días concretos) y la hora.
+   - **Hogar digital:** «Se encienda» o «Se apague» y el dispositivo,
+     agrupados en luces y enchufes.
+4. **Añadir:** Hogar digital · BMO dice.
+   - **Dispositivos:** Luces y Enchufes, con el número de cada uno.
+   - **Luces:** «Todas las luces» o «Elegir luces específicas», marcando
+     casillas.
+   - **Encendido:** Encender o Apagar.
+5. Los pasos se pueden tocar para editarlos y quitar con ⊖. El botón
+   «atrás» del navegador vuelve a la pantalla anterior.
+
+### Backend
+
+- `SceneAction.all` (`light` | `plug`) guarda «Todas las luces» y «Todos los
+  enchufes». Se resuelve al ejecutar (`commands::routine_plan`), así que
+  incluye los dispositivos añadidos después.
+  - Las luces son las mismas que en «apaga las luces»: luces, interruptores
+    y dispositivos sin tipo.
+  - Si un dispositivo aparece dos veces, manda su última orden.
+- `SceneAction::device(nombre, on)` para las acciones de un dispositivo
+  concreto.
+
+### Prueba
+
+- En la Pi, una rutina temporal con «todas las luces» y «todos los
+  enchufes» apagó `luz pasillo` (el único que hay) y después se borró. El
+  `comandos.json` quedó como estaba.
+- Capturas de cada pantalla en móvil, en tema oscuro, con un catálogo de
+  ejemplo.
+
+## 2026-11-14 — Rutinas al estilo Alexa
+
+`/rutinas` se rehace siguiendo el flujo de Alexa, con disparadores por hora
+y por dispositivo que se ejecutan solos.
+
+### Interfaz
+
+- **Lista:**
+  - buscador por nombre (y alias);
+  - filtros por tipo de disparador (Voz, Hora, Dispositivo, Sin disparador)
+    y por estancia (la de sus dispositivos);
+  - cada rutina con su icono, un resumen («A las 07:30, de lunes a
+    viernes») y un interruptor para activarla o desactivarla;
+  - botón «+» para crear una.
+- **Editor (`#/nueva`, `#/editar/<nombre>`):**
+  - empieza vacío;
+  - «Cuando ocurra esto» → «Añadir disparador»: Voz (frases con vista
+    previa), Hora (hora y días L–D) o Dispositivo (se enciende o se apaga).
+    Se pueden poner varios y basta con que ocurra uno;
+  - «BMO hará» → «Añadir acción»: Dispositivo (encender o apagar) o «BMO
+    dirá»;
+  - «Más opciones» con los alias, y botones Guardar, ▶ Ejecutar ahora y
+    Borrar.
+- Iconos en SVG, porque al Firefox de la Pi le faltan los emoji.
+- **Nueva página `/dispositivos`:** estancias, dispositivos y «Probar una
+  frase», que antes estaban en `/rutinas`. Tiene su entrada en el menú
+  lateral.
+
+### Motor
+
+- `Scene` gana tres campos:
+  - `enabled` (solo se guarda si es `false`, así que los ficheros viejos no
+    cambian);
+  - `schedules` (`HH:MM` y días ISO; sin días, todos los días);
+  - `device_triggers`.
+  - Se validan las horas, los días y que los dispositivos existan.
+- Nuevo `src/routines.rs`:
+  - un bucle que se despierta al empezar cada minuto;
+  - un oyente de `ZigbeeClient::subscribe_changes`, que solo avisa de
+    cambios reales (ni el primer estado ni las repeticiones);
+  - una rutina disparada por un dispositivo no se repite en 5 s, para que
+    dos rutinas no se lancen una a otra en bucle;
+  - las dos vías usan `commands::routine_plan`, igual que las frases.
+- Una rutina que se lanza sola solo habla si tiene respuesta propia, por el
+  altavoz de la Pi. Si no, va en silencio y sus fallos quedan en el log.
+- Una rutina desactivada ignora sus frases, horas y dispositivos, pero
+  «activa <nombre>» la sigue ejecutando.
+- API nueva:
+  - `PUT /api/catalog/scenes/enabled`;
+  - `POST /api/catalog/scenes/run?name=` (ejecuta la rutina y devuelve la
+    respuesta, sin hablar).
+
+### Prueba en la Pi
+
+Con una rutina temporal, borrada después (el `comandos.json` quedó igual que
+antes):
+
+- La hora programada se lanzó a las 02:10:00.
+- El dispositivo simulado por MQTT la lanzó, y el segundo cambio, 1 s
+  después, se ignoró por la pausa.
+- «Ejecutar ahora» respondió.
+- Capturas de la lista y del editor en móvil y escritorio, en tema oscuro.
+
+## 2026-11-14 — Lo desconocido ya no cancela la orden
+
+Antes, un nombre desconocido cancelaba la frase entera. Ahora BMO hace lo
+que conoce y después dice lo que no conoce.
+
+### Cambios
+
+- «enciende la entrada y la nevera» → enciende la entrada, suena el tilín y
+  dice «¡Porras! No sé lo que es «nevera».».
+- Con varios nombres: «No sé lo que son «nevera» ni «tostadora».».
+- También dentro de un mismo trozo sin coma: «apaga el pasillo la nevera…».
+  - `ResolveContext::unknown_phrases` busca lo que sobra después de los
+    nombres conocidos.
+  - Solo cuenta lo que empieza por artículo (el, la, un, mi…), así que
+    «enciende otra vez el pasillo» no avisa de «otra vez».
+- Si no queda nada que hacer, se rechaza como antes, con el texto nuevo:
+  «¡Porras! No sé lo que son «garaje» ni «trastero». No he hecho nada.».
+- Las ambigüedades («hay 2 enchufes, dime cuál») siguen cancelando la frase
+  entera.
+- Cuando lo conocido se hizo en silencio, la respuesta lleva el `✓` delante
+  («✓ ¡Porras! No sé…»):
+  - la voz toca primero el tilín y después la frase;
+  - Telegram muestra el `✓` en el texto pero no lo pasa a la nota de voz
+    (`tts::spoken_text`).
+- `Resolution::Plan` lleva ahora un `Plan { calls, unknown }`, que se
+  ejecuta con `commands::run`.
+- La prueba de frases de `/rutinas` muestra también «Después diría que no
+  sabe lo que es…».
+- Corpus: dos casos que antes eran «rechazada» ahora hacen la parte
+  conocida, y hay cinco frases nuevas.
+
+### Prueba en la Pi
+
+Por el chat web:
+
+- «enciende el garaje y el trastero» → rechazada, con las dos palabras.
+- Con Zigbee parado, «enciende la entrada y la nevera» → «¡Rayos! No he
+  podido llegar a «luz pasillo»… No sé lo que es «nevera».».
+- Con la bombilla simulada que contesta:
+  - «enciende la entrada y la nevera» → `✓ ¡Porras! No sé lo que es
+    «nevera».`, con 3 clips (tilín, exclamación, frase).
+  - «apaga el pasillo la nevera y la tostadora» → `✓ ¡Córcholis! No sé lo
+    que son «nevera» ni «tostadora».`.
+- Después se dejó el `bridge/state` retenido en `offline` y se reinició BMO.
+
+## 2026-11-14 — Varias órdenes en una frase sin comas
+
+«Enciende el pasillo la luz del despacho y apaga la luz del salón», sin la
+coma que Whisper a veces no pone, encendía todo el despacho, enchufes
+incluidos.
+
+### Causa
+
+Para entender «la luz del salón» como «luz salón», BMO aceptaba las palabras
+de un nombre en cualquier orden y en cualquier sitio del trozo. Así,
+«pasillo … luz» encajaba con el dispositivo «luz pasillo» y le quitaba la
+palabra «luz» a «la luz del despacho».
+
+### Cambios
+
+- `find_words` solo acepta ahora las palabras de un nombre en su orden, con
+  artículos o «del» entre medias: «luz del salón» sí, «pasillo la luz» no.
+- Cinco frases nuevas en el corpus, con y sin comas, con «luego» y con «la
+  del salón».
+
+### Pendiente
+
+- En la Pi solo se ha probado que las frases de siempre siguen resolviendo,
+  porque el catálogo real solo tiene el pasillo.
+- Si un trozo menciona algo conocido y algo desconocido sin coma entre ellos
+  («enciende el pasillo la lámpara del salón», sin lámpara en el catálogo),
+  lo desconocido se ignora en silencio. Ya pasaba antes.
+
+## 2026-11-14 — «¡Mecachis!» cuando algo falla
+
+Las respuestas de error de las órdenes empiezan ahora con una exclamación al
+azar, nunca la misma dos veces seguidas.
+
+### Cambios
+
+- Nuevo `tools/commands/oops.rs` con 16 exclamaciones:
+  - ¡Mecachis!, ¡Jopetas!, ¡Puñeta!, ¡Jolines!, ¡Recórcholis!, ¡Córcholis!,
+    ¡Caramba!, ¡Ostras!
+  - ¡Porras!, ¡Rayos!, ¡Atiza!, ¡Cáspita!, ¡Pardiez!, ¡Vaya por Dios!,
+    ¡Santo cielo!
+  - ¡Santabárbara bendita, madre de Sanagustín! (por los Simpson)
+- En `INTERJECTIONS` las palabras van sin signos («Mecachis»).
+  `oops::exclaim` añade los `¡…!` al usarlas, y un test comprueba que
+  ninguna lleva signos que corten la frase.
+- La llevan todos los fallos de las órdenes:
+  - las órdenes rechazadas («No sé qué es…», ambigüedades);
+  - los dispositivos que no contestan, están desconectados o no se pueden
+    alcanzar;
+  - los wifi sin conectar, «No he podido hacer…» y «está tardando
+    demasiado»;
+  - «No sé cómo está…».
+- Cada herramienta marca dónde empieza un problema y `commands::execute`
+  pone una sola exclamación por respuesta, aunque haya varios problemas.
+- **Rapidez:** la exclamación se dice como frase aparte.
+  - Las exclamaciones y «No he hecho nada.» se precalientan en la caché de
+    voz, así que suenan al instante.
+  - El resto se sintetiza mientras suena la exclamación.
+  - Para ello, las respuestas deterministas se envían a la voz frase a frase
+    (`tts::sentences::split_all`).
+  - `speaker::speak`, que usa el bucle de voz, ahora pasa también por
+    `speak_stream`, así que cualquier respuesta de varias frases empieza a
+    sonar antes.
+
+### Prueba en la Pi
+
+- Por el chat web, «apaga el garaje» → «¡Rayos! No sé qué es «garaje». No he
+  hecho nada.», con el primer audio en 0,00–0,01 s.
+- «enciende la entrada» (Zigbee parado) → «¡Atiza! / ¡Caramba! No he podido
+  llegar…», con el primer audio en 0,02 s y 0,06 s en total.
+
+## 2026-11-14 — Las órdenes Zigbee esperan a que el dispositivo conteste
+
+Antes el `✓` salía en cuanto la orden se enviaba por MQTT, aunque no hubiera
+nadie escuchando. Ahora «hecho» quiere decir que el dispositivo ha
+contestado.
+
+### Cambios
+
+- Todas las órdenes de una frase o rutina salen de golpe. Después BMO espera
+  a que cada dispositivo publique su nuevo estado en `zigbee2mqtt/<nombre>`,
+  todos a la vez y como mucho 3 s (`domotics::CONFIRM_TIMEOUT`).
+  - Responde en cuanto contesta el último. Diez luces tardan lo mismo que
+    una.
+  - Los wifi también van en paralelo.
+- Mandar las órdenes en paralelo no ahorra nada. Publicar en MQTT tarda
+  menos de un milisegundo por dispositivo, y antes ya se respondía después
+  de enviarlas todas. Lo que se gana es saber si el dispositivo ha cambiado
+  de verdad.
+- Si zigbee2mqtt está parado (`zigbee2mqtt/bridge/state` retenido) o el
+  broker no responde, BMO avisa al momento sin esperar: «No he podido
+  llegar a «luz pasillo»: el Zigbee no está en marcha ahora mismo.».
+- Si algún dispositivo falla, cada problema se dice con una frase propia:
+  - «X no me ha contestado.»
+  - «X está desconectado.» (si zigbee2mqtt tiene la disponibilidad
+    activada)
+  - «No he podido cambiar X.»
+  - Si al menos uno funcionó, la respuesta de la rutina se dice igual,
+    antes de los problemas.
+- El bucle MQTT ya no muere si se cae el broker: se reconecta cada 2 s y se
+  vuelve a suscribir. Antes, una caída de mosquitto dejaba a BMO sin
+  estados hasta reiniciarlo.
+- `Domotics::set` pasa a ser `Domotics::set_many`. Con los dos backends,
+  lo que Zigbee no consigue se reintenta por eWeLink, como antes.
+
+### Prueba en la Pi
+
+Por el chat web, con una bombilla simulada por MQTT que contesta a los
+300 ms:
+
+- Con zigbee2mqtt parado (lo normal ahora): aviso en 1,2 s, voz incluida.
+- Con la bombilla contestando: `✓` y sonido en 0,31 s.
+- Sin respuesta: ««luz pasillo» no me ha contestado.» a los 3,6 s.
+- Después se dejó el `bridge/state` retenido como estaba (`offline`).
+- Queda probarlo con dispositivos reales cuando vuelvan de Alexa.
+
+## 2026-11-14 — Sonido de confirmación para la domótica
+
+Con la domótica en silencio, una orden por voz no daba ninguna señal. Ahora
+el `✓` suena como un «tilín» corto, al estilo del tono de Alexa.
+
+### Cambios
+
+- Nuevo `tts/chime.rs`. Son dos notas cortas que suben (do6 y sol6) con
+  onda triangular, un guiño a que BMO es una consola. Dura 0,38 s y suena
+  más bajo que la voz.
+  - Se genera en memoria la primera vez. No hay archivo que instalar ni que
+    regenerar al cambiar de voz.
+- Las tres vías de voz tocan el sonido en lugar de saltarse el `✓`:
+  - `speak` (bucle de voz);
+  - `speak_stream` (altavoz de la Pi);
+  - `speak_stream_to_client` (el móvil que chatea).
+- Mientras suena, la cara pone gesto contento con la boca cerrada
+  (`SpeechTimeline::silent`).
+- Telegram sigue mostrando solo `✓` en texto, sin nota de voz.
+- Nuevo ajuste `confirm_chime`, activado por defecto. Se cambia desde
+  `/ajustes` en la web (sección «Voz») y desde `/ajustes` en Telegram
+  (botón «🎵 Sonido de confirmación»). Apagado, el silencio es total.
+
+### Prueba en la Pi
+
+- Por el chat web, «enciende la entrada» → `✓` con un WAV de 22 050 Hz
+  mono, en 0,04 s.
+- «apaga todas las luces» → igual, 0,04 s.
+- Con el ajuste apagado, «apaga la entrada» → `✓` sin audio.
+- BMO vuelve a reposo.
+- No he probado el altavoz de la Pi para no hacer ruido de madrugada; usa la
+  misma función `play` que la voz.
+
+## 2026-11-13 — La domótica funciona en silencio
+
+El dueño no quiere que BMO confirme las órdenes de domótica en voz alta. Solo
+habla una rutina que tenga su propia respuesta.
+
+### Cambios
+
+- `control_device` lleva una marca `speak`, que solo se activa cuando la
+  respuesta la escribió el usuario en una rutina. Sin ella, la orden no dice
+  nada.
+- Si en un plan ningún paso tiene nada que decir, la respuesta es `✓`
+  (`commands::SILENT_ACK`): aparece como texto en el chat y en Telegram,
+  pero nunca se sintetiza.
+- `tts::is_speakable`: un texto sin letras ni números no se dice. Vale para
+  el altavoz de la Pi, el audio del cliente web y la nota de voz de
+  Telegram.
+- Lo que sigue hablando:
+  - Los problemas: «No sé qué es…», «hay 2 enchufes, dime cuál», «No he
+    podido…» y los wifi sin backend.
+  - Las preguntas («¿está encendida…?»).
+  - Lo que no es domótica en una frase mixta («apaga el pasillo y dime qué
+    hora es» solo dice la hora).
+- El precalentado ya solo genera los saludos y las respuestas de las
+  rutinas.
+- La prueba de frases de `/rutinas` indica si BMO lo dirá o lo hará en
+  silencio.
+
+### Probado en la Pi
+
+- «enciende la entrada» → `✓`, sin audio (0,04 s).
+- Una rutina sin respuesta → `✓`. Con respuesta → la dice.
+- «apaga el garaje» sigue avisando de que no lo conoce.
+- BMO vuelve a reposo tras un `✓`.
+
+## 2026-11-13 — Caché de frases por voz (A1)
+
+BMO guarda el WAV de cada frase que sintetiza y las repetidas las sirve
+desde disco. Las respuestas predecibles se generan por adelantado. La caché
+va por voz: cuando llegue la voz entrenada de BMO, todo se regenera solo, sin
+grabar nada a mano.
+
+### Cambios
+
+- `src/tts/cache.rs`: `data/cache/tts/phrases/<voz>/<hash>.wav`.
+  - La clave es el texto, sin distinguir mayúsculas ni espacios repetidos.
+    La puntuación sí cuenta, porque cambia la entonación.
+  - El lip-sync se recalcula del WAV (microsegundos), así que nunca queda
+    desfasado.
+  - Límite de tamaño (`[tts] cache_max_mb`, 300 MB por defecto): se borran
+    primero las frases menos usadas, para que las del LLM no se acumulen.
+  - Escritura atómica. Nunca se guarda una respuesta que no sea un WAV.
+- La voz la identifica el sidecar: `/health` devuelve `voice_id` (modelo,
+  tamaño y fecha del fichero). Si cambia, la caché pasa a la carpeta de la
+  voz nueva y borra las otras. Se vuelve a consultar cada 5 minutos. Si el
+  sidecar no responde, se sintetiza sin caché.
+- `src/tts/prewarm.rs`: un minuto después de arrancar, y otra vez tras cada
+  cambio del catálogo, genera las frases predecibles. Lo hace una a una y
+  solo con BMO en reposo:
+  - Los saludos.
+  - Las respuestas de las rutinas.
+  - «He encendido / He apagado» + «el/la» + cada estancia, dispositivo y
+    alias.
+  - «las luces», «todo» y «los enchufes».
+  - (Ese mismo día la domótica pasó a ser silenciosa: el precalentado se
+    quedó con los saludos y las respuestas de las rutinas.)
+- `main.rs` usa un único `TtsClient` clonado, para que todos compartan la
+  caché.
+- Arreglo: los dos puntos también separan cláusulas. Antes «Dime una cosa:
+  enciende la entrada» respondía «He encendido Dime una cosa la entrada.».
+
+### Medido en la Pi
+
+- La misma respuesta sintetizada pasa de 0,42–0,76 s a 0,04–0,05 s al
+  repetirse.
+- El primer precalentado hizo 23 frases en 25 s (2,7 MB).
+- Después, «Hola BMO», «apaga las luces» y «Dime una cosa: apaga la
+  entrada» salieron de la caché a la primera: 0,01–0,05 s hasta el audio.
+- La hora no se precalienta (1.440 frases que se piden como mucho una vez al
+  día): la primera vez tarda ~1 s.
+
+## 2026-11-13 — Estancias, tipos de dispositivo, rutinas con frase y web nueva
+
+Prioridades A2–A6 del dueño. Desplegado en la Pi el mismo día con
+compilación cruzada; el anterior se conserva en
+`target/release/bmo-ai.prev-2026-11-13c`.
+
+### Prueba en la Pi
+
+- Por el chat web (WebSocket, con el audio en el cliente) y por el API, con
+  entradas temporales que se borraron después:
+  - Rutina con frase: «Oye BMO, prueba de rutina» contesta en 0,5 s.
+  - «el monitor y la luz del laboratorio», «los enchufes del lab» y «el
+    enchufe del laboratorio» (que rechaza y pregunta cuál) se resuelven bien.
+  - El saludo y la hora siguen funcionando.
+- El `comandos.json` real se migró al arrancar: la estancia «pasillo» es
+  ahora una entidad.
+- No se ha podido probar con dispositivos de verdad: el Zigbee está en pausa
+  y no hay backend wifi.
+
+### Órdenes (A5, A6)
+
+- Las estancias son una entidad propia en el catálogo (`rooms`: nombre y
+  alias). Cada dispositivo pertenece a una como mucho. Los catálogos
+  antiguos, con la habitación solo como texto, se migran al cargarlos.
+- Los dispositivos tienen **tipo** (`light`, `switch`, `plug`, `other`) y
+  **backend** (`zigbee` o `wifi`):
+  - «el interruptor del despacho», «los enchufes del despacho» y «la luz de
+    la cocina» eligen por tipo dentro de la estancia. «La luz» también vale
+    para un interruptor si en la estancia no hay ninguna luz.
+  - «apaga las luces» ya no apaga los enchufes ni lo marcado como «otro».
+    «apaga todo» sí lo apaga todo. «apaga todo el despacho» es solo el
+    despacho (antes lo apagaba todo).
+  - «el enchufe del despacho» con dos enchufes se rechaza y pregunta cuál.
+  - Un nombre sin su palabra de tipo es un alias implícito, si no choca con
+    otro: «enchufe monitor» responde a «enciende el monitor».
+  - Los dispositivos wifi solo existen en el catálogo. Se mandan por
+    `Domotics::set_wifi`, que de momento solo sabe usar eWeLink. Si eWeLink
+    no está (hoy su login falla), BMO se salta los wifi, lo dice («Todavía
+    no sé controlar «…»…») y ejecuta el resto de la orden.
+
+### Rutinas con frase exacta (A2)
+
+- Las escenas pasan a llamarse «rutinas» en la interfaz y ganan:
+  - `phrases`: frases disparadoras, dichas tal cual y sin verbo, como en
+    Alexa. Admiten patrones: `(a|b)` para alternativas y `[x]` para algo
+    opcional (`src/tools/commands/patterns.rs`, hasta 64 variantes por
+    patrón).
+  - `reply`: lo que dice BMO al lanzarla. Una rutina sin acciones y con
+    respuesta es una contestación fija.
+- Las frases se comprueban antes que el saludo, así que «buenas noches»
+  puede ser una rutina. «Oye BMO» o «por favor» alrededor de la frase no
+  cuentan.
+- Se valida que cada frase lance una sola rutina.
+- El corpus pasa de 46 a 67 frases.
+
+### Web (A3, A4)
+
+- Un menú lateral animado (`web/nav.js`) en todas las páginas: Chat,
+  Directo, Grabaciones, Rutinas y Ajustes. En la cara es un solo botón
+  flotante con la cara de BMO, que se esconde solo.
+- Tema compartido `web/theme.css` con un aire a BMO sin pasarse: el verde
+  azulado de su cuerpo, el verde claro de su pantalla y los colores de sus
+  botones como acentos. Oscuro por defecto; claro si el sistema lo pide.
+- Todas las páginas viven en `web/` (`directo.html`, `grabaciones.html`,
+  `rutinas.html`, `ajustes.html`) y se sirven con `no-cache`. Cambiar la
+  interfaz ya no obliga a recompilar.
+- `/rutinas` sustituye a `/comandos`, que redirige allí:
+  - Estancias: nombre, alias y casillas con sus dispositivos.
+  - Dispositivos: tipo, estancia y alias, y también dispositivos wifi.
+  - Rutinas: frases, con vista previa de lo que generan, respuesta y
+    acciones.
+  - Cada elemento es una fila plegable con su resumen.
+- API nueva: `PUT/DELETE /api/catalog/rooms` y `POST /api/catalog/expand`.
+  `/api/catalog/devices` acepta `kind` y `backend`, y `/api/catalog/scenes`
+  acepta `phrases` y `reply`.
+- Se descarta Astro: un tema y un menú compartidos resuelven lo mismo sin
+  añadir un paso de build con Node.
+
+## 2026-11-13 — Órdenes sin LLM: dispositivos, ajustes y tiempo, encadenadas
+
+BMO entiende órdenes por texto sin usar ningún modelo, sueltas o
+encadenadas: «apaga la cocina y enciende el salón».
+
+### Cambios
+
+- Nuevo `src/tools/commands/`:
+  - Divide la frase en cláusulas por puntuación y por «y», «luego»,
+    «después»… Una cláusula corta sin verbo hereda el anterior: «enciende el
+    pasillo y la cocina».
+  - Pregunta a cada herramienta con `Tool::match_clause`.
+  - Es todo o nada: si una parte no se conoce, no ejecuta ninguna
+    («No sé qué es «garaje». No he hecho nada.»).
+  - Las respuestas encadenadas salen como frases separadas.
+- Catálogo `data/comandos.json` (`CatalogStore`):
+  - Alias y habitación por dispositivo, y escenas.
+  - Se valida que ningún nombre ni alias choque, incluso sin acentos.
+  - «Todo», «todas las luces» y «las luces» están reservados.
+- Herramientas nuevas, todas `intent_only`, así que el LLM no las ve y
+  conserva el habla por frases:
+  - `control_device`: dispositivos, habitaciones, escenas y «todas las
+    luces». Confirma con las palabras del usuario («He encendido la luz del
+    pasillo.»).
+  - `device_status`: «¿está encendida…?» y «¿qué dispositivos tienes?».
+  - `bmo_settings`: detección y avisos de gatos, «avísame cada 15 minutos»
+    y «¿están activadas las alertas?».
+  - `get_weather`: Open-Meteo para Alicante centro (), configurable
+    en `[weather]`, con caché de 10 minutos. Hoy, mañana, pasado mañana y
+    «¿va a llover?».
+- Página `/comandos` («Órdenes» en el menú):
+  - Edita alias, habitaciones y escenas.
+  - «Probar una frase» enseña qué haría BMO sin ejecutar nada.
+  - API en `/api/catalog`.
+- Telegram pierde su atajo propio «enciende/apaga» (`telegram/commands.rs`):
+  ahora todos los canales usan el mismo resolutor.
+- Corpus de 47 frases en `src/tools/commands/corpus.toml`, comprobado en
+  los tests.
+
+### Fallos antiguos corregidos
+
+- `build_domotics` solo usaba Zigbee si ya conocía algún dispositivo justo al
+  conectar, y en ese momento la lista siempre está vacía. Así que la
+  domótica quedaba desconectada y el atajo de Telegram tampoco podía
+  funcionar. Ahora basta con que MQTT conecte.
+- El cliente Zigbee buscaba el estado en `zigbee2mqtt/<nombre>/state`, pero
+  Zigbee2MQTT lo publica en `zigbee2mqtt/<nombre>`. Además, el mensaje de
+  `availability` («online») pisaba el encendido/apagado.
+
+### Verificación en la Pi
+
+- 254 tests pasan.
+- Por el chat web: «Enciende el pasillo» y «apaga la entrada, por favor»
+  publican `{"state":"ON"}` y `{"state":"OFF"}` en `zigbee2mqtt/luz
+  pasillo/set`.
+- «¿Qué tiempo hace?»: 0,27 s con red y 0,06 s desde la caché.
+- «¿Qué hora es y qué tiempo hace?» encadena las dos respuestas.
+- «Apaga la cocina y enciende el pasillo» se rechaza entera.
+- La API rechaza un alias repetido.
+- **La luz no se ha encendido de verdad**: el dongle Zigbee no aparece en
+  `lsusb` y `bmo-zigbee2mqtt` reinicia en bucle. Falta reconectarlo.
+
+## 2026-11-13 — La voz del chat web suena en el dispositivo que pregunta
+
+Antes, las respuestas del chat web sonaban siempre por el HDMI de la Pi,
+aunque escribieras desde el móvil. Ahora suenan en el navegador que envía el
+mensaje.
+
+### Cambios
+
+- La página envía `"audio":"client"` en cada mensaje. Para cada frase, el
+  servidor manda un evento `speak_audio` con su sincronización labial y, a
+  continuación, el WAV en un frame binario del WebSocket. Al final manda
+  `speak_end`.
+- El navegador encola las frases sin huecos con Web Audio. La boca arranca
+  cuando suena cada frase y compensa la latencia de salida del propio
+  dispositivo. Al terminar, el navegador responde `{"action":"spoken"}`, y
+  solo entonces el estado global vuelve a Idle; si no responde, vuelve a los
+  10 s de margen.
+- Mientras dura su propia respuesta, la cara de esa pestaña sigue a su cola
+  de audio y no al estado global. Entre frases, si la siguiente aún se está
+  generando, pone cara de pensar.
+- Nada suena en la Pi ni se toma el turno del altavoz, así que un mensaje de
+  walkie-talkie puede sonar a la vez.
+- Los navegadores móviles solo permiten reproducir audio tras un gesto del
+  usuario. Por eso el contexto de audio se desbloquea al pulsar Enviar o
+  Enter.
+- `?audio=bmo` en la URL mantiene el comportamiento anterior (altavoz de la
+  Pi). Los clientes que no envían `audio`, como el benchmark, también siguen
+  sonando por el HDMI.
+- El WebSocket lee los mensajes en un bucle aparte del que contesta, para
+  poder recibir el `spoken` mientras se responde. Las respuestas siguen
+  saliendo de una en una.
+- La voz local (micrófono) y Telegram no cambian.
+
+### Verificación
+
+- 257 tests pasan, entre ellos los nuevos de `speaker::speak_stream_to_client`
+  (respuesta vacía, cliente que se va, acks antiguos) y de los frames del
+  WebSocket.
+- Probado en la Pi con un cliente WebSocket real. «Hola BMO»: el primer WAV
+  (192 KB) llega a 1,4 s y el Idle tras el ack. El chiste llega en dos frases;
+  la primera, a 4,6 s. No se lanzó ningún `pw-play` en la Pi.
+- Primera prueba en el móvil: no sonó. El primer mensaje usó la página
+  vieja, que el móvil tenía en caché, y sonó por el HDMI de la Pi.
+
+### Corrección: caché y reproducción en el móvil
+
+- Los ficheros de `web/` se sirven con `Cache-Control: no-cache`. El
+  navegador revalida con `Last-Modified`, así que el móvil ya no se queda con
+  un cliente antiguo.
+- La voz se reproduce con un único elemento `<audio>` en lugar de Web Audio.
+  En iPhone, Web Audio lo silencia el interruptor de silencio y necesita su
+  propio desbloqueo. El `<audio>` se desbloquea con 50 ms de silencio al
+  pulsar Enviar y después reproduce cada frase. Además se pide
+  `navigator.audioSession.type = 'playback'` (Safari 17+).
+- La boca arranca con el evento `playing` del audio. Si el navegador bloquea
+  el sonido, BMO mueve la boca en silencio, la barra de estado explica el
+  motivo y el `spoken` informa al servidor de lo reproducido y del error.
+  Queda en el log como `web client could not play the reply audio`.
+- Cada mensaje del chat web registra en el log su salida (`Client` o
+  `Speaker`).
+- Verificado en el móvil el 2026-11-13: la respuesta suena en el teléfono y
+  el log registra `output=Client` y `played=1`. Solo se ha probado un móvil;
+  falta comprobar la otra plataforma (iOS o Android). El Chromium
+  headless de la Pi no carga hoy ninguna página http, así que no se pudo
+  probar en un navegador.
+
+## 2026-11-12 — Latencia del chat: intenciones, voz rápida y habla por frases
+
+### Medición inicial
+
+`scripts/bench_chat_latency.py` envía mensajes por `/ws` y mide la respuesta
+y el fin de la síntesis TTS. Con visión activa, el tiempo hasta que BMO puede
+hablar era de **22–27 s**:
+
+| Mensaje | Respuesta | TTS | Total |
+|---|---|---|---|
+| «Hola BMO, ¿qué tal?» | 17,0–18,1 s | 4,4–5,7 s | 22,5–22,7 s |
+| «¿Qué hora es?» | 20,2–21,0 s | 5,6–5,8 s | 26,0–26,6 s |
+| «Cuéntame un chiste corto» | 12,5–13,1 s | 9,7–10,0 s | 22,5–22,7 s |
+
+- El router FunctionGemma tardaba ~6 s y respondía «sin herramienta» incluso
+  para «¿Qué hora es?».
+- Hailo FC-v1 tardaba 6,5 s en el chiste, 8 s en el saludo y 15,6 s en la hora.
+  Además respondía al saludo con la hora: llamaba a `get_time`.
+- Piper arrancaba un proceso por petición y recargaba el modelo de 114 MB
+  (~1,5 s); la síntesis va a RTF 1,6–2 con la cámara y la visión ocupando CPU.
+
+### Cambios
+
+- Nuevo `src/tools/intents.rs`: normaliza el texto (minúsculas, sin acentos ni
+  puntuación) y reconoce preguntas de hora o fecha y saludos sueltos.
+- `Tool::match_intent` y `Tool::intent_only`: `chat_with_tools` prueba las
+  intenciones antes que ningún modelo. La hora y la fecha se responden con
+  `get_time` en microsegundos y los saludos con una frase fija de BMO. Afecta
+  a web, Telegram y voz.
+- Las herramientas `intent_only` (hoy `get_time`) ya no se ofrecen a los
+  modelos: no aparecen en el prompt del router, en el bloque del system prompt
+  ni en el `tools_json` de Hailo. Sin herramientas para el modelo, el router no
+  arranca llama-cli. El prompt de Hailo es más corto y deja de llamar a
+  `get_time` con los saludos.
+- El alcance de `get_time` ya no depende de los acentos: «que dia es» responde
+  el día de la semana.
+- `scripts/tts_server.py` mantiene un único proceso `piper --json-input`. El
+  modelo se carga una vez; si piper falla o se pasa del tiempo, se reinicia.
+  Medido en el puerto 5006 junto al servicio: 4,3 → 2,9–3,3 s para una frase
+  corta y 10,4 → 7,3–9,2 s para tres frases.
+
+### Voz más rápida (desplegada)
+
+- Nueva voz `es_MX-ald-medium` (63 MB): RTF 0,29 frente a 1,6–1,8 de
+  `es_AR-daniela-high`, unas 6 veces más rápida. Misma frecuencia (22 050 Hz).
+  `bmo-tts.service` exporta el nuevo `PIPER_MODEL`. Para volver atrás basta
+  con poner de nuevo `es_AR-daniela-high.onnx`, que sigue en `models/piper/`.
+- Medido por `/ws` con el binario de producción, que aún no lleva los cambios
+  de intenciones: el TTS pasa de 4,4–10,0 s a **1,1–3,1 s** y el total queda
+  en 15,7–23,8 s. Lo que queda es router + Hailo, hasta desplegar esta rama.
+- El sidecar desplegado aún arranca piper en cada petición; el proceso
+  persistente llega con esta rama.
+
+### Resultado desplegado
+
+Binario cruzado en arch (Podman) sobre `4475f31` (lip-sync y NPU compartida),
+con `bmo-tts` y `bmo-ai` reiniciados. Mismos mensajes por `/ws`, con visión
+activa, dos pasadas y Hailo ya caliente:
+
+| Mensaje | Antes | Después |
+|---|---|---|
+| «Hola BMO, ¿qué tal?» | 22,5–22,7 s | **1,5 s** (0,0 s de respuesta + 1,4 s de TTS) |
+| «¿Qué hora es?» | 26,0–26,6 s | **0,7 s** (0,0 s + 0,7 s) |
+| «Cuéntame un chiste corto» | 22,5–22,7 s | **8,2 s** (6,0 s de Hailo + 2,2 s de TTS) |
+
+- Ya no se lanza llama-cli y Hailo recibe `0 tools`. El saludo ya no responde
+  con la hora.
+- La primera petición tras arrancar tarda ~13 s porque el bridge carga el HEF.
+- Desde el lip-sync, el servidor espera a que termine la reproducción antes de
+  leer el siguiente mensaje. `bench_chat_latency.py` espera el estado `Idle`
+  para que una respuesta no cuente el audio de la anterior.
+
+### Habla por frases mientras Hailo genera
+
+- `hailo_bmo_bridge` acepta `msg_type 2`: envía cada fragmento generado en
+  su propio frame y termina con un frame vacío. Si la generación falla
+  escribe el frame `0xFFFFFFFF` en lugar de no responder; antes BMO se
+  quedaba esperando para siempre. Bridge recompilado en la Pi; el anterior
+  queda en `build/hailo_bmo_bridge.prev-2026-11-12`.
+- `LlmEngine::complete_structured_stream`: Hailo decodifica el UTF-8 aunque
+  un token corte un carácter. Si la tubería se rompe, reinicia el bridge.
+- `src/tts/sentences.rs` divide el texto en frases a medida que llega, quita
+  `<|im_end|>` y nunca habla una respuesta que empiece como una llamada a
+  herramienta. `chat_with_tools_streaming` solo hace streaming si ninguna
+  herramienta se ofrece al modelo; si no, usa el camino normal.
+- `speaker::speak_stream` sintetiza la frase siguiente mientras suena la
+  actual, con lip-sync por frase. Si la siguiente aún no está, la cara vuelve
+  a *Thinking* en lugar de mover la boca en silencio.
+- `bench_chat_latency.py` mide el tiempo hasta el primer audio con la marca
+  de tiempo del log de TTS.
+
+Medido por `/ws` (dos pasadas, visión activa, Hailo caliente):
+
+| Mensaje | Primer audio | Respuesta completa |
+|---|---|---|
+| «Hola BMO, ¿qué tal?» | 1,1–1,6 s | 0,0 s |
+| «¿Qué hora es?» | 0,6 s | 0,0 s |
+| «Cuéntame un chiste corto» | 3,7 s | 3,6 s |
+| «Cuéntame una historia corta sobre Finn y Jake» | **1,8 s** | 12,6 s |
+
+Todas por debajo de 4 s. Hailo genera unos 24 caracteres/s, más rápido de lo
+que BMO habla, así que tras la primera frase no hay que esperar.
+
+### Precalentamiento al arrancar
+
+- `LlmEngine::warm_up`: al iniciar, BMO arranca el bridge Hailo y hace una
+  generación corta en segundo plano (~14 s). El primer chat tras reiniciar
+  pasa de 11,2 s a **1,9 s** hasta el primer audio. Si llega un chat durante
+  el precalentamiento, espera al mutex del motor, lo mismo que tardaría
+  cargando el modelo por su cuenta.
+
+### Pendiente
+
+- Solo el chat web hace streaming. Telegram envía texto y nota de voz (no lo
+  necesita) y la voz local está parada sin wake word; no se han medido.
+- El log sigue diciendo «FunctionGemma selected no tool» aunque el router ya
+  no se ejecuta.
+- El texto aparece en el chat al terminar la respuesta, no frase a frase.
+
+## 2026-11-11 — La visión y el LLM comparten la NPU Hailo
+
+- Desde el 28/09 el chat con `LLM_ENGINE=hailo` respondía «Error: Inference
+  failed»: la visión abría el Hailo-10H con el grupo de VDevice por defecto
+  (`UNIQUE`, exclusivo) y el bridge del LLM fallaba con
+  `HAILO_OUT_OF_PHYSICAL_DEVICES`.
+- El Hailo-10H comparte el dispositivo entre procesos sin el servicio de
+  HailoRT si todos usan el mismo grupo. Ahora `hailonet` lleva
+  `vdevice-group-id=SHARED` y el bridge crea su VDevice con `group_id`
+  `SHARED` y planificador round-robin (`HAILO_BMO_VDEVICE_GROUP`, que BMO
+  exporta desde `config::HAILO_VDEVICE_GROUP`). Un test comprueba que ambas
+  constantes coinciden.
+- Bridge recompilado en la Pi (`tools/hailo-bmo-bridge/build/`); el anterior
+  queda en `hailo_bmo_bridge.prev-2026-11-11`.
+- Medido en la Pi: compartir no ralentiza el LLM (15,6 s y 7,8 s por petición
+  con la detección pausada; 15,6 s y 7,9 s con ella activa) y la visión sigue
+  procesando durante la inferencia.
+- Si el LLM solo devuelve una llamada a una herramienta inexistente, o JSON
+  de llamada cortado por el límite de tokens (Qwen FC-v1 lo hace en
+  conversación), BMO responde «Uy, eso todavía no sé hacerlo…» en vez de
+  mostrar y leer el JSON.
+- Si Piper falla, la cara ya no mueve la boca sin audio.
+
+## 2026-11-11 — Cara de BMO con sincronización labial
+
+- La cara deja de cambiar entre los SVG `web/faces/Rosto-*.svg` (cada cambio
+  descargaba y decodificaba una imagen; de ahí el desfase). Ahora es un único
+  SVG paramétrico (`web/face.js`) animado con `requestAnimationFrame`: ojos,
+  parpadeos, miradas, cejas, inclinación de cabeza y boca con dientes y lengua.
+  El bucle se detiene solo cuando no hay movimiento.
+- 12 visemas para el español (reposo, M/B/P, F, A, E, I, O, U, L/T/D/N/R,
+  S/Z, K/G/J, CH/LL/Y) en lugar de abrir y cerrar la boca.
+- Nuevo `src/lipsync.rs`: pasa el texto a visemas con reglas ortográficas
+  (dígrafos, `h` muda, `qu`/`gue`/`gui`) y los reparte sobre los tramos con
+  voz del WAV real de Piper; la envolvente de volumen (1 byte cada 20 ms)
+  regula cuánto se abre la boca. Si no hay audio, usa tiempos estimados.
+- Nuevo `src/tts/speaker.rs`, compartido por el chat web y el bucle de voz:
+  sintetiza (la cara sigue en «pensando»), lanza `pw-play`, emite el evento
+  `speak` por WebSocket a todas las caras abiertas, pasa a *Speaking*, espera
+  a que termine el audio y vuelve a *Idle*. Antes *Idle* llegaba a los 3 s
+  fijos en la web y al instante en el orquestador.
+- El candado del altavoz (`speaker_lock`, antes `walkie_talkie_lock`)
+  serializa también las respuestas de BMO.
+- Nuevas poses: «pensando» mira arriba de un lado a otro con una ceja
+  levantada y puntos suspensivos (sustituye a la cara sacando la lengua);
+  «escuchando» abre los ojos y levanta las cejas; «desconectado» los cierra.
+- `?lipsync=<ms>` en la URL ajusta el retardo de salida del altavoz
+  (60 ms por defecto). `BmoFace.demo()` en la consola recorre los visemas.
+- `chat_with_tools` ejecuta el LLM y el router FunctionGemma en
+  `spawn_blocking`. Al bloquear un worker de tokio, el estado *Thinking*
+  llegaba a la cara web después de la respuesta (≈6 s tarde); ahora llega a
+  los ~20 ms.
+- Binario compilado en cruzado en arch (Podman, `rust:1.96-slim-bookworm`
+  con sysroot arm64 de OpenSSL, ALSA, libusb, udev y GStreamer; whisper.cpp
+  con `GGML_NATIVE=OFF` y `-mcpu=cortex-a76`) y desplegado. Prueba en la Pi:
+  el evento `speak` llega con *Speaking* y *Idle* llega ~60–100 ms después
+  del final del audio.
+
+## 2026-11-11 (noche) — Menos falsos positivos de gatos
+
+- Los 19 avisos del día eran casi todos falsos: piernas, silla o ropa junto a
+  una persona, con confianzas de 0,36–0,80 y umbral en 0,35.
+- La confianza mínima pasa a ser un ajuste (`/ajustes`, `/confianza N`) y
+  sube a 60 %. Se elimina `cat_confidence` de `config.toml`.
+- Nuevo ajuste «Ignorar gatos sobre personas» (activado): el detector también
+  devuelve personas y se descartan los gatos con ≥ 60 % de su recuadro dentro
+  de una persona con confianza ≥ 0,5. No avisará de un gato en el regazo.
+- La foto del aviso lleva dibujado el recuadro de lo que se ha tomado por gato.
+- `cat_enter_frames` sube a 3 (1,5 s a 2 fps).
+- El flujo «avisar solo al pasar de sin gato a con gato» ya existía
+  (`PresenceGate`); los duplicados venían de detecciones intermitentes.
+
 ## 2026-11-11 (tarde) — Ajustes en caliente, navegación web y visión más ligera
 
 ### Ajustes

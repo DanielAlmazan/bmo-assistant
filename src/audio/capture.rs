@@ -24,9 +24,15 @@ pub enum CaptureError {
     Io(#[from] std::io::Error),
 }
 
+/// Live microphone capture, converted to 16 kHz mono.
+///
+/// Every sample comes as a pair: `[detect, keep]`. `detect` is the average
+/// of all input channels, a steady signal for voice-activity detection;
+/// `keep` is the channel picked for recognition (or the same average when
+/// none is picked). See [`downmix`].
 pub struct MicCapture {
     _stream: Stream,
-    buffer: Arc<Mutex<VecDeque<i16>>>,
+    buffer: Arc<Mutex<VecDeque<[i16; 2]>>>,
 }
 
 impl MicCapture {
@@ -43,25 +49,33 @@ impl MicCapture {
             .next()
     }
 
-    fn start_default(max_samples: usize, target_sample_rate: u32) -> Result<Self, CaptureError> {
+    fn start_default(
+        max_samples: usize,
+        target_sample_rate: u32,
+        pick: Option<usize>,
+    ) -> Result<Self, CaptureError> {
         let host = cpal::default_host();
         let device = host
             .default_input_device()
             .ok_or(CaptureError::NoDefaultDevice)?;
-        Self::start(device, max_samples, target_sample_rate)
+        Self::start(device, max_samples, target_sample_rate, pick)
     }
 
     /// Start the selected input device, or the system default when none is configured.
+    ///
+    /// `pick` keeps a single input channel instead of averaging them all;
+    /// see [`downmix`].
     pub fn start_configured(
         device_hint: Option<&str>,
         max_samples: usize,
         target_sample_rate: u32,
+        pick: Option<usize>,
     ) -> Result<Self, CaptureError> {
         match device_hint.filter(|hint| !hint.trim().is_empty()) {
             Some(hint) => Self::find_device(hint)
                 .ok_or_else(|| CaptureError::DeviceNotFound(hint.to_string()))
-                .and_then(|device| Self::start(device, max_samples, target_sample_rate)),
-            None => Self::start_default(max_samples, target_sample_rate),
+                .and_then(|device| Self::start(device, max_samples, target_sample_rate, pick)),
+            None => Self::start_default(max_samples, target_sample_rate, pick),
         }
     }
 
@@ -74,6 +88,7 @@ impl MicCapture {
         capture_device: Device,
         max_samples: usize,
         target_sample_rate: u32,
+        pick: Option<usize>,
     ) -> Result<Self, CaptureError> {
         if target_sample_rate == 0 {
             return Err(CaptureError::InvalidTargetSampleRate);
@@ -93,6 +108,15 @@ impl MicCapture {
             max_samples,
             max_samples as f64 / target_sample_rate as f64,
         );
+        match pick {
+            Some(channel) if channel < channels => {
+                tracing::info!("Mic: using input channel {channel} only");
+            }
+            Some(channel) => tracing::warn!(
+                "Mic: channel {channel} does not exist ({channels} channels); averaging them all"
+            ),
+            None => {}
+        }
         if source_sample_rate != target_sample_rate {
             tracing::info!(
                 "Resampling microphone input from {} Hz to {} Hz",
@@ -101,13 +125,14 @@ impl MicCapture {
             );
         }
 
-        let buffer: Arc<Mutex<VecDeque<i16>>> =
+        let buffer: Arc<Mutex<VecDeque<[i16; 2]>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(max_samples)));
         let prod_buffer = buffer.clone();
-        let resampler = Arc::new(Mutex::new(LinearResampler::new(
-            source_sample_rate,
-            target_sample_rate,
-        )));
+        // One resampler per signal; fed the same lengths, they stay in step.
+        let resampler = Arc::new(Mutex::new([
+            LinearResampler::new(source_sample_rate, target_sample_rate),
+            LinearResampler::new(source_sample_rate, target_sample_rate),
+        ]));
 
         let sample_format = config.sample_format();
         let stream_config: StreamConfig = config.into();
@@ -117,6 +142,7 @@ impl MicCapture {
                 &capture_device,
                 &stream_config,
                 channels,
+                pick,
                 max_samples,
                 prod_buffer,
                 resampler,
@@ -127,6 +153,7 @@ impl MicCapture {
                 &capture_device,
                 &stream_config,
                 channels,
+                pick,
                 max_samples,
                 prod_buffer,
                 resampler,
@@ -137,6 +164,7 @@ impl MicCapture {
                 &capture_device,
                 &stream_config,
                 channels,
+                pick,
                 max_samples,
                 prod_buffer,
                 resampler,
@@ -154,16 +182,19 @@ impl MicCapture {
         })
     }
 
-    pub fn read(&mut self, buf: &mut [i16]) -> usize {
-        if let Ok(mut q) = self.buffer.lock() {
-            let n = q.len().min(buf.len());
-            for i in 0..n {
-                buf[i] = q.pop_front().unwrap_or(0);
-            }
-            n
-        } else {
-            0
+    /// Read up to `detect.len()` samples into both buffers (same length);
+    /// returns how many were read.
+    pub fn read_pair(&mut self, detect: &mut [i16], keep: &mut [i16]) -> usize {
+        let Ok(mut q) = self.buffer.lock() else {
+            return 0;
+        };
+        let n = q.len().min(detect.len()).min(keep.len());
+        for (d, k) in detect.iter_mut().zip(keep.iter_mut()).take(n) {
+            let [a, b] = q.pop_front().unwrap_or([0, 0]);
+            *d = a;
+            *k = b;
         }
+        n
     }
 
     pub fn available(&self) -> usize {
@@ -171,13 +202,38 @@ impl MicCapture {
     }
 }
 
+/// One mono sample from one multichannel frame: channel `pick` when it
+/// exists, otherwise the average of all channels.
+///
+/// The average is always used to *detect* speech (it is louder and
+/// steadier); the picked channel is what gets *recognised*.
+///
+/// The ReSpeaker XVF3800 sends two different processed signals rather
+/// than left/right copies, so averaging them blurs speech. Measured on the
+/// Pi (2026-11-14, Whisper small, three phrases played in the room):
+/// channel 1, its ASR beam, transcribed «Enciende la luz del salón, por
+/// favor» and «…todas las luces de la casa» correctly, while channel 0 and
+/// the average garbled them.
+pub(crate) fn downmix<T: Copy>(
+    frame: &[T],
+    pick: Option<usize>,
+    convert: impl Fn(T) -> i16,
+) -> i16 {
+    if let Some(sample) = pick.and_then(|channel| frame.get(channel)) {
+        return convert(*sample);
+    }
+    let sum: i64 = frame.iter().map(|sample| i64::from(convert(*sample))).sum();
+    (sum / frame.len().max(1) as i64) as i16
+}
+
 fn build_stream<T>(
     device: &Device,
     config: &StreamConfig,
     channels: usize,
+    pick: Option<usize>,
     max_samples: usize,
-    buffer: Arc<Mutex<VecDeque<i16>>>,
-    resampler: Arc<Mutex<LinearResampler>>,
+    buffer: Arc<Mutex<VecDeque<[i16; 2]>>>,
+    resampler: Arc<Mutex<[LinearResampler; 2]>>,
     convert: impl Fn(T) -> i16 + Send + Sync + 'static,
     error_callback: impl Fn(cpal::StreamError) + Send + 'static,
 ) -> Result<Stream, cpal::BuildStreamError>
@@ -187,24 +243,26 @@ where
     device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
-            let mut mono = Vec::with_capacity(data.len() / channels.max(1));
+            let mut detect = Vec::with_capacity(data.len() / channels.max(1));
+            let mut keep = Vec::with_capacity(data.len() / channels.max(1));
             for frame in data.chunks(channels.max(1)) {
-                let sum: i64 = frame.iter().map(|sample| i64::from(convert(*sample))).sum();
-                mono.push((sum / frame.len().max(1) as i64) as i16);
+                detect.push(downmix(frame, None, &convert));
+                keep.push(downmix(frame, pick, &convert));
             }
 
-            let Ok(mut resampler) = resampler.lock() else {
+            let Ok(mut resamplers) = resampler.lock() else {
                 tracing::warn!("Microphone resampler lock poisoned; dropping audio callback");
                 return;
             };
-            let converted = resampler.process(&mono);
-            drop(resampler);
+            let detect = resamplers[0].process(&detect);
+            let keep = resamplers[1].process(&keep);
+            drop(resamplers);
 
             let Ok(mut queue) = buffer.lock() else {
                 tracing::warn!("Microphone buffer lock poisoned; dropping audio callback");
                 return;
             };
-            queue.extend(converted);
+            queue.extend(detect.into_iter().zip(keep).map(|(d, k)| [d, k]));
             while queue.len() > max_samples {
                 let _discarded = queue.pop_front();
             }
@@ -271,6 +329,16 @@ impl LinearResampler {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn downmix_keeps_the_picked_channel_or_averages() {
+        let frame = [100i16, 300];
+        assert_eq!(super::downmix(&frame, Some(1), |s| s), 300);
+        assert_eq!(super::downmix(&frame, Some(0), |s| s), 100);
+        assert_eq!(super::downmix(&frame, None, |s| s), 200);
+        // A channel the device does not have falls back to the average.
+        assert_eq!(super::downmix(&frame, Some(5), |s| s), 200);
+    }
+
     use super::LinearResampler;
 
     #[test]

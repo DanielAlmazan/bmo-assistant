@@ -9,7 +9,13 @@ use thiserror::Error;
 
 const COCO_CLASS_COUNT: usize = 80;
 const MAX_BOXES_PER_CLASS: usize = 100;
-const CAT_CLASS_ID: usize = 15;
+/// COCO class id for `person`.
+pub const PERSON_CLASS_ID: u16 = 0;
+/// COCO class id for `cat`.
+pub const CAT_CLASS_ID: u16 = 15;
+/// Classes kept from the NMS output: cats, plus people so the runtime can
+/// discard "cats" that are really part of a person.
+const KEPT_CLASS_IDS: [u16; 2] = [PERSON_CLASS_ID, CAT_CLASS_ID];
 const BOX_FLOAT_COUNT: usize = 5;
 const RGB_FRAME_SIZE: usize = 640 * 640 * 3;
 const SAMPLE_TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(10);
@@ -63,6 +69,12 @@ pub struct HailoYoloDetector {
     appsink: gst_app::AppSink,
 }
 
+/// HailoRT VDevice group used by `hailonet`, so the NPU is shared with the
+/// LLM bridge process. Kept here because `examples/vision_cat_smoke.rs`
+/// includes this file directly; a test in `config.rs` checks it matches
+/// `crate::config::HAILO_VDEVICE_GROUP`.
+pub const VDEVICE_GROUP: &str = "SHARED";
+
 impl HailoYoloDetector {
     /// Load a YOLO HEF with one RGB input and an embedded NMS output.
     pub fn new(hef_path: impl AsRef<Path>) -> Result<Self, HailoVisionError> {
@@ -72,8 +84,10 @@ impl HailoYoloDetector {
         let description = format!(
             "appsrc name=vision_source format=time is-live=false \
              caps=video/x-raw,format=RGB,width=640,height=640,framerate=1/1 ! \
-             queue ! hailonet hef-path=\"{escaped_path}\" output-format-type=float32 ! \
-             appsink name=vision_sink sync=false max-buffers=1 drop=false"
+             queue ! hailonet hef-path=\"{escaped_path}\" output-format-type=float32 \
+             vdevice-group-id={group} ! \
+             appsink name=vision_sink sync=false max-buffers=1 drop=false",
+            group = VDEVICE_GROUP,
         );
 
         let pipeline = gst::parse::launch(&description)?
@@ -96,8 +110,8 @@ impl HailoYoloDetector {
         })
     }
 
-    /// Run one RGB frame and return only COCO cat detections.
-    pub fn detect_cats(&mut self, rgb_frame: &[u8]) -> Result<Vec<Detection>, HailoVisionError> {
+    /// Run one RGB frame and return the COCO cat and person detections.
+    pub fn detect(&mut self, rgb_frame: &[u8]) -> Result<Vec<Detection>, HailoVisionError> {
         if rgb_frame.len() != RGB_FRAME_SIZE {
             return Err(HailoVisionError::InvalidFrameSize {
                 actual: rgb_frame.len(),
@@ -143,7 +157,7 @@ impl HailoYoloDetector {
             });
         }
 
-        parse_cat_detections(&tensors[0])
+        parse_detections(&tensors[0])
     }
 }
 
@@ -159,7 +173,7 @@ fn nms_tensor_size() -> usize {
     COCO_CLASS_COUNT * (1 + MAX_BOXES_PER_CLASS * BOX_FLOAT_COUNT) * size_of::<f32>()
 }
 
-fn parse_cat_detections(output: &[u8]) -> Result<Vec<Detection>, HailoVisionError> {
+fn parse_detections(output: &[u8]) -> Result<Vec<Detection>, HailoVisionError> {
     let expected = nms_tensor_size();
     if output.len() != expected {
         return Err(HailoVisionError::InvalidOutput(format!(
@@ -171,7 +185,7 @@ fn parse_cat_detections(output: &[u8]) -> Result<Vec<Detection>, HailoVisionErro
     // HAILO_NMS_BY_CLASS is packed, not fixed-stride: each class count is
     // followed by exactly that many boxes, and the next class begins there.
     let mut offset = 0;
-    let mut cat_detections = Vec::new();
+    let mut detections = Vec::new();
     for class_id in 0..COCO_CLASS_COUNT {
         let count_value = read_f32(output, offset)?;
         offset += size_of::<f32>();
@@ -207,8 +221,8 @@ fn parse_cat_detections(output: &[u8]) -> Result<Vec<Detection>, HailoVisionErro
                     values[4]
                 )));
             }
-            if class_id == CAT_CLASS_ID {
-                cat_detections.push(Detection {
+            if KEPT_CLASS_IDS.contains(&(class_id as u16)) {
+                detections.push(Detection {
                     class_id: class_id as u16,
                     y_min: values[0],
                     x_min: values[1],
@@ -219,7 +233,7 @@ fn parse_cat_detections(output: &[u8]) -> Result<Vec<Detection>, HailoVisionErro
             }
         }
     }
-    Ok(cat_detections)
+    Ok(detections)
 }
 
 fn read_f32(buffer: &[u8], offset: usize) -> Result<f32, HailoVisionError> {
@@ -238,35 +252,58 @@ mod tests {
     #[test]
     fn parses_cat_class_from_packed_nms() {
         let mut output = vec![0_u8; nms_tensor_size()];
-        let offset = CAT_CLASS_ID * size_of::<f32>();
+        let offset = usize::from(CAT_CLASS_ID) * size_of::<f32>();
         output[offset..offset + 4].copy_from_slice(&1.0_f32.to_ne_bytes());
         for (index, value) in [0.1_f32, 0.2, 0.8, 0.9, 0.95].into_iter().enumerate() {
             let start = offset + 4 + index * 4;
             output[start..start + 4].copy_from_slice(&value.to_ne_bytes());
         }
 
-        let detections = parse_cat_detections(&output).unwrap();
+        let detections = parse_detections(&output).unwrap();
         assert_eq!(detections.len(), 1);
         assert_eq!(detections[0].class_id, 15);
         assert_eq!(detections[0].confidence, 0.95);
     }
 
     #[test]
+    fn keeps_people_and_skips_other_classes() {
+        // Class 0 (person) with one box, classes 1 (bicycle) and 15 (cat)
+        // with one box each; every other class is empty.
+        let mut floats = Vec::new();
+        for class_id in 0..COCO_CLASS_COUNT {
+            if matches!(class_id, 0 | 1 | 15) {
+                floats.push(1.0_f32);
+                floats.extend([0.1, 0.1, 0.9, 0.5, 0.7 + class_id as f32 / 100.0]);
+            } else {
+                floats.push(0.0);
+            }
+        }
+        let mut output = vec![0_u8; nms_tensor_size()];
+        for (index, value) in floats.into_iter().enumerate() {
+            output[index * 4..index * 4 + 4].copy_from_slice(&value.to_ne_bytes());
+        }
+
+        let detections = parse_detections(&output).unwrap();
+        let classes: Vec<u16> = detections.iter().map(|d| d.class_id).collect();
+        assert_eq!(classes, vec![PERSON_CLASS_ID, CAT_CLASS_ID]);
+    }
+
+    #[test]
     fn rejects_detection_count_above_model_capacity() {
         let mut output = vec![0_u8; nms_tensor_size()];
-        let offset = CAT_CLASS_ID * size_of::<f32>();
+        let offset = usize::from(CAT_CLASS_ID) * size_of::<f32>();
         output[offset..offset + 4].copy_from_slice(&101.0_f32.to_ne_bytes());
 
-        assert!(parse_cat_detections(&output).is_err());
+        assert!(parse_detections(&output).is_err());
     }
 
     #[test]
     fn rejects_non_finite_detection_values() {
         let mut output = vec![0_u8; nms_tensor_size()];
-        let offset = CAT_CLASS_ID * size_of::<f32>();
+        let offset = usize::from(CAT_CLASS_ID) * size_of::<f32>();
         output[offset..offset + 4].copy_from_slice(&1.0_f32.to_ne_bytes());
         output[offset + 4..offset + 8].copy_from_slice(&f32::NAN.to_ne_bytes());
 
-        assert!(parse_cat_detections(&output).is_err());
+        assert!(parse_detections(&output).is_err());
     }
 }

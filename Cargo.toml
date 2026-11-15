@@ -1,3 +1,8 @@
+[workspace]
+# The face crates are separate so the Pi display and (later) the web can
+# share the face model without pulling in the whole assistant.
+members = [".", "crates/bmo-face", "crates/bmo-face-display", "crates/bmo-face-wasm"]
+
 [package]
 name = "bmo-ai"
 version = "0.1.0"
@@ -8,7 +13,7 @@ description = "BMO — Home AI Assistant with voice, vision, and domotics"
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "trace", "set-header"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"

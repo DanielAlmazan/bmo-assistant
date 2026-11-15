@@ -26,9 +26,13 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use commands::{Clause, ClauseMatch, ContextSource, ResolveContext};
+
 pub mod builtin;
+pub mod commands;
 pub mod dispatch;
 pub mod functiongemma;
+pub mod intents;
 
 /// Errors a tool can return.
 ///
@@ -129,6 +133,44 @@ pub trait Tool: Send + Sync {
     fn parameter_json_schema(&self) -> serde_json::Value {
         serde_json::json!({"type": "object", "properties": {}, "required": []})
     }
+
+    /// Deterministic intent matcher, consulted before any model runs.
+    ///
+    /// Return `Some(args)` when `user_message` is unambiguously a request
+    /// for this tool; the dispatcher then executes it with `args` and,
+    /// if [`Tool::user_facing_summary`] returns a reply, answers without
+    /// calling the router or the LLM. Must be pure and fast (no I/O).
+    /// The default never matches.
+    fn match_intent(&self, _user_message: &str) -> Option<String> {
+        None
+    }
+
+    /// Whether [`Tool::match_intent`] covers every request this tool
+    /// should serve.
+    ///
+    /// Such tools are not offered to models: they are left out of the
+    /// router prompt, the system-prompt tool block and the Hailo
+    /// `tools_json`. Offering them only cost latency (the router took
+    /// ~6 s to pick "no tool") and caused false calls (Hailo FC-v1
+    /// answered "Hola" with the time). Default `false`.
+    fn intent_only(&self) -> bool {
+        false
+    }
+
+    /// Resolve one clause of a (possibly chained) command, see
+    /// [`commands`]. `ctx` holds the device list and the catalogue.
+    ///
+    /// Return [`ClauseMatch::Call`] with JSON arguments for
+    /// [`Tool::execute`], [`ClauseMatch::Invalid`] to cancel the whole
+    /// sentence with a reason, or [`ClauseMatch::NoMatch`]. Must be pure
+    /// and fast. The default uses [`Tool::match_intent`] on the clause
+    /// text, so single-intent tools need nothing else.
+    fn match_clause(&self, clause: &Clause, _ctx: &ResolveContext) -> ClauseMatch {
+        match self.match_intent(&clause.text) {
+            Some(args) => ClauseMatch::Call(args),
+            None => ClauseMatch::NoMatch,
+        }
+    }
 }
 
 /// Registry of tools available to the LLM.
@@ -139,6 +181,9 @@ pub trait Tool: Send + Sync {
 #[derive(Default)]
 pub struct ToolRegistry {
     tools: HashMap<&'static str, Arc<dyn Tool>>,
+    /// Live devices and catalogue for [`commands::resolve`]; without it
+    /// commands only see an empty context.
+    context: Option<ContextSource>,
 }
 
 impl ToolRegistry {
@@ -151,6 +196,19 @@ impl ToolRegistry {
         self.tools.insert(tool.name(), tool);
     }
 
+    /// Set where command resolution reads devices and the catalogue.
+    pub fn set_context_source(&mut self, source: ContextSource) {
+        self.context = Some(source);
+    }
+
+    /// Snapshot of the command context for one message.
+    pub async fn command_context(&self) -> ResolveContext {
+        match &self.context {
+            Some(source) => source.snapshot().await,
+            None => ResolveContext::default(),
+        }
+    }
+
     /// Look up a tool by name.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()
@@ -161,8 +219,29 @@ impl ToolRegistry {
         self.tools.len()
     }
 
-    /// Render each registered tool as a Hailo-native JSON
-    /// definition suitable for `LLMGenerator::write(json_msgs,
+    #[cfg(test)]
+    /// Run every tool's deterministic [`Tool::match_intent`] on
+    /// `user_message` and return the first match (in name order) with
+    /// its arguments.
+    pub fn match_intent(&self, user_message: &str) -> Option<(Arc<dyn Tool>, String)> {
+        self.names().into_iter().find_map(|name| {
+            let tool = self.tools.get(name)?;
+            tool.match_intent(user_message)
+                .map(|args| (tool.clone(), args))
+        })
+    }
+
+    /// Sorted names of the tools offered to models (router and LLM):
+    /// every tool except the [`Tool::intent_only`] ones.
+    pub fn model_tool_names(&self) -> Vec<&'static str> {
+        self.names()
+            .into_iter()
+            .filter(|name| self.tools.get(name).is_some_and(|t| !t.intent_only()))
+            .collect()
+    }
+
+    /// Render each model-facing tool (see [`ToolRegistry::model_tool_names`])
+    /// as a Hailo-native JSON definition suitable for `LLMGenerator::write(json_msgs,
     /// tools_json_strings)`. Each entry is a JSON string of:
     ///
     ///   `{"name": "...", "description": "...", "parameters": {...}}`
@@ -176,7 +255,7 @@ impl ToolRegistry {
     /// runs (helpful for cache diffing in production logs).
     pub fn tools_hailo_json(&self) -> Vec<String> {
         let mut entries = Vec::new();
-        for name in self.names() {
+        for name in self.model_tool_names() {
             if let Some(t) = self.tools.get(name) {
                 let params = t.parameter_json_schema();
                 let desc = t.description();
@@ -202,6 +281,8 @@ impl ToolRegistry {
     }
 
     /// Render the tool descriptions block to embed in the system prompt.
+    /// Only model-facing tools are listed; with none left the block is
+    /// empty, which keeps the prompt short.
     ///
     /// The block format depends on the engine:
     ///
@@ -224,7 +305,7 @@ impl ToolRegistry {
     /// way the bot behaves exactly like the LLM-without-tools path
     /// until tools are wired in.
     pub fn prompt_block(&self) -> String {
-        if self.tools.is_empty() {
+        if self.model_tool_names().is_empty() {
             return String::new();
         }
         let is_hailo = std::env::var("LLM_ENGINE")
@@ -267,11 +348,11 @@ impl ToolRegistry {
     /// template; the verbose block was duplicating that with prose
     /// instructions the model was ignoring (and worse, over-firing).
     fn prompt_block_hailo_minimal(&self) -> String {
-        if self.tools.is_empty() {
+        if self.model_tool_names().is_empty() {
             return String::new();
         }
         let mut tool_lines = String::new();
-        for name in self.names() {
+        for name in self.model_tool_names() {
             if let Some(t) = self.tools.get(name) {
                 tool_lines.push_str(&format!("- `{}`: {}\n", t.name(), t.description()));
             }
@@ -291,7 +372,7 @@ impl ToolRegistry {
     /// 2026-06) so we stay aligned with the example the SDK ships.
     fn prompt_block_hailo(&self) -> String {
         let mut tool_lines = String::new();
-        for name in self.names() {
+        for name in self.model_tool_names() {
             if let Some(t) = self.tools.get(name) {
                 tool_lines.push_str(&format!(
                     "- `{}`: {}\n  Args (JSON schema): {}\n",
@@ -347,7 +428,7 @@ impl ToolRegistry {
              IMPORTANTE: el marker DEBE ser la respuesta entera. NO escribas \
              \"[get_time]\" (sin el formato completo) ni lo mezcles con otra frase.\n\n",
         );
-        for name in self.names() {
+        for name in self.model_tool_names() {
             if let Some(t) = self.tools.get(name) {
                 block.push_str(&format!(
                     "- `{}`: {}\n  Args: {}\n",

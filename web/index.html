@@ -7,7 +7,7 @@
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         html, body { width: 100%; height: 100%; overflow: hidden; background: #C9E4C3; }
-        #face { width: 100%; height: 100%; object-fit: contain; background: #C9E4C3; }
+        #face { display: block; width: 100%; height: 100%; background: #C9E4C3; }
         #chat-ui { display: none; position: fixed; bottom: 0; left: 0; right: 0; }
         body.chat-open #chat-ui { display: block; }
         #chat-bar { display: flex; gap: 8px; padding: 12px; background: rgba(0,0,0,0.6); }
@@ -23,7 +23,8 @@
     </style>
 </head>
 <body>
-    <img id="face" src="faces/Rosto-01.svg" alt="BMO">
+    <svg id="face" role="img" aria-label="Cara de BMO" xmlns="http://www.w3.org/2000/svg"></svg>
+    <script src="/face.js"></script>
 
 
     <div id="chat-ui">
@@ -37,35 +38,200 @@
 
     <script>
         const WS_URL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
-        const FACES = { Idle: '01', Listening: '04', Thinking: '14', Speaking: '01' };
-        const SPEAK_FRAMES = ['01', '02'];
         const face = document.getElementById('face');
         const chatLog = document.getElementById('chat-log');
         const chatInput = document.getElementById('chat-input');
         const chatSend = document.getElementById('chat-send');
         const chatStatus = document.getElementById('chat-status');
+        const bmoFace = window.BmoFace || { setState() {}, speak() {} };
+        // `?audio=bmo` keeps replies on the Pi's speaker; by default the
+        // device you chat from plays them.
+        const CLIENT_AUDIO = new URLSearchParams(location.search).get('audio') !== 'bmo';
+        // Give up on a reply that never finishes (lost speak_end).
+        const REPLY_WATCHDOG_MS = 120000;
         let ws;
-        let speakTimer = null;
-        let speakIdx = 0;
 
-        function setFace(state) {
-            if (speakTimer) { clearInterval(speakTimer); speakTimer = null; }
-            const num = FACES[state] || '01';
-            face.src = `faces/Rosto-${num}.svg`;
+        // ---- Replies played on this device -----------------------------------
+        // The server sends, per sentence, a `speak_audio` event (lip-sync
+        // timeline) followed by the WAV as a binary frame, and `speak_end`
+        // after the last one. Sentences play one after another on a single
+        // <audio> element; the face starts each timeline when its sound
+        // starts. While a reply of ours is in flight the face follows this
+        // queue, not the server's global state.
+        //
+        // Why an <audio> element and not Web Audio: on iPhone, Web Audio is
+        // muted by the silent switch and needs its own unlock; a media
+        // element unlocked by one tap keeps playing later sources.
+        const player = {
+            audio: null,
+            queue: [],          // sentences waiting to play
+            current: null,      // sentence playing now
+            pending: null,      // timeline waiting for its binary frame
+            ended: null,        // reply id once speak_end has arrived
+            busy: false,        // a reply of ours is in flight
+            watchdog: 0,
+            played: 0,
+            failed: 0,
+            error: '',
+        };
+
+        // 50 ms of silence, played inside the tap that sends a message so the
+        // browser lets this element play the reply later.
+        let silentUrl = '';
+        function silence() {
+            if (silentUrl) return silentUrl;
+            const rate = 8000, samples = 400;
+            const view = new DataView(new ArrayBuffer(44 + samples * 2));
+            const text = (offset, str) => [...str].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
+            text(0, 'RIFF'); view.setUint32(4, 36 + samples * 2, true); text(8, 'WAVE');
+            text(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+            view.setUint16(22, 1, true); view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+            view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+            text(36, 'data'); view.setUint32(40, samples * 2, true);
+            silentUrl = URL.createObjectURL(new Blob([view.buffer], { type: 'audio/wav' }));
+            return silentUrl;
         }
 
-        function startSpeaking(durationMs) {
-            if (speakTimer) clearInterval(speakTimer);
-            speakIdx = 0;
-            face.src = `faces/Rosto-${SPEAK_FRAMES[0]}.svg`;
-            speakTimer = setInterval(() => {
-                speakIdx = (speakIdx + 1) % SPEAK_FRAMES.length;
-                face.src = `faces/Rosto-${SPEAK_FRAMES[speakIdx]}.svg`;
-            }, 180);
-            setTimeout(() => {
-                if (speakTimer) { clearInterval(speakTimer); speakTimer = null; }
-                setFace('Idle');
-            }, durationMs);
+        function noteAudioError(error) {
+            player.failed += 1;
+            player.error = (error && (error.name || error.message)) || String(error);
+            console.warn('BMO audio could not play', error);
+            chatStatus.textContent = player.error === 'NotAllowedError'
+                ? 'El navegador ha bloqueado el audio: toca Enviar para activarlo.'
+                : `No se pudo reproducir el audio (${player.error}).`;
+        }
+
+        function ensureAudio() {
+            if (player.audio) return player.audio;
+            const audio = new Audio();
+            audio.preload = 'auto';
+            audio.setAttribute('playsinline', '');
+            audio.onended = () => { if (player.current && player.current.url) sentenceDone(); };
+            audio.onerror = () => {
+                if (!player.current || !player.current.url) return;
+                noteAudioError(audio.error || new Error('media error'));
+                sentenceDone();
+            };
+            audio.onplaying = () => {
+                const item = player.current;
+                if (!item || !item.url || item.started) return;
+                item.started = true;
+                bmoFace.speak(item.timeline, { offsetMs: 0 });
+            };
+            player.audio = audio;
+            return audio;
+        }
+
+        // Must run inside a user gesture (tap on Enviar or Enter).
+        function unlockAudio() {
+            if (!CLIENT_AUDIO) return;
+            try {
+                // Safari 17+: play even with the iPhone's silent switch on.
+                if (navigator.audioSession) navigator.audioSession.type = 'playback';
+            } catch (error) {
+                console.warn('audioSession not set', error);
+            }
+            const audio = ensureAudio();
+            if (player.current) return;
+            audio.src = silence();
+            const started = audio.play();
+            if (started) started.catch((error) => console.warn('audio unlock failed', error));
+        }
+
+        function beginReply() {
+            player.busy = true;
+            player.ended = null;
+            player.pending = null;
+            player.played = 0;
+            player.failed = 0;
+            player.error = '';
+            clearTimeout(player.watchdog);
+            player.watchdog = setTimeout(finishReply, REPLY_WATCHDOG_MS);
+        }
+
+        function finishReply() {
+            clearTimeout(player.watchdog);
+            if (player.ended !== null && ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                    action: 'spoken', id: player.ended,
+                    played: player.played, failed: player.failed, error: player.error,
+                }));
+            }
+            if (player.current) {
+                clearTimeout(player.current.timer);
+                if (player.current.url) URL.revokeObjectURL(player.current.url);
+            }
+            player.queue.forEach((item) => item.url && URL.revokeObjectURL(item.url));
+            player.queue = [];
+            player.current = null;
+            player.busy = false;
+            player.ended = null;
+            bmoFace.setState('idle');
+        }
+
+        function playNext() {
+            const item = player.queue.shift();
+            player.current = item || null;
+            if (!item) {
+                if (player.ended !== null) finishReply();
+                // Otherwise the next sentence is still being generated.
+                else bmoFace.setState('thinking');
+                return;
+            }
+            const duration = Number(item.timeline.duration_ms) || 0;
+            const mouthOnly = () => {
+                bmoFace.speak(item.timeline);
+                item.timer = setTimeout(sentenceDone, duration);
+            };
+            if (!item.url) {
+                mouthOnly();
+                return;
+            }
+            const audio = ensureAudio();
+            audio.src = item.url;
+            const started = audio.play();
+            if (started) {
+                started.then(() => { player.played += 1; }).catch((error) => {
+                    if (player.current !== item) return;
+                    noteAudioError(error);
+                    // Still mouth the words, silently, so the reply ends.
+                    item.url && URL.revokeObjectURL(item.url);
+                    item.url = '';
+                    mouthOnly();
+                });
+            }
+        }
+
+        function sentenceDone() {
+            const item = player.current;
+            if (!item) return;
+            clearTimeout(item.timer);
+            if (item.url) URL.revokeObjectURL(item.url);
+            player.current = null;
+            playNext();
+        }
+
+        function enqueueSentence(timeline, wav) {
+            const url = wav ? URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })) : '';
+            player.queue.push({ timeline, url, started: false, timer: 0 });
+            if (!player.current) playNext();
+        }
+
+        function onSpeakAudio(d) {
+            if (!player.busy) beginReply();
+            if (d.audio) player.pending = d;
+            else enqueueSentence(d, null);
+        }
+
+        function onAudioFrame(data) {
+            const timeline = player.pending;
+            player.pending = null;
+            if (timeline) enqueueSentence(timeline, data);
+        }
+
+        function onSpeakEnd(d) {
+            player.ended = d.id;
+            if (!player.current && player.queue.length === 0) finishReply();
         }
 
         function addLog(who, text) {
@@ -83,8 +249,10 @@
                 return;
             }
             addLog('user', t);
-            setFace('Thinking');
-            ws.send(JSON.stringify({ action: 'chat', message: t }));
+            unlockAudio();
+            if (CLIENT_AUDIO) beginReply();
+            bmoFace.setState('thinking');
+            ws.send(JSON.stringify({ action: 'chat', message: t, audio: CLIENT_AUDIO ? 'client' : 'bmo' }));
             chatInput.value = '';
         }
 
@@ -120,23 +288,40 @@
             chatStatus.textContent = 'Conectando con BMO…';
             chatSend.disabled = true;
             ws = new WebSocket(WS_URL);
+            ws.binaryType = 'arraybuffer';
             ws.onopen = () => {
                 chatStatus.textContent = 'Conectado';
                 chatSend.disabled = false;
             };
             ws.onmessage = (e) => {
+                if (typeof e.data !== 'string') {
+                    onAudioFrame(e.data);
+                    return;
+                }
                 const d = JSON.parse(e.data);
                 if (d.type === 'state') {
-                    setFace(d.state);
+                    // Our own reply drives the face from the audio queue.
+                    if (!player.busy) bmoFace.setState(String(d.state || '').toLowerCase());
+                } else if (d.type === 'speak_audio') {
+                    onSpeakAudio(d);
+                } else if (d.type === 'speak_end') {
+                    onSpeakEnd(d);
+                } else if (d.type === 'speak' && !player.busy) {
+                    // Sent the moment the speaker starts: drives the lip-sync.
+                    bmoFace.speak(d);
+                } else if (d.type === 'heard') {
+                    // What BMO understood through the Pi's microphone.
+                    if (bmoFace.subtitle) bmoFace.subtitle(d.text, { heard: true });
                 } else if (d.type === 'chat') {
                     addLog('bmo', d.message);
-                    const words = (d.message || '').split(' ').length;
-                    const duration = Math.max(1500, words * 200);
-                    startSpeaking(duration);
                 }
             };
             ws.onclose = () => {
-                setFace('Idle');
+                if (player.busy) {
+                    player.ended = null;
+                    finishReply();
+                }
+                bmoFace.setState('offline');
                 chatStatus.textContent = 'Sin conexión; reintentando…';
                 chatSend.disabled = true;
                 setTimeout(connect, 3000);

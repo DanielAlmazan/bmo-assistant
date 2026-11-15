@@ -1,6 +1,20 @@
 use serde::Deserialize;
 use std::path::PathBuf;
 
+/// HailoRT VDevice group shared by every process that uses the Hailo-10H.
+///
+/// Both the vision pipeline (`hailonet vdevice-group-id=...`) and the LLM
+/// bridge (`HAILO_BMO_VDEVICE_GROUP`) must use the same group: the default
+/// group ("UNIQUE") takes the NPU exclusively, so whichever starts second
+/// fails with `HAILO_OUT_OF_PHYSICAL_DEVICES`. The Hailo-10H shares the
+/// device across processes with its round-robin scheduler and needs no
+/// HailoRT service for it.
+#[cfg_attr(
+    not(any(feature = "hailo-vision", feature = "hailo-llm")),
+    allow(dead_code)
+)]
+pub const HAILO_VDEVICE_GROUP: &str = "SHARED";
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct AppConfig {
     pub audio: AudioConfig,
@@ -14,6 +28,51 @@ pub struct AppConfig {
     pub telegram: TelegramConfig,
     pub llm: LlmConfig,
     pub wake_words: Vec<String>,
+    /// Place for the `get_weather` tool.
+    #[serde(default)]
+    pub weather: WeatherConfig,
+}
+
+/// Where `get_weather` reports the weather for (Open-Meteo coordinates).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct WeatherConfig {
+    /// Name used in replies ("Ahora en Alicante…").
+    #[serde(default = "default_weather_place")]
+    pub place: String,
+    /// Latitude in degrees.
+    #[serde(default = "default_weather_latitude")]
+    pub latitude: f64,
+    /// Longitude in degrees.
+    #[serde(default = "default_weather_longitude")]
+    pub longitude: f64,
+    /// IANA time zone, so "hoy" and "mañana" follow local days.
+    #[serde(default = "default_weather_timezone")]
+    pub timezone: String,
+}
+
+impl Default for WeatherConfig {
+    fn default() -> Self {
+        Self {
+            place: default_weather_place(),
+            latitude: default_weather_latitude(),
+            longitude: default_weather_longitude(),
+            timezone: default_weather_timezone(),
+        }
+    }
+}
+
+// Default location (central Madrid).
+fn default_weather_place() -> String {
+    "Alicante".to_string()
+}
+fn default_weather_latitude() -> f64 {
+    40.417
+}
+fn default_weather_longitude() -> f64 {
+    -3.704
+}
+fn default_weather_timezone() -> String {
+    "Europe/Madrid".to_string()
 }
 
 /// Runtime configuration for the wake-word engine.
@@ -96,6 +155,12 @@ pub struct AudioConfig {
     /// Maximum duration after speech starts in which a wake word can match.
     #[serde(default = "default_wake_word_detection_window_ms")]
     pub wake_word_detection_window_ms: u32,
+    /// Input channel sent to the wake word and Whisper from a multichannel
+    /// microphone; unset averages them all. Speech detection always uses the
+    /// average. The ReSpeaker XVF3800 transcribes best with 1 (its ASR
+    /// beam); see `audio::capture::downmix`.
+    #[serde(default)]
+    pub capture_channel: Option<u16>,
     /// Optional low-frequency confirmation from the ReSpeaker XVF3800 USB API.
     #[serde(default)]
     pub respeaker_vad: RespeakerVadConfig,
@@ -189,6 +254,39 @@ fn default_mqtt_client_id() -> String {
 pub struct TtsConfig {
     #[serde(default = "default_sidecar_url")]
     pub sidecar_url: String,
+    /// Keep the WAV of every synthesized phrase, per voice, and serve
+    /// repeats from disk (see `tts::cache`).
+    #[serde(default = "default_true")]
+    pub cache: bool,
+    /// Where the phrase cache lives (one folder per voice).
+    #[serde(default = "default_tts_cache_dir")]
+    pub cache_dir: PathBuf,
+    /// Size limit of the phrase cache; least recently used phrases go first.
+    #[serde(default = "default_tts_cache_max_mb")]
+    pub cache_max_mb: u64,
+}
+
+impl Default for TtsConfig {
+    fn default() -> Self {
+        Self {
+            sidecar_url: default_sidecar_url(),
+            cache: true,
+            cache_dir: default_tts_cache_dir(),
+            cache_max_mb: default_tts_cache_max_mb(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_tts_cache_dir() -> PathBuf {
+    PathBuf::from("data/cache/tts/phrases")
+}
+
+fn default_tts_cache_max_mb() -> u64 {
+    300
 }
 
 fn default_sidecar_url() -> String {
@@ -207,8 +305,6 @@ pub struct VisionConfig {
     pub enabled: bool,
     #[serde(default = "default_camera_fps")]
     pub camera_fps: u32,
-    #[serde(default = "default_cat_confidence")]
-    pub cat_confidence: f32,
     #[serde(default = "default_cat_enter_frames")]
     pub cat_enter_frames: u32,
     #[serde(default = "default_cat_exit_frames")]
@@ -229,9 +325,6 @@ fn default_vision_enabled() -> bool {
 }
 fn default_camera_fps() -> u32 {
     5
-}
-fn default_cat_confidence() -> f32 {
-    0.35
 }
 fn default_cat_enter_frames() -> u32 {
     2
@@ -339,10 +432,6 @@ impl AppConfig {
             "vision.camera_fps must be in [1, 30]"
         );
         anyhow::ensure!(
-            (0.0..=1.0).contains(&self.vision.cat_confidence),
-            "vision.cat_confidence must be in [0, 1]"
-        );
-        anyhow::ensure!(
             self.vision.cat_enter_frames > 0,
             "vision.cat_enter_frames must be positive"
         );
@@ -374,6 +463,13 @@ impl AppConfig {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(feature = "hailo-vision")]
+    #[test]
+    fn vision_uses_the_shared_hailo_vdevice_group() {
+        assert_eq!(crate::vision::hailo::VDEVICE_GROUP, HAILO_VDEVICE_GROUP);
+    }
+
     use super::*;
 
     #[test]

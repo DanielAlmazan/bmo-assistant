@@ -1,0 +1,10 @@
+[package]
+name = "bmo-face"
+version = "0.1.0"
+edition = "2024"
+description = "BMO's animated face as pure data: state machine, lip-sync sampling and geometry, shared by every renderer"
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"

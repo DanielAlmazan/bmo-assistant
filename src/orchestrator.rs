@@ -55,9 +55,14 @@ impl Orchestrator {
         let test_file = std::env::var("BMO_TEST_FILE").ok();
 
         let wake_engine = Self::build_wake_engine(&self.config, test_mode)?;
+        // Touching the face on the Pi's screen starts listening too.
+        let listen_rx = self.state.listen.take_receiver();
 
         std::thread::spawn(move || {
             let mut pipeline = AudioPipeline::new(audio_config, event_tx);
+            if let Some(receiver) = listen_rx {
+                pipeline.set_listen_trigger(receiver);
+            }
 
             let result = if let Some(ref path) = test_file {
                 let p = std::path::Path::new(path);
@@ -83,6 +88,9 @@ impl Orchestrator {
                         wake_word.as_str()
                     );
                 }
+                AudioEvent::ListenCancelled => {
+                    self.state.set_state(BmoState::Idle).await;
+                }
                 AudioEvent::UtteranceReady { wake_word, audio } => {
                     tracing::info!(
                         "Command after '{}' ready, {} samples of audio",
@@ -92,8 +100,19 @@ impl Orchestrator {
                     self.state.set_state(BmoState::Thinking).await;
 
                     // 1. STT: convert audio to text
-                    let f32_audio = stt::i16_to_f32(&audio);
-                    let text = match self.stt.transcribe(&f32_audio, Some("es")) {
+                    // Whisper blocks for seconds: keep it off the tokio
+                    // workers so WebSocket and Telegram events keep flowing.
+                    let stt_engine = self.stt.clone();
+                    let transcription = tokio::task::spawn_blocking(move || {
+                        stt_engine.transcribe(&stt::i16_to_f32(&audio), Some("es"))
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        Err(stt::SttError::TranscriptionFailed(format!(
+                            "STT task failed: {error}"
+                        )))
+                    });
+                    let text = match transcription {
                         Ok(t) if t.is_empty() => {
                             tracing::warn!("STT returned empty — nothing transcribed");
                             self.state.set_state(BmoState::Idle).await;
@@ -101,6 +120,10 @@ impl Orchestrator {
                         }
                         Ok(t) => {
                             tracing::info!("STT: \"{}\"", t);
+                            // Shown as a subtitle on the Pi's face.
+                            self.state.publish_face_event(
+                                serde_json::json!({"type": "heard", "text": t}).to_string(),
+                            );
                             t
                         }
                         Err(e) => {
@@ -132,7 +155,10 @@ impl Orchestrator {
                                 "Lo siento, no he podido procesar eso.".to_string()
                             }
                             Ok(r) => {
-                                tracing::info!("LLM: \"{}\"", &r[..r.len().min(100)]);
+                                tracing::info!(
+                                    "LLM: \"{}\"",
+                                    r.chars().take(100).collect::<String>()
+                                );
                                 r
                             }
                             Err(e) => {
@@ -142,59 +168,31 @@ impl Orchestrator {
                         }
                     };
 
-                    // 3. TTS: synthesize speech
-                    self.state.set_state(BmoState::Speaking).await;
-                    match self.tts.synthesize(&response).await {
-                        Ok(wav_bytes) => {
-                            let cache_dir = std::path::Path::new("data/cache/tts");
-                            let output_path = cache_dir.join("bmo_response.wav");
-                            if let Err(error) = std::fs::create_dir_all(cache_dir) {
-                                tracing::error!(%error, "failed to create TTS cache directory");
-                            } else if let Err(error) = std::fs::write(&output_path, &wav_bytes) {
-                                tracing::error!(%error, "failed to write TTS output");
-                            } else {
-                                tracing::info!(
-                                    "TTS: {} bytes written to {}",
-                                    wav_bytes.len(),
-                                    output_path.display()
-                                );
-                                self.play_audio(&output_path);
-                            }
-                        }
-                        Err(e) => {
-                            tracing::error!("TTS failed: {e}");
-                        }
+                    // 3. TTS + lip-synced face; returns once playback ends
+                    //    and always leaves the state at Idle.
+                    let output_device = self
+                        .config
+                        .audio
+                        .output_device
+                        .clone()
+                        .unwrap_or_else(|| "hdmi_stereo".to_string());
+                    if let Err(error) = crate::tts::speaker::speak(
+                        &self.state,
+                        Some(&self.tts),
+                        &response,
+                        &output_device,
+                        "bmo_response",
+                    )
+                    .await
+                    {
+                        tracing::error!("TTS playback failed: {error:#}");
                     }
-
-                    self.state.set_state(BmoState::Idle).await;
                     tracing::debug!("State → Idle");
                 }
             }
         }
 
         Ok(())
-    }
-
-    fn play_audio(&self, path: &std::path::Path) {
-        // Simple playback via aplay (POSIX)
-        let path_str = path.to_string_lossy().to_string();
-        let output_device = self
-            .config
-            .audio
-            .output_device
-            .clone()
-            .unwrap_or_else(|| "hdmi_stereo".to_string());
-        std::thread::spawn(move || {
-            if let Err(e) = std::process::Command::new("pw-play")
-                .args(["--target", &output_device])
-                .arg(&path_str)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-            {
-                tracing::warn!("aplay failed: {e}");
-            }
-        });
     }
 
     fn build_wake_engine(

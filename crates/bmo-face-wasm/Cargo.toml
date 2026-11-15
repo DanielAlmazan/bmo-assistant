@@ -1,0 +1,12 @@
+[package]
+name = "bmo-face-wasm"
+version = "0.1.0"
+edition = "2024"
+description = "BMO's face model for the web page: bmo-face behind a tiny hand-written WebAssembly ABI"
+
+[lib]
+# cdylib: the .wasm for web/; rlib: native unit tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bmo-face = { path = "../bmo-face" }

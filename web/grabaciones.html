@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BMO · Grabaciones</title>
+  <link rel="stylesheet" href="/theme.css">
+  <style>
+    .tv{padding:10px;background:var(--bmo-teal-strong);border-radius:24px;box-shadow:var(--bmo-shadow)}
+    #player{display:block;width:100%;max-height:65vh;background:#050807;border-radius:16px}
+    .event{border-left:4px solid var(--bmo-yellow);padding:.5rem .7rem;margin:.5rem 0;display:flex;flex-wrap:wrap;align-items:center;gap:.4rem}
+    .block{font-variant-numeric:tabular-nums;display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;padding:.35rem 0}
+    .block + .block{border-top:1px solid var(--bmo-line)}
+    .pagination{display:flex;align-items:center;justify-content:center;gap:.5rem;margin-top:1rem}
+    .pagination button{white-space:nowrap;padding:.35rem .8rem;font-size:.92rem}
+    .pagination span{white-space:nowrap;font-size:.9rem}
+  </style>
+</head>
+<body>
+<main class="wide">
+  <h1>Grabaciones</h1>
+  <p class="lead">El archivo y sus eventos comparten el periodo de conservación configurado. Los bloques son de una hora.</p>
+  <div class="tv"><video id="player" controls playsinline></video></div>
+  <section>
+    <h2 class="dot dot-yellow">Eventos de gatos</h2>
+    <div id="events" class="muted">Cargando…</div>
+    <nav id="event-pagination" class="pagination" aria-label="Paginación de eventos" hidden>
+      <button id="events-previous" type="button">← Anterior</button>
+      <span id="events-page" class="muted"></span>
+      <button id="events-next" type="button">Siguiente →</button>
+    </nav>
+  </section>
+  <section>
+    <h2 class="dot dot-blue">Bloques de una hora</h2>
+    <div id="blocks" class="muted">Cargando…</div>
+    <nav id="recording-pagination" class="pagination" aria-label="Paginación de grabaciones" hidden>
+      <button id="recordings-previous" type="button">← Anterior</button>
+      <span id="recordings-page" class="muted"></span>
+      <button id="recordings-next" type="button">Siguiente →</button>
+    </nav>
+  </section>
+</main>
+<script>
+const fmt=d=>new Date(d).toLocaleString('es-ES');
+const bytes=n=>n>1e9?(n/1e9).toFixed(2)+' GB':(n/1e6).toFixed(1)+' MB';
+const player=document.querySelector('#player');
+let blocks=[];
+let eventPage=1;
+let recordingPage=1;
+function url(path){const [date,file]=path.split('/');return '/api/recordings/'+encodeURIComponent(date)+'/'+encodeURIComponent(file)}
+function attr(value){return String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll("'",'&#39;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
+// «Ir al vídeo» starts this many seconds before the cat appears.
+const LEAD_SECONDS=2;
+function play(path,offset){
+  player.src=url(path);
+  const start=Math.max(0,(Number(offset)||0)-LEAD_SECONDS);
+  if(start>0){
+    // Seek once the browser knows the length (it reads the index by range).
+    player.addEventListener('loadedmetadata',()=>{
+      const end=Number.isFinite(player.duration)?player.duration-0.5:start;
+      player.currentTime=Math.max(0,Math.min(start,end));
+    },{once:true});
+  }
+  player.play().catch(()=>{});
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+function bindPlayButtons(){document.querySelectorAll('[data-path]').forEach(button=>button.onclick=()=>play(button.dataset.path,button.dataset.offset))}
+async function loadEvents(page=1){
+  const response=await fetch('/api/cat-events?page='+page);
+  if(!response.ok)throw new Error();
+  const result=await response.json();
+  eventPage=result.page;
+  document.querySelector('#events').innerHTML=result.events.length?result.events.map(event=>{
+    const recordingPath=result.recording_paths[event.id];
+    const offset=(result.recording_offsets||{})[event.id];
+    const end=event.ended_at?' · hasta '+fmt(event.ended_at):' · en curso o interrumpido';
+    return '<div class="event"><strong>Gato detectado</strong> · '+fmt(event.started_at)+end+' · '+Math.round(event.confidence*100)+'% '+(recordingPath?'<button class="small" data-path="'+attr(recordingPath)+'"'+(offset!=null?' data-offset="'+attr(offset)+'"':'')+'>Ir al vídeo</button>':'<span class="muted">sin bloque conservado</span>')+'</div>'
+  }).join(''):'<span class="muted">Aún no hay eventos guardados.</span>';
+  const pagination=document.querySelector('#event-pagination');
+  pagination.hidden=result.total_pages<=1;
+  document.querySelector('#events-page').textContent='Página '+result.page+' de '+Math.max(result.total_pages,1);
+  document.querySelector('#events-previous').disabled=result.page<=1;
+  document.querySelector('#events-next').disabled=result.page>=result.total_pages;
+  bindPlayButtons();
+}
+async function fetchRecordingPage(page){
+  const response=await fetch('/api/recordings?page='+page);
+  if(!response.ok)throw new Error();
+  return response.json();
+}
+async function loadRecordings(page=1){
+  const result=await fetchRecordingPage(page);
+  recordingPage=result.page;
+  document.querySelector('#blocks').innerHTML=result.recordings.length?result.recordings.map(block=>'<div class="block">'+fmt(block.started_at)+' · '+bytes(block.size_bytes)+' <button class="small" data-path="'+attr(block.path)+'">Reproducir</button> <a class="button small" href="'+attr(url(block.path))+'" download>Descargar</a></div>').join(''):'<span class="muted">Aún no hay bloques grabados.</span>';
+  const pagination=document.querySelector('#recording-pagination');
+  pagination.hidden=result.total_pages<=1;
+  document.querySelector('#recordings-page').textContent='Página '+result.page+' de '+Math.max(result.total_pages,1);
+  document.querySelector('#recordings-previous').disabled=result.page<=1;
+  document.querySelector('#recordings-next').disabled=result.page>=result.total_pages;
+  bindPlayButtons();
+}
+async function load(){
+  try{
+    await loadRecordings();
+    await loadEvents();
+    bindPlayButtons();
+  }catch(_){
+    document.querySelector('#events').textContent='No se pudo cargar el catálogo.';
+    document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.';
+  }
+}
+document.querySelector('#events-previous').onclick=()=>loadEvents(eventPage-1).catch(()=>document.querySelector('#events').textContent='No se pudo cargar el catálogo.');
+document.querySelector('#events-next').onclick=()=>loadEvents(eventPage+1).catch(()=>document.querySelector('#events').textContent='No se pudo cargar el catálogo.');
+document.querySelector('#recordings-previous').onclick=()=>loadRecordings(recordingPage-1).catch(()=>document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.');
+document.querySelector('#recordings-next').onclick=()=>loadRecordings(recordingPage+1).catch(()=>document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.');
+load();
+</script>
+<script src="/nav.js" defer></script>
+</body>
+</html>

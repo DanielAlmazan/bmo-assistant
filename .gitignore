@@ -22,6 +22,9 @@ node_modules/
 # User-edited runtime settings (written by /ajustes and Telegram)
 /data/settings.json
 /data/settings.json.tmp
+# User-edited command catalogue (written by /comandos)
+/data/comandos.json
+/data/comandos.json.tmp
 # Local backups of .env (contain secrets)
 /data/.env.bak*
 /data/run/
@@ -60,3 +63,10 @@ node_modules/
 # Throwaway archives (per-session scratch kept for reference)
 /build-deps/_archive_*/
 /.dev-scratch/
+
+# Local Claude Code settings and worktrees
+/.claude/settings.local.json
+/.claude/worktrees/
+
+# Previous binaries kept on the Pi for rollback
+*.prev-*

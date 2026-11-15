@@ -42,9 +42,17 @@
 //     Qwen2-1.5B-Instruct-Function-Calling-v1 this registers the tool
 //     definitions so the model emits the correct `tool_call` XML block.
 //
-// On stdout, the shim writes the model's full response followed by an
-// immediate flush, then loops. On EOF on stdin (or SIGTERM/SIGINT),
-// the shim cleans up VDevice + LLM and exits with status 0.
+//   type = 2 (structured, streamed reply)
+//     Same payload as type 1. The reply is streamed instead: one
+//     length-prefixed frame per generated chunk as soon as the model
+//     produces it, then a zero-length frame to end it. Chunks are raw
+//     token text and may split a multi-byte UTF-8 character.
+//
+// On stdout, for types 0 and 1 the shim writes the model's full response
+// as one length-prefixed frame followed by an immediate flush, then loops.
+// If generation fails it writes the error frame 0xFFFFFFFF instead (for
+// type 2 that frame also ends the stream). On EOF on stdin (or
+// SIGTERM/SIGINT), the shim cleans up VDevice + LLM and exits with status 0.
 //
 // stderr is reserved for human-readable logs.
 //
@@ -53,7 +61,7 @@
 //   hailo_bmo_bridge <hef_path>
 //
 // Env vars (optional, with defaults):
-//   HAILO_BMO_MAX_TOKENS   default 256
+//   HAILO_BMO_MAX_TOKENS   default 128
 //   HAILO_BMO_TEMPERATURE  default 0.7
 //   HAILO_BMO_TOP_P        default 0.9
 //   HAILO_BMO_TOP_K        default 40
@@ -108,6 +116,18 @@ static bool write_msg(std::ostream &out, const std::string &payload)
     out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
     out.flush();
     return out.good();
+}
+
+// Frame written instead of a reply (or to end a stream) when generation
+// fails, so the parent never blocks waiting for a reply that will not come.
+// The Rust side caps real frames at 4 MiB, so this value is unambiguous.
+static constexpr uint32_t kErrorFrame = 0xFFFFFFFFu;
+
+static bool write_error_frame(std::ostream &out)
+{
+    bool ok = write_u32_be(out, kErrorFrame);
+    out.flush();
+    return ok && out.good();
 }
 
 // Read exactly N bytes from a streambuf. Returns false on EOF/error.
@@ -245,7 +265,22 @@ int main(int argc, char **argv)
               << "\n";
 
     // ---- 1. Boot VDevice + LLM ----
-    auto vdevice_exp = hailort::VDevice::create_shared();
+    // Join a named VDevice group so the Hailo-10H is shared with the
+    // vision pipeline (hailonet `vdevice-group-id`) in another process.
+    // The default group id ("UNIQUE") takes the device exclusively and
+    // fails with HAILO_OUT_OF_PHYSICAL_DEVICES while vision is running.
+    // Hailo-10H shares across processes without the HailoRT service.
+    const char *group_env = std::getenv("HAILO_BMO_VDEVICE_GROUP");
+    const std::string group_id = (group_env && *group_env) ? group_env : "SHARED";
+    hailo_vdevice_params_t vdevice_params {};
+    if (hailo_init_vdevice_params(&vdevice_params) != HAILO_SUCCESS) {
+        std::cerr << "[hailo-bmo-bridge] hailo_init_vdevice_params failed\n";
+        return 1;
+    }
+    vdevice_params.group_id = group_id.c_str();
+    vdevice_params.scheduling_algorithm = HAILO_SCHEDULING_ALGORITHM_ROUND_ROBIN;
+    std::cerr << "[hailo-bmo-bridge] vdevice group=" << group_id << "\n";
+    auto vdevice_exp = hailort::VDevice::create_shared(vdevice_params);
     if (!vdevice_exp) {
         std::cerr << "[hailo-bmo-bridge] VDevice::create_shared failed: "
                   << vdevice_exp.status() << "\n";
@@ -333,8 +368,10 @@ int main(int argc, char **argv)
         if (msg_type == 0) {
             // Legacy text path. Whole envelope body is the ChatML prompt.
             prompt.assign(body, body_len);
-        } else if (msg_type == 1) {
+        } else if (msg_type == 1 || msg_type == 2) {
             // Structured path. Two length-prefixed batches: messages, tools.
+            // msg_type 2 has the same body but streams the reply: one frame
+            // per generated chunk, then a zero-length frame.
             if (!read_n_strings(body_stream, json_msgs)) {
                 std::cerr << "[hailo-bmo-bridge] failed to read structured "
                           << "messages from envelope\n";
@@ -347,16 +384,20 @@ int main(int argc, char **argv)
             }
             std::cerr << "[hailo-bmo-bridge] structured request: "
                       << json_msgs.size() << " msgs, "
-                      << tools_json.size() << " tools\n";
+                      << tools_json.size() << " tools"
+                      << (msg_type == 2 ? ", streaming" : "") << "\n";
         } else {
-            std::cerr << "[hailo-bmo-bridge] unknown msg_type=" << msg_type
-                      << "; expected 0 (text) or 1 (structured)\n";
+            std::cerr << "[hailo-bmo-bridge] unknown msg_type="
+                      << static_cast<unsigned>(msg_type)
+                      << "; expected 0 (text), 1 (structured) or 2 (streamed)\n";
+            if (!write_error_frame(std::cout)) break;
             continue;
         }
         // Reusable: drop unused std::string prompt = ... after we extract
         // msg_type==1 below. Keeping the `prompt` variable lets the rest
         // of the loop stay unchanged below this block.
 
+        const bool streaming = (msg_type == 2);
         auto t_turn_start = std::chrono::steady_clock::now();
 
         // The Hailo API used to insist on only one generator at a time
@@ -400,6 +441,7 @@ int main(int argc, char **argv)
         if (write_status != HAILO_SUCCESS) {
             std::cerr << "[hailo-bmo-bridge] generator.write failed: "
                       << write_status << "\n";
+            if (!write_error_frame(std::cout)) break;
             // Try to recover by rebuilding the generator on the next
             // iteration. Bail out of this one.
             generator.reset();
@@ -414,6 +456,7 @@ int main(int argc, char **argv)
         if (!comp_exp) {
             std::cerr << "[hailo-bmo-bridge] generate failed: "
                       << comp_exp.status() << "\n";
+            if (!write_error_frame(std::cout)) break;
             generator.reset();
             auto fresh = llm.create_generator(params);
             if (!fresh) break;
@@ -423,14 +466,26 @@ int main(int argc, char **argv)
         auto completion = std::move(comp_exp.value());
 
         std::string response;
-        // Pull tokens until the model signals end-of-generation. The
-        // shim accumulates and returns the full text; BMO never sees
-        // a partial answer.
+        bool stream_ok = true;
+        std::optional<std::chrono::steady_clock::time_point> t_first_chunk;
+        // Forward one generated chunk: streamed requests get it right away
+        // (BMO starts speaking after the first sentence), and every request
+        // keeps the full text for the trace and the non-streamed reply.
+        // Empty chunks are skipped because a zero-length frame ends a stream.
+        auto on_chunk = [&](const std::string &chunk) {
+            if (chunk.empty()) return;
+            if (!t_first_chunk) t_first_chunk = std::chrono::steady_clock::now();
+            response += chunk;
+            if (streaming && stream_ok && !write_msg(std::cout, chunk)) {
+                stream_ok = false;
+            }
+        };
+        // Pull tokens until the model signals end-of-generation.
         while (completion.generation_status() ==
                g::LLMGeneratorCompletion::Status::GENERATING) {
             auto next = completion.read();
             if (!next) break;
-            response += next.value();
+            on_chunk(next.value());
         }
         // One last read in case the loop above exited before the
         // final token landed (status can flip between the read and
@@ -438,7 +493,7 @@ int main(int argc, char **argv)
         if (completion.generation_status() ==
             g::LLMGeneratorCompletion::Status::GENERATING) {
             auto next = completion.read();
-            if (next) response += next.value();
+            if (next) on_chunk(next.value());
         }
         auto t_after_decode = std::chrono::steady_clock::now();
 
@@ -451,13 +506,18 @@ int main(int argc, char **argv)
             std::cerr << "[hailo-bmo-bridge] trace turn: clear=" << ms(t_turn_start, t_after_clear)
                       << " write="     << ms(t_after_clear,  t_after_write)
                       << " gen_call="  << ms(t_after_write,  t_after_generate_call)
+                      << " first_chunk=" << (t_first_chunk ? ms(t_after_generate_call, *t_first_chunk) : -1)
                       << " decode="    << ms(t_after_generate_call, t_after_decode)
                       << " total="     << ms(t_turn_start,   t_after_decode)
                       << " resp_bytes=" << response.size() << "\n";
         }
         (void)t_after_clear; (void)t_after_write; (void)t_after_generate_call; (void)t_after_decode;
 
-        if (!write_msg(std::cout, response)) {
+        // Streamed replies end with a zero-length frame; the others are
+        // one frame with the whole text.
+        const bool wrote = streaming ? (stream_ok && write_msg(std::cout, std::string()))
+                                     : write_msg(std::cout, response);
+        if (!wrote) {
             std::cerr << "[hailo-bmo-bridge] stdout write failed; exiting\n";
             break;
         }

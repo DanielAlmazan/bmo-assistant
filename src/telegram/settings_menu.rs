@@ -6,13 +6,16 @@
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
 use crate::settings::{
-    AlertSchedule, MAX_ALERT_COOLDOWN_MINUTES, RuntimeSettings, SettingsPatch, parse_hhmm,
+    AlertSchedule, CAT_CONFIDENCE_PERCENT_RANGE, MAX_ALERT_COOLDOWN_MINUTES, RuntimeSettings,
+    SettingsPatch, parse_hhmm,
 };
 
 /// Prefix of every callback payload owned by this menu.
 const CALLBACK_PREFIX: &str = "ajustes:";
 /// Values cycled by the cooldown button, in minutes.
 const COOLDOWN_STEPS: [u32; 7] = [0, 5, 10, 15, 30, 60, 120];
+/// Values cycled by the confidence button, in percent.
+const CONFIDENCE_STEPS: [u8; 6] = [40, 50, 60, 70, 80, 90];
 
 /// A recognised settings command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +26,8 @@ pub enum SettingsCommand {
     Schedule(ScheduleArg),
     /// `/intervalo N`: minimum minutes between alerts.
     Cooldown(u32),
+    /// `/confianza N`: minimum cat confidence in percent.
+    Confidence(u8),
 }
 
 /// Argument of `/horario`.
@@ -39,7 +44,8 @@ pub const USAGE: &str = "Usa:\n\
     • /ajustes — ver y cambiar ajustes\n\
     • /horario 09:00-23:00 — avisar solo en esa franja\n\
     • /horario siempre — avisar a cualquier hora\n\
-    • /intervalo 10 — mínimo de minutos entre avisos (0 = sin límite)";
+    • /intervalo 10 — mínimo de minutos entre avisos (0 = sin límite)\n\
+    • /confianza 70 — confianza mínima para contar un gato (10–95 %)";
 
 /// Parse `text` as a settings command. `None` means "not a settings
 /// command"; `Some(Err(_))` means it was one but the argument is invalid.
@@ -53,6 +59,7 @@ pub fn parse_settings_command(text: &str) -> Option<Result<SettingsCommand, Stri
         "/ajustes" | "/settings" => Some(Ok(SettingsCommand::Show)),
         "/horario" => Some(parse_schedule_arg(arg).map(SettingsCommand::Schedule)),
         "/intervalo" => Some(parse_cooldown_arg(arg).map(SettingsCommand::Cooldown)),
+        "/confianza" => Some(parse_confidence_arg(arg).map(SettingsCommand::Confidence)),
         _ => None,
     }
 }
@@ -68,7 +75,8 @@ fn parse_schedule_arg(arg: &str) -> Result<ScheduleArg, String> {
     let (start, end) = arg
         .split_once(['-', '–'])
         .ok_or_else(|| format!("Formato de horario no válido.\n\n{USAGE}"))?;
-    let start = parse_hhmm(start).ok_or_else(|| format!("Hora de inicio no válida: «{}».", start.trim()))?;
+    let start = parse_hhmm(start)
+        .ok_or_else(|| format!("Hora de inicio no válida: «{}».", start.trim()))?;
     let end = parse_hhmm(end).ok_or_else(|| format!("Hora de fin no válida: «{}».", end.trim()))?;
     if start == end {
         return Err("El inicio y el fin del horario deben ser distintos.".into());
@@ -95,8 +103,26 @@ fn parse_cooldown_arg(arg: &str) -> Result<u32, String> {
     Ok(minutes)
 }
 
-/// Patch produced by a parsed `/horario` or `/intervalo` command.
-pub fn command_patch(command: &SettingsCommand, current: &RuntimeSettings) -> Option<SettingsPatch> {
+fn parse_confidence_arg(arg: &str) -> Result<u8, String> {
+    let digits = arg.trim().trim_end_matches('%').trim();
+    let percent: u8 = digits
+        .parse()
+        .map_err(|_| format!("Indica el porcentaje con un número.\n\n{USAGE}"))?;
+    if !CAT_CONFIDENCE_PERCENT_RANGE.contains(&percent) {
+        return Err(format!(
+            "La confianza debe estar entre {} y {} %.",
+            CAT_CONFIDENCE_PERCENT_RANGE.start(),
+            CAT_CONFIDENCE_PERCENT_RANGE.end()
+        ));
+    }
+    Ok(percent)
+}
+
+/// Patch produced by a parsed `/horario`, `/intervalo` or `/confianza` command.
+pub fn command_patch(
+    command: &SettingsCommand,
+    current: &RuntimeSettings,
+) -> Option<SettingsPatch> {
     match command {
         SettingsCommand::Show => None,
         SettingsCommand::Schedule(ScheduleArg::Always) => Some(SettingsPatch {
@@ -114,6 +140,10 @@ pub fn command_patch(command: &SettingsCommand, current: &RuntimeSettings) -> Op
             alert_cooldown_minutes: Some(*minutes),
             ..SettingsPatch::default()
         }),
+        SettingsCommand::Confidence(percent) => Some(SettingsPatch {
+            cat_min_confidence_percent: Some(*percent),
+            ..SettingsPatch::default()
+        }),
     }
 }
 
@@ -123,7 +153,13 @@ pub fn callback_patch(data: &str, current: &RuntimeSettings) -> Option<SettingsP
     let mut patch = SettingsPatch::default();
     match action {
         "deteccion" => patch.cat_detection = Some(!current.cat_detection),
+        "confianza" => {
+            patch.cat_min_confidence_percent =
+                Some(next_confidence(current.cat_min_confidence_percent));
+        }
+        "personas" => patch.ignore_cats_on_person = Some(!current.ignore_cats_on_person),
         "avisos" => patch.cat_alerts = Some(!current.cat_alerts),
+        "sonido" => patch.confirm_chime = Some(!current.confirm_chime),
         "horario" => {
             patch.alert_schedule = Some(AlertSchedule {
                 enabled: !current.alert_schedule.enabled,
@@ -136,6 +172,15 @@ pub fn callback_patch(data: &str, current: &RuntimeSettings) -> Option<SettingsP
         _ => return None,
     }
     Some(patch)
+}
+
+/// Next confidence step after `current`, wrapping to the lowest.
+fn next_confidence(current: u8) -> u8 {
+    CONFIDENCE_STEPS
+        .iter()
+        .copied()
+        .find(|step| *step > current)
+        .unwrap_or(CONFIDENCE_STEPS[0])
 }
 
 /// Next cooldown step after `current`, wrapping to `0`.
@@ -176,13 +221,19 @@ pub fn summary_text(settings: &RuntimeSettings, vision_available: bool) -> Strin
     let mut text = format!(
         "⚙️ Ajustes de BMO\n\n\
          🐈 Detección de gatos: {}\n\
+         🎯 Confianza mínima: {} %\n\
+         🧍 Ignorar gatos sobre personas: {}\n\
          🔔 Avisos por Telegram: {}\n\
          🕘 Horario de avisos: {}\n\
-         ⏱ Mínimo entre avisos: {}",
+         ⏱ Mínimo entre avisos: {}\n\
+         🎵 Sonido de confirmación: {}",
         on_off(settings.cat_detection),
+        settings.cat_min_confidence_percent,
+        on_off(settings.ignore_cats_on_person),
         on_off(settings.cat_alerts),
         schedule_label(&settings.alert_schedule),
         cooldown_label(settings.alert_cooldown_minutes),
+        on_off(settings.confirm_chime),
     );
     if !vision_available {
         text.push_str(
@@ -190,7 +241,10 @@ pub fn summary_text(settings: &RuntimeSettings, vision_available: bool) -> Strin
              pero no tendrán efecto hasta que arranque.",
         );
     }
-    text.push_str("\n\nCambia el horario con /horario 09:00-23:00 o /horario siempre.");
+    text.push_str(
+        "\n\nCambia el horario con /horario 09:00-23:00 o /horario siempre, \
+         y la confianza con /confianza 70.",
+    );
     text
 }
 
@@ -215,6 +269,19 @@ pub fn keyboard(settings: &RuntimeSettings) -> InlineKeyboardMarkup {
             format!("🐈 Detección: {}", on_off(settings.cat_detection)),
             "deteccion",
         )],
+        vec![
+            button(
+                format!("🎯 Confianza: {} %", settings.cat_min_confidence_percent),
+                "confianza",
+            ),
+            button(
+                format!(
+                    "🧍 Ignorar en personas: {}",
+                    on_off(settings.ignore_cats_on_person)
+                ),
+                "personas",
+            ),
+        ],
         vec![button(
             format!("🔔 Avisos: {}", on_off(settings.cat_alerts)),
             "avisos",
@@ -226,6 +293,13 @@ pub fn keyboard(settings: &RuntimeSettings) -> InlineKeyboardMarkup {
                 cooldown_label(settings.alert_cooldown_minutes)
             ),
             "intervalo",
+        )],
+        vec![button(
+            format!(
+                "🎵 Sonido de confirmación: {}",
+                on_off(settings.confirm_chime)
+            ),
+            "sonido",
         )],
     ])
 }
@@ -280,10 +354,22 @@ mod tests {
     #[test]
     fn rejects_bad_schedule_and_cooldown_arguments() {
         assert!(matches!(parse_settings_command("/horario"), Some(Err(_))));
-        assert!(matches!(parse_settings_command("/horario 25-3"), Some(Err(_))));
-        assert!(matches!(parse_settings_command("/horario 9-9"), Some(Err(_))));
-        assert!(matches!(parse_settings_command("/intervalo diez"), Some(Err(_))));
-        assert!(matches!(parse_settings_command("/intervalo 5000"), Some(Err(_))));
+        assert!(matches!(
+            parse_settings_command("/horario 25-3"),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            parse_settings_command("/horario 9-9"),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            parse_settings_command("/intervalo diez"),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            parse_settings_command("/intervalo 5000"),
+            Some(Err(_))
+        ));
     }
 
     #[test]
@@ -308,11 +394,8 @@ mod tests {
             },
             ..RuntimeSettings::default()
         };
-        let patch = command_patch(
-            &SettingsCommand::Schedule(ScheduleArg::Always),
-            &current,
-        )
-        .expect("patch");
+        let patch = command_patch(&SettingsCommand::Schedule(ScheduleArg::Always), &current)
+            .expect("patch");
         let schedule = patch.alert_schedule.expect("schedule");
         assert!(!schedule.enabled);
         assert_eq!((schedule.start, schedule.end), (t(8, 0), t(22, 0)));
@@ -322,12 +405,15 @@ mod tests {
     fn buttons_toggle_and_cycle() {
         let current = RuntimeSettings::default();
         assert_eq!(
-            callback_patch("ajustes:deteccion", &current)
-                .and_then(|patch| patch.cat_detection),
+            callback_patch("ajustes:deteccion", &current).and_then(|patch| patch.cat_detection),
             Some(false)
         );
         assert_eq!(
             callback_patch("ajustes:avisos", &current).and_then(|patch| patch.cat_alerts),
+            Some(false)
+        );
+        assert_eq!(
+            callback_patch("ajustes:sonido", &current).and_then(|patch| patch.confirm_chime),
             Some(false)
         );
         assert_eq!(
@@ -343,6 +429,39 @@ mod tests {
         );
         assert_eq!(callback_patch("otra:cosa", &current), None);
         assert_eq!(callback_patch("ajustes:desconocido", &current), None);
+    }
+
+    #[test]
+    fn parses_confidence_command() {
+        assert_eq!(
+            parse_settings_command("/confianza 70 %"),
+            Some(Ok(SettingsCommand::Confidence(70)))
+        );
+        assert!(matches!(
+            parse_settings_command("/confianza 5"),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            parse_settings_command("/confianza alta"),
+            Some(Err(_))
+        ));
+    }
+
+    #[test]
+    fn confidence_and_person_buttons() {
+        let current = RuntimeSettings::default();
+        assert_eq!(
+            callback_patch("ajustes:confianza", &current)
+                .and_then(|patch| patch.cat_min_confidence_percent),
+            Some(70)
+        );
+        assert_eq!(
+            callback_patch("ajustes:personas", &current)
+                .and_then(|patch| patch.ignore_cats_on_person),
+            Some(false)
+        );
+        assert_eq!(next_confidence(90), 40);
+        assert_eq!(next_confidence(65), 70);
     }
 
     #[test]

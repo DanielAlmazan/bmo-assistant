@@ -27,6 +27,8 @@ use tokio::sync::{Mutex, watch};
 const DEFAULT_SETTINGS_PATH: &str = "data/settings.json";
 /// Upper bound for the alert cooldown: one day.
 pub const MAX_ALERT_COOLDOWN_MINUTES: u32 = 24 * 60;
+/// Accepted range for [`RuntimeSettings::cat_min_confidence_percent`].
+pub const CAT_CONFIDENCE_PERCENT_RANGE: std::ops::RangeInclusive<u8> = 10..=95;
 /// Refuse to parse settings files larger than this; a legitimate one is tiny.
 const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 
@@ -98,6 +100,14 @@ pub struct RuntimeSettings {
     /// Run the Hailo cat detector on camera frames. When off, the live
     /// preview keeps working but no cat events or alerts are produced.
     pub cat_detection: bool,
+    /// Minimum YOLO confidence, in percent, for a detection to count as a
+    /// cat. Lower values catch more real cats (e.g. under IR at night) but
+    /// also more false positives.
+    pub cat_min_confidence_percent: u8,
+    /// Discard "cats" whose box lies mostly inside a detected person: the
+    /// generic COCO model confuses legs, clothes and chairs next to a
+    /// person with cats. Trade-off: a cat on someone's lap is missed.
+    pub ignore_cats_on_person: bool,
     /// Send Telegram messages when a cat enters the frame. Events are still
     /// recorded for `/review` when this is off.
     pub cat_alerts: bool,
@@ -105,22 +115,74 @@ pub struct RuntimeSettings {
     pub alert_schedule: AlertSchedule,
     /// Minimum minutes between two alerts; `0` disables the cooldown.
     pub alert_cooldown_minutes: u32,
+    /// Play a short chime when a command succeeds silently (device
+    /// orders say nothing, see [`crate::tts::chime`]). Off means total
+    /// silence.
+    pub confirm_chime: bool,
+    /// Night window in which the face on the Pi's screen sleeps (same
+    /// shape as the alert window; `enabled: false` never sleeps).
+    pub face_sleep: AlertSchedule,
+    /// Minutes asleep before the face screen goes dark; `0` never.
+    pub face_screen_off_minutes: u32,
+    /// Subtitles on the Pi's face: what BMO says and what it heard.
+    pub face_subtitles: bool,
+}
+
+/// Longest wait before the face screen goes dark.
+pub const MAX_FACE_SCREEN_OFF_MINUTES: u32 = 240;
+
+/// Default night window for the face: 23:30–07:30.
+fn default_face_sleep() -> AlertSchedule {
+    AlertSchedule {
+        enabled: true,
+        start: NaiveTime::from_hms_opt(23, 30, 0).unwrap_or_default(),
+        end: NaiveTime::from_hms_opt(7, 30, 0).unwrap_or_default(),
+    }
 }
 
 impl Default for RuntimeSettings {
     fn default() -> Self {
         Self {
             cat_detection: true,
+            cat_min_confidence_percent: 60,
+            ignore_cats_on_person: true,
             cat_alerts: true,
             alert_schedule: AlertSchedule::default(),
             alert_cooldown_minutes: 0,
+            confirm_chime: true,
+            face_sleep: default_face_sleep(),
+            face_screen_off_minutes: 10,
+            face_subtitles: true,
         }
     }
 }
 
 impl RuntimeSettings {
+    /// Minimum cat confidence as a fraction in `[0, 1]`.
+    pub fn cat_min_confidence(&self) -> f32 {
+        f32::from(self.cat_min_confidence_percent) / 100.0
+    }
+
     fn validate(&self) -> Result<(), SettingsError> {
         self.alert_schedule.validate()?;
+        if !CAT_CONFIDENCE_PERCENT_RANGE.contains(&self.cat_min_confidence_percent) {
+            return Err(SettingsError::Invalid(format!(
+                "la confianza mínima debe estar entre {} y {} %",
+                CAT_CONFIDENCE_PERCENT_RANGE.start(),
+                CAT_CONFIDENCE_PERCENT_RANGE.end()
+            )));
+        }
+        if self.face_sleep.enabled && self.face_sleep.start == self.face_sleep.end {
+            return Err(SettingsError::Invalid(
+                "el horario nocturno de la pantalla necesita horas de inicio y fin distintas"
+                    .into(),
+            ));
+        }
+        if self.face_screen_off_minutes > MAX_FACE_SCREEN_OFF_MINUTES {
+            return Err(SettingsError::Invalid(format!(
+                "la pantalla no puede esperar más de {MAX_FACE_SCREEN_OFF_MINUTES} minutos para apagarse"
+            )));
+        }
         if self.alert_cooldown_minutes > MAX_ALERT_COOLDOWN_MINUTES {
             return Err(SettingsError::Invalid(format!(
                 "el intervalo entre avisos no puede superar {MAX_ALERT_COOLDOWN_MINUTES} minutos"
@@ -135,6 +197,12 @@ impl RuntimeSettings {
         if let Some(value) = patch.cat_detection {
             next.cat_detection = value;
         }
+        if let Some(value) = patch.cat_min_confidence_percent {
+            next.cat_min_confidence_percent = value;
+        }
+        if let Some(value) = patch.ignore_cats_on_person {
+            next.ignore_cats_on_person = value;
+        }
         if let Some(value) = patch.cat_alerts {
             next.cat_alerts = value;
         }
@@ -143,6 +211,18 @@ impl RuntimeSettings {
         }
         if let Some(value) = patch.alert_cooldown_minutes {
             next.alert_cooldown_minutes = value;
+        }
+        if let Some(value) = patch.confirm_chime {
+            next.confirm_chime = value;
+        }
+        if let Some(value) = patch.face_sleep {
+            next.face_sleep = value;
+        }
+        if let Some(value) = patch.face_screen_off_minutes {
+            next.face_screen_off_minutes = value;
+        }
+        if let Some(value) = patch.face_subtitles {
+            next.face_subtitles = value;
         }
         next
     }
@@ -153,9 +233,15 @@ impl RuntimeSettings {
 #[serde(deny_unknown_fields)]
 pub struct SettingsPatch {
     pub cat_detection: Option<bool>,
+    pub cat_min_confidence_percent: Option<u8>,
+    pub ignore_cats_on_person: Option<bool>,
     pub cat_alerts: Option<bool>,
     pub alert_schedule: Option<AlertSchedule>,
     pub alert_cooldown_minutes: Option<u32>,
+    pub confirm_chime: Option<bool>,
+    pub face_sleep: Option<AlertSchedule>,
+    pub face_screen_off_minutes: Option<u32>,
+    pub face_subtitles: Option<bool>,
 }
 
 /// Outcome of [`alert_decision`].
@@ -289,7 +375,10 @@ async fn write_settings_atomically(
 ) -> Result<(), SettingsError> {
     let mut bytes = serde_json::to_vec_pretty(settings)?;
     bytes.push(b'\n');
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         tokio::fs::create_dir_all(parent).await?;
     }
     let mut tmp = path.as_os_str().to_owned();
@@ -379,6 +468,59 @@ mod tests {
             ..RuntimeSettings::default()
         };
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn face_settings_default_to_a_night_window_and_validate() {
+        let defaults = RuntimeSettings::default();
+        assert!(defaults.face_sleep.enabled && defaults.face_sleep.allows(t(2, 0)));
+        assert!(!defaults.face_sleep.allows(t(12, 0)) || !defaults.face_sleep.enabled);
+        assert!(defaults.face_subtitles);
+        let bad = RuntimeSettings {
+            face_sleep: window(t(1, 0), t(1, 0)),
+            ..RuntimeSettings::default()
+        };
+        assert!(bad.validate().is_err());
+        let bad = RuntimeSettings {
+            face_screen_off_minutes: 999,
+            ..RuntimeSettings::default()
+        };
+        assert!(bad.validate().is_err());
+        // Old settings files without the face fields still load.
+        let old: RuntimeSettings =
+            serde_json::from_str(r#"{"confirm_chime":false}"#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(old.face_screen_off_minutes, 10);
+    }
+
+    #[test]
+    fn cat_confidence_outside_range_is_rejected() {
+        for percent in [0, 9, 96, 100] {
+            let settings = RuntimeSettings {
+                cat_min_confidence_percent: percent,
+                ..RuntimeSettings::default()
+            };
+            assert!(settings.validate().is_err(), "{percent} % accepted");
+        }
+        let settings = RuntimeSettings {
+            cat_min_confidence_percent: 60,
+            ..RuntimeSettings::default()
+        };
+        assert!(settings.validate().is_ok());
+        assert!((settings.cat_min_confidence() - 0.6).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn older_settings_files_get_the_new_detection_defaults() {
+        let settings: RuntimeSettings =
+            serde_json::from_str(r#"{"cat_detection":true,"alert_cooldown_minutes":10}"#)
+                .expect("valid settings json");
+        assert_eq!(settings.cat_min_confidence_percent, 60);
+        assert!(settings.ignore_cats_on_person);
+        assert_eq!(settings.alert_cooldown_minutes, 10);
+        assert!(
+            settings.confirm_chime,
+            "the chime is on unless switched off"
+        );
     }
 
     #[test]

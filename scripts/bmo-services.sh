@@ -4,7 +4,7 @@
 set -euo pipefail
 
 action="${1:-start}"
-services=(bmo-tts.service bmo-camera.service bmo-ai.service)
+services=(bmo-tts.service bmo-camera.service bmo-ai.service bmo-face.service)
 
 case "${action}" in
     start|stop|restart)

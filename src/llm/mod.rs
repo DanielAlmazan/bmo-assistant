@@ -67,6 +67,32 @@ pub trait LlmEngine: Send + Sync {
         let _ = _tools_json;
         self.chat(user_message, history)
     }
+
+    /// Load whatever the engine needs so the first real request is fast.
+    /// Called once in the background at startup; the default does nothing.
+    fn warm_up(&mut self) -> Result<(), LlmError> {
+        Ok(())
+    }
+
+    /// Like [`LlmEngine::complete_structured`], but calls `on_chunk` with
+    /// each piece of the reply as soon as the engine produces it, so the
+    /// caller can start speaking before generation ends. Returns the full
+    /// reply, identical to the concatenated chunks.
+    ///
+    /// The default implementation does not stream: it generates the whole
+    /// reply and passes it to `on_chunk` once. The Hailo engine overrides it.
+    fn complete_structured_stream(
+        &mut self,
+        system_prompt: &str,
+        history: &[ChatMessage],
+        user_message: &str,
+        tools_json: &[String],
+        on_chunk: &mut dyn FnMut(&str),
+    ) -> Result<String, LlmError> {
+        let reply = self.complete_structured(system_prompt, history, user_message, tools_json)?;
+        on_chunk(&reply);
+        Ok(reply)
+    }
 }
 
 /// No-op engine used only when the selected inference backend was not compiled.

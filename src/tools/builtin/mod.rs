@@ -6,5 +6,8 @@
 //! is tool-agnostic — anything implementing `crate::tools::Tool`
 //! works.
 
+pub mod bmo_settings;
+pub mod domotics;
 pub mod get_time;
 pub mod time_narration;
+pub mod weather;
