@@ -1,5 +1,24 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-17 — La carpeta del proyecto pasa a ser /home/bmo/bmo-assistant
+
+- Movida `/home/bmo/bmo-ai` → `/home/bmo/bmo-assistant`, sin enlace.
+- `.env`: las 4 rutas absolutas (Whisper, LLM, `llama-cli`, HEF) pasan a
+  ser relativas al proyecto. Además se añaden `HAILO_BMO_BRIDGE`,
+  `FUNCTIONGEMMA_BIN` y `FUNCTIONGEMMA_MODEL`, porque el binario desplegado es
+  anterior a `src/paths.rs` y aún tiene compiladas las rutas viejas.
+- Corregidas las rutas guardadas en los entornos de Python (31 archivos de
+  `bin/`), las unidades (regeneradas con `install-units.sh`) y los tres
+  lanzadores del escritorio.
+- `CLAUDE.md` ya no menciona la ruta vieja.
+
+Probado en la Pi: arrancan los cinco servicios, el TTS sintetiza, la web y
+la API responden y la cámara vuelve a generar el directo. En el log, el
+arranque ya usa las rutas relativas (`Loading Whisper model from
+models/ggml-small.bin`) y salen las marcas habituales (Hailo «ready»,
+Telegram, Vosk «ready»), sin errores. No queda ninguna referencia a
+`/home/bmo/bmo-ai` en unidades, `.env`, entornos ni lanzadores.
+
 ## 2026-11-17 — Documentación del código en inglés; el proyecto se llama bmo-assistant
 
 - En inglés: `README.md`, `build-deps/README.md`, el README de las fuentes,
