@@ -7,7 +7,7 @@
 #   deploy/cross/build.sh face           # bmo-face-display
 #   deploy/cross/build.sh wasm           # web/bmo-face.wasm (copied into web/)
 #   deploy/cross/build.sh -- --example stt_bench --features whisper   # any cargo args
-#   deploy/cross/build.sh --deploy pi@raspberrypi:~/bmo-ai           # + install it on the Pi
+#   deploy/cross/build.sh --deploy pi@raspberrypi:~/bmo-assistant    # + install it on the Pi
 #
 # Environment:
 #   BMO_FEATURES   features for the bmo-ai build (default: llama,hailo-vision,hailo-llm)

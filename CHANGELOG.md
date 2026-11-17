@@ -1,5 +1,21 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-17 — Documentación del código en inglés; el proyecto se llama bmo-assistant
+
+- En inglés: `README.md`, `build-deps/README.md`, el README de las fuentes,
+  `scripts/train_bmo_voice/README.md` (antes `LEEME.md`), la plantilla de
+  Zigbee2MQTT, los comentarios de `config.toml` y la sección de `/tmp` de
+  `AGENTS.md`. Siguen en español el CHANGELOG, el TODO, `docs/`, los commits
+  y todo lo que BMO dice o enseña. La regla está en CLAUDE.md y AGENTS.md.
+- El README usa el nombre del repositorio, `bmo-assistant`, y lo clona en
+  `~/bmo-assistant`. El binario y los servicios siguen siendo `bmo-ai`.
+- `tts_server.py`: un `PIPER_MODEL`/`PIPER_BIN` relativo se resuelve desde la
+  carpeta del proyecto, como dice `.env.example` (antes, desde `scripts/`).
+  Con rutas absolutas, como la unidad de esta casa, no cambia nada: reiniciado
+  `bmo-tts`, mismo `voice_id` y sintetiza.
+- Al traducir el README del entrenamiento de voz: la voz desplegada es
+  `es_MX-ald-medium`, y un modelo nuevo se activa con `PIPER_MODEL` en `.env`.
+
 ## 2026-11-17 — Licencia: MIT OR Apache-2.0
 
 - `LICENSE-MIT` y `LICENSE-APACHE` (texto oficial de apache.org); los cuatro

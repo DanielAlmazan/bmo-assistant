@@ -64,30 +64,25 @@ web/            — Static frontend (HTML/CSS/JS/WASM), BMO animated face, WebRT
 - The Rust `src/tts/` module is a **client** to this sidecar.
 - Do NOT attempt pure-Rust TTS. It will fail.
 
-### Filesystem layout: nada de runtime en `/tmp`
-- `/tmp` se borra en **cada reboot físico** del BMO. Si un binario, modelo, configuración
-  o asset vive ahí, desaparecerá sin aviso la próxima vez que se corte la luz.
-- **Regla**: nada del runtime debe vivir en `/tmp`. Casos y dónde van:
-  - **Binarios externos** (Piper, llama-cli, futuros motores): `tools/<nombre>/`
-  - **Modelos / pesos** (`.onnx`, `.gguf`, `.bin`): `models/<motor>/`
-  - **Cachés grandes o state efímero**: `data/cache/<componente>/` (persiste)
-  - **Logs, pids, sockets efímeros**: sí pueden ir en `data/logs/`, `data/run/`,
-    `/run/<componente>/` — pero no en `/tmp`.
-- **Unit files**: cualquier path crítico para el servicio debe exportarse como
-  `Environment=PIPER_BIN=...`, `Environment=PIPER_MODEL=...`, etc. **No** confiar
-  solo en defaults del código: un cambio de default tumba el servicio silenciosamente.
-- **Historia**: el 2026-07-07 el bot quedó mudo tras reboot porque el binario Piper
-  vivía en `/tmp/piper/piper/piper` (ver CHANGELOG "continuación 4 — Piper path persistente").
-  No queremos repetir eso.
-
-### ReSpeaker is two logical devices
-- **Audio**: standard USB audio class (mic array + speaker). Use `cpal` for capture/playback.
-- **LED ring / ESP32**: serial UART at `/dev/ttyUSB0` (or similar). ESP32 runs pre-flashed firmware with AT commands or custom protocol.
-- If the LED ring is unresponsive, check `dmesg | grep tty` for the ESP32 serial device.
+### Filesystem layout: no runtime in `/tmp`
+- `/tmp` is wiped on **every physical reboot** of BMO. If a binary, model, configuration
+  or asset lives there, it disappears without warning the next time the power goes out.
+- **Rule**: nothing runtime may live in `/tmp`. Cases and where they go:
+  - **External binaries** (Piper, llama-cli, future engines): `tools/<name>/`
+  - **Models / weights** (`.onnx`, `.gguf`, `.bin`): `models/<engine>/`
+  - **Large caches or ephemeral state**: `data/cache/<component>/` (persists)
+  - **Logs, pids, ephemeral sockets**: may go in `data/logs/`, `data/run/`,
+    `/run/<component>/`, but not in `/tmp`.
+- **Unit files**: every path critical to a service must be exported explicitly, e.g.
+  `Environment=PIPER_BIN=...`, `Environment=PIPER_MODEL=...`. **Don't** rely only on
+  code defaults: a changed default silently takes the service down.
+- **History**: on 2026-07-07 the bot went mute after a reboot because the Piper binary
+  lived in `/tmp/piper/piper/piper` (see CHANGELOG "continuación 4 — Piper path persistente").
+  We don't want that again.
 
 ### Wake words
 - Three wake words: `BMO`, `Hey, BMO`, `Oye, BMO`.
-- **Pronunciation**: Spanish phonetics — "BMO" suena como "Bimo" [ˈbi.mo], NO "Be Eme O" (deletreo) ni "Bi Em Ou" (inglés). "Hey" se pronuncia como en español.
+- **Pronunciation**: Spanish phonetics: "BMO" sounds like "Bimo" [ˈbi.mo], NOT "Be Eme O" (spelled out) nor "Bi Em Ou" (English). "Hey" is pronounced as in Spanish.
 - Porcupine (Picovoice) supports custom wake words but requires a license for commercial use (free dev account works for local). When creating custom wake words in Picovoice Console, use Spanish phonetics.
 - Alternative: OpenWakeWord (free, ONNX-based, trainable locally).
 - Wake word detection runs on CPU continuously. Must be lightweight.
@@ -145,6 +140,7 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
 ## Naming conventions
 
 - Code and comments in **English**.
-- Documentation (README, TODO, CHANGELOG) in **Spanish**.
+- READMEs, config comments, templates and other code-facing docs in **English**.
+- Project docs (TODO, CHANGELOG, `docs/`) in **Spanish**.
 - Git commits in **Spanish**.
 - Rust modules: snake_case. Types: CamelCase. Follow standard Rust conventions.

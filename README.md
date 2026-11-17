@@ -1,187 +1,186 @@
-# BMO · asistente de casa
+# bmo-assistant
 
-BMO es un asistente para casa que corre entero en una Raspberry Pi 5, sin
-nube para lo importante:
+**BMO** is a home assistant that runs entirely on a Raspberry Pi 5, with no cloud
+for anything that matters:
 
-- **Voz**: le hablas («Bimo, enciende la luz del salón»), entiende las
-  órdenes de forma determinista y deja la conversación libre a un LLM local.
-  Responde con voz (Piper) y con una cara animada en la pantalla.
-- **Domótica**: luces, enchufes e interruptores por Zigbee2MQTT, estancias,
-  rutinas con horarios y disparadores, todo editable desde la web.
-- **Cámara**: directo, 72 h de grabaciones y avisos por Telegram cuando
-  aparece un gato (detección en el NPU Hailo).
-- **Telegram**: el mismo asistente por texto y notas de voz.
+- **Voice**: you talk to it («Bimo, enciende la luz del salón»). Commands are
+  understood deterministically; free conversation goes to a local LLM. It
+  answers with a voice (Piper) and an animated face on the screen.
+- **Home automation**: lights, plugs and switches through Zigbee2MQTT, rooms,
+  and routines with schedules and triggers, all editable from the web UI.
+- **Camera**: live view, 72 h of recordings and Telegram alerts when a cat
+  shows up (detection on the Hailo NPU).
+- **Telegram**: the same assistant by text and voice notes.
 
-Es un único binario en Rust (`bmo-ai`) con unos cuantos procesos auxiliares.
-La arquitectura está descrita en [CLAUDE.md](CLAUDE.md).
+It is a single Rust binary (`bmo-ai`) plus a few helper processes. The
+architecture is described in [CLAUDE.md](CLAUDE.md).
 
-> **Estado:** funciona a diario en una casa, pero hoy está pensado para esa
-> casa: solo habla **español**, la palabra de activación es «Bimo» y parte
-> del hardware se da por hecho. Se está haciendo genérico y traducible poco a
-> poco; las limitaciones actuales están al final.
+> **Status:** it runs every day in one home, but today it is built for that
+> home: it only speaks **Spanish**, the wake word is «Bimo», and some of the
+> hardware is assumed. It is being made generic and translatable step by
+> step; the current limitations are listed at the end.
 
 ## Hardware
 
-| Pieza | ¿Hace falta? | Para qué |
+| Part | Required? | What for |
 |---|---|---|
-| Raspberry Pi 5 (8 GB) con Raspberry Pi OS (bookworm) | Sí | Todo |
-| Micrófono USB | Sí, para la voz | Probado con ReSpeaker XVF3800 (canal 1 = haz ASR) |
-| Altavoz | Sí, para la voz | HDMI o cualquier salida de PipeWire |
-| Raspberry Pi AI HAT+2 (Hailo-10H) | No | LLM rápido y detección de gatos |
-| Cámara CSI (p. ej. OV5647) | No | Directo, grabaciones y avisos |
-| Pantalla HDMI táctil con labwc | No | La cara a pantalla completa |
-| Adaptador Zigbee (p. ej. Sonoff ZBDongle-P/E) | No | Domótica |
+| Raspberry Pi 5 (8 GB) with Raspberry Pi OS (bookworm) | Yes | Everything |
+| USB microphone | Yes, for voice | Tested with a ReSpeaker XVF3800 (channel 1 = ASR beam) |
+| Speaker | Yes, for voice | HDMI or any PipeWire output |
+| Raspberry Pi AI HAT+2 (Hailo-10H) | No | Fast LLM and cat detection |
+| CSI camera (e.g. OV5647) | No | Live view, recordings and alerts |
+| HDMI touch screen with labwc | No | The full-screen face |
+| Zigbee adapter (e.g. Sonoff ZBDongle-P/E) | No | Home automation |
 
-Sin Hailo, el LLM va en la CPU (más lento: varios segundos por respuesta).
-Las órdenes de domótica no usan el LLM, así que siguen siendo inmediatas.
+Without the Hailo, the LLM runs on the CPU (slower: several seconds per
+answer). Home automation commands don't use the LLM, so they stay instant.
 
-## Instalación
+## Installation
 
-Los pasos dan por hecho que el proyecto vive en `~/bmo-ai`; puede estar en
-cualquier carpeta.
+The steps assume the project lives in `~/bmo-assistant`; any folder works.
 
-### 1. Paquetes del sistema
+### 1. System packages
 
 ```bash
 sudo apt install ffmpeg pipewire-bin wireplumber pulseaudio-utils \
   python3-venv curl unzip mosquitto fonts-dejavu-core
-# Cámara y visión:
+# Camera and vision:
 sudo apt install rpicam-apps gstreamer1.0-libcamera gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-# Cara en la pantalla:
+# Face on the screen:
 sudo apt install labwc wlopm
 ```
 
-Para el Hailo, instala HailoRT 5.3 y el driver del AI HAT+2 según la
-documentación de Raspberry Pi y Hailo.
+For the Hailo, install HailoRT 5.3 and the AI HAT+2 driver following the
+Raspberry Pi and Hailo documentation.
 
-### 2. Código
-
-```bash
-git clone https://github.com/DanielAlmazan/bmo-assistant.git ~/bmo-ai
-cd ~/bmo-ai
-```
-
-### 3. Compilar
-
-Compilar en modo release en la Pi es muy lento; lo práctico es hacerlo en un
-PC Linux x86_64 con Podman o Docker y copiar el binario:
+### 2. Code
 
 ```bash
-# En el PC, con una copia del repositorio:
-deploy/cross/build.sh --deploy usuario@raspberrypi:~/bmo-ai          # bmo-ai
-deploy/cross/build.sh face --deploy usuario@raspberrypi:~/bmo-ai     # la cara
+git clone https://github.com/DanielAlmazan/bmo-assistant.git ~/bmo-assistant
+cd ~/bmo-assistant
 ```
 
-Por defecto compila con `llama,hailo-vision,hailo-llm`. Sin Hailo:
-`BMO_FEATURES=llama deploy/cross/build.sh …`. Las features están descritas
-en [CLAUDE.md](CLAUDE.md#build-test-deploy).
+### 3. Build
 
-### 4. Modelos y binarios externos
+Release builds on the Pi are very slow; the practical way is to build on an
+x86_64 Linux PC with Podman or Docker and copy the binary over:
 
 ```bash
-scripts/download-models.sh            # Whisper y Piper (imprescindibles)
-scripts/download-models.sh llm        # LLM para la CPU (~2 GB)
-scripts/download-models.sh all        # todo, también FunctionGemma y Vosk
+# On the PC, in a copy of the repository:
+deploy/cross/build.sh --deploy user@raspberrypi:~/bmo-assistant          # bmo-ai
+deploy/cross/build.sh face --deploy user@raspberrypi:~/bmo-assistant     # the face
 ```
 
-Aparte:
+It builds with `llama,hailo-vision,hailo-llm` by default. Without a Hailo:
+`BMO_FEATURES=llama deploy/cross/build.sh …`. The features are described in
+[CLAUDE.md](CLAUDE.md#build-test-deploy).
 
-- **llama.cpp** (motor de la CPU): compila `llama-cli` (probado con la
-  versión b4500) y déjalo en `tools/llama-cli`.
-- **Hailo**: los modelos `.hef` (Qwen2-1.5B-Instruct-Function-Calling-v1 y
-  yolov8s) se descargan del Hailo Developer Zone a `models/hailo/`, y el
-  puente se compila con CMake en `tools/hailo-bmo-bridge/`. Detalles en
+### 4. Models and external binaries
+
+```bash
+scripts/download-models.sh            # Whisper and Piper (required)
+scripts/download-models.sh llm        # LLM for the CPU (~2 GB)
+scripts/download-models.sh all        # everything, including FunctionGemma and Vosk
+```
+
+Separately:
+
+- **llama.cpp** (CPU engine): build `llama-cli` (tested with release b4500)
+  and put it in `tools/llama-cli`.
+- **Hailo**: the `.hef` models (Qwen2-1.5B-Instruct-Function-Calling-v1 and
+  yolov8s) come from the Hailo Developer Zone into `models/hailo/`, and the
+  bridge is built with CMake in `tools/hailo-bmo-bridge/`. Details in
   [docs/hailo-llm-plan.md](docs/hailo-llm-plan.md).
 
-Nada de esto puede vivir en `/tmp`: se borra en cada reinicio.
+None of this may live in `/tmp`: it is wiped on every reboot.
 
-### 5. Entornos de Python
+### 5. Python environments
 
 ```bash
 python3 -m venv scripts/venv_tts
 scripts/venv_tts/bin/pip install -r scripts/requirements-tts.txt
 ```
 
-La palabra de activación con OpenWakeWord necesita Python 3.11
-(`scripts/requirements-wakeword.txt`); ver [docs/voz-local.md](docs/voz-local.md).
+The OpenWakeWord wake word needs Python 3.11
+(`scripts/requirements-wakeword.txt`); see [docs/voz-local.md](docs/voz-local.md).
 
-### 6. Configuración
+### 6. Configuration
 
 ```bash
-cp .env.example .env && chmod 600 .env   # secretos y valores de tu casa
+cp .env.example .env && chmod 600 .env   # secrets and your home's values
 ```
 
-- **`.env`**: token del bot de Telegram y quién puede usarlo, motor del LLM,
-  micrófono que graba la cámara… Cada variable está explicada en el archivo.
-- **`config.toml`**: tu ubicación en `[weather]` (por defecto Alicante),
-  el micrófono en `[audio]` y la palabra de activación en `[wake_word]`.
+- **`.env`**: Telegram bot token and who may use it, LLM engine, the
+  microphone the camera records… Every variable is explained in the file.
+- **`config.toml`**: your location in `[weather]` (Alicante by default), the
+  microphone in `[audio]` and the wake word in `[wake_word]`.
 
-### 7. Servicios
+### 7. Services
 
 ```bash
-scripts/install-units.sh --with camera,face,hdmi-sink   # quita lo que no tengas
+scripts/install-units.sh --with camera,face,hdmi-sink   # drop what you don't have
 systemctl --user daemon-reload
-systemctl --user enable --now bmo-ai bmo-tts            # y los que hayas instalado
-loginctl enable-linger "$USER"                          # que arranquen sin iniciar sesión
+systemctl --user enable --now bmo-ai bmo-tts            # plus the ones you installed
+loginctl enable-linger "$USER"                          # start them without logging in
 ```
 
-`install-units.sh --dry-run` enseña qué cambiaría sin tocar nada.
-`scripts/bmo-services.sh {start|stop|restart|status}` controla los servicios de
-BMO de una vez, y los logs quedan en `data/logs/`.
+`install-units.sh --dry-run` shows what would change without touching
+anything. `scripts/bmo-services.sh {start|stop|restart|status}` controls all
+of BMO's services at once, and the logs go to `data/logs/`.
 
-### 8. Zigbee (opcional)
+### 8. Zigbee (optional)
 
-Instala [Zigbee2MQTT](https://www.zigbee2mqtt.io) aparte (por defecto en
-`~/zigbee2mqtt`), parte de la plantilla
+Install [Zigbee2MQTT](https://www.zigbee2mqtt.io) separately (`~/zigbee2mqtt`
+by default), start from the template
 [deploy/zigbee2mqtt/configuration.yaml](deploy/zigbee2mqtt/configuration.yaml)
-y añade su servicio con `scripts/install-units.sh --with zigbee` (usa la
-carpeta de `Z2M_DIR`).
+and add its service with `scripts/install-units.sh --with zigbee` (it uses
+the folder in `Z2M_DIR`).
 
-### 9. Primer uso
+### 9. First steps
 
-Abre `http://<la-pi>:8080` desde la propia Pi o a través de un túnel:
+Open `http://<the-pi>:8080` on the Pi itself or through a tunnel:
 
-- **/dispositivos**: estancias y dispositivos, con sus nombres y alias.
-- **/rutinas**: rutinas al estilo de la app de Alexa.
-- **/ajustes**: detección y avisos de gatos, pantalla, voz.
+- **/dispositivos**: rooms and devices, with their names and aliases.
+- **/rutinas**: routines in the style of the Alexa app.
+- **/ajustes**: cat detection and alerts, screen, voice.
 
-El servidor solo escucha en `127.0.0.1` y **no tiene usuarios ni contraseña**.
-Para usarlo desde fuera, publícalo con algo que ponga autenticación delante,
-como [Tailscale Serve](https://tailscale.com/kb/1312/serve).
+The server only listens on `127.0.0.1` and **has no users or password**. To
+use it from outside, publish it through something that puts authentication
+in front, such as [Tailscale Serve](https://tailscale.com/kb/1312/serve).
 
-## Limitaciones actuales
+## Current limitations
 
-- Solo en español: respuestas, órdenes, web y cara.
-- La palabra de activación solo puede ser «Bimo» (y «Hey/Oye Bimo»).
-- La cámara tiene que ser CSI (`rpicam`) y la detección de gatos necesita el Hailo.
-- Si falta el modelo de Whisper o del LLM configurado, `bmo-ai` no arranca.
-- La salida de audio da por hecho el sink `hdmi_stereo` en algunos sitios.
+- Spanish only: replies, commands, web UI and face.
+- The wake word can only be «Bimo» (and «Hey/Oye Bimo»).
+- The camera has to be CSI (`rpicam`), and cat detection needs the Hailo.
+- If the configured Whisper or LLM model is missing, `bmo-ai` won't start.
+- Some places assume the audio output is the `hdmi_stereo` sink.
 
-## Licencia
+## License
 
-El código de este repositorio se distribuye bajo cualquiera de estas dos
-licencias, a tu elección:
+The code in this repository is licensed under either of these, at your option:
 
 - MIT ([LICENSE-MIT](LICENSE-MIT))
 - Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 
-Salvo que digas lo contrario, cualquier contribución que envíes para
-incluirla en el proyecto se acepta bajo esas mismas dos licencias, sin
-condiciones adicionales.
+Unless you explicitly state otherwise, any contribution you submit for
+inclusion in the project is licensed under both, without any additional
+terms or conditions.
 
-No cubre lo que no es de este proyecto:
+It does not cover what isn't this project's:
 
-- **BMO** y Hora de Aventuras son marcas y personajes de Cartoon Network. Este
-  es un proyecto de aficionados sin relación con sus dueños.
-- **Los modelos** (Whisper, Piper y sus voces, Qwen, FunctionGemma, Vosk,
-  Hailo) no están en el repositorio: cada uno tiene su propia licencia, que
-  aceptas al descargarlo. Algunos no permiten uso comercial.
-- **La fuente Doto** (`crates/bmo-face-display/fonts/`) es de The Doto Project
-  Authors, bajo SIL Open Font License 1.1 ([OFL.txt](crates/bmo-face-display/fonts/OFL.txt)).
+- **BMO** and Adventure Time are trademarks and characters of Cartoon
+  Network. This is a fan project with no affiliation with their owners.
+- **The models** (Whisper, Piper and its voices, Qwen, FunctionGemma, Vosk,
+  Hailo) are not in the repository: each has its own license, which you
+  accept when you download it. Some don't allow commercial use.
+- **The Doto font** (`crates/bmo-face-display/fonts/`) belongs to The Doto
+  Project Authors, under the SIL Open Font License 1.1
+  ([OFL.txt](crates/bmo-face-display/fonts/OFL.txt)).
 
-## Documentación
+## Documentation
 
-- [CLAUDE.md](CLAUDE.md): arquitectura y reglas del código.
-- [AGENTS.md](AGENTS.md): hardware y restricciones (en parte desactualizado).
-- [CHANGELOG.md](CHANGELOG.md): historia de cambios.
-- [docs/](docs/): notas de diseño y sesiones.
+- [CLAUDE.md](CLAUDE.md): architecture and code rules.
+- [AGENTS.md](AGENTS.md): hardware and constraints (partly out of date).
+- [CHANGELOG.md](CHANGELOG.md): change history (in Spanish).
+- [docs/](docs/): design and session notes (in Spanish).

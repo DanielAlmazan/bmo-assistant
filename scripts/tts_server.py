@@ -32,19 +32,12 @@ PORT = int(os.environ.get("TTS_PORT", "5005"))
 # process always sees the same paths even if the code defaults
 # drift. Do NOT move these to /tmp again: the Pi wipes it on
 # every reboot and the bot would go silent again. (bug 2026-07-07)
-# Defaults are relative to the project folder (the parent of scripts/).
+# Relative paths (defaults or env values) are relative to the project folder,
+# the parent of scripts/, not to the working directory.
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-PIPER_BIN = Path(
-    os.environ.get(
-        "PIPER_BIN",
-        str(PROJECT_DIR / "tools/piper/piper/piper"),
-    )
-)
-PIPER_MODEL = Path(
-    os.environ.get(
-        "PIPER_MODEL",
-        str(PROJECT_DIR / "models/piper/es_MX-ald-medium.onnx"),
-    )
+PIPER_BIN = PROJECT_DIR / os.environ.get("PIPER_BIN", "tools/piper/piper/piper")
+PIPER_MODEL = PROJECT_DIR / os.environ.get(
+    "PIPER_MODEL", "models/piper/es_MX-ald-medium.onnx"
 )
 # es_MX-ald-medium runs ~6x faster than es_AR-daniela-high on the Pi 5
 # (RTF 0.29 vs 1.6-1.8, 2026-11-12); daniela stays in models/piper/ as
