@@ -81,9 +81,10 @@ pub struct HailoLlmEngine {
 
 impl HailoLlmEngine {
     pub fn new(hef_path: impl Into<PathBuf>, system_prompt: String) -> Result<Self, LlmError> {
-        let binary = PathBuf::from(std::env::var("HAILO_BMO_BRIDGE").unwrap_or_else(|_| {
-            "/home/bmo/bmo-ai/tools/hailo-bmo-bridge/build/hailo_bmo_bridge".to_string()
-        }));
+        let binary = PathBuf::from(
+            std::env::var("HAILO_BMO_BRIDGE")
+                .unwrap_or_else(|_| crate::paths::HAILO_BRIDGE.to_string()),
+        );
         if !binary.exists() {
             return Err(LlmError::InferenceFailed(format!(
                 "hailo_bmo_bridge binary not found at {}",
@@ -603,7 +604,7 @@ mod tests {
         // requires the bridge binary and HEF on disk. Just check the
         // default path resolution. If the path is wrong in a future
         // commit, this catches it cheaply.
-        let bin: PathBuf = "/home/bmo/bmo-ai/tools/hailo-bmo-bridge/build/hailo_bmo_bridge".into();
+        let bin: PathBuf = crate::paths::HAILO_BRIDGE.into();
         assert_eq!(bin.file_name().unwrap(), "hailo_bmo_bridge");
     }
 

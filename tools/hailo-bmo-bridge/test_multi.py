@@ -5,6 +5,7 @@ Uses subprocess.Popen so we control both stdin (write) and stdout
 (read) — the shell pipeline `python | shim` only wires one of the
 two.
 """
+import os
 import struct
 import subprocess
 import sys
@@ -23,8 +24,9 @@ def recv(pipe) -> str:
     (n,) = struct.unpack(">I", raw_len)
     return pipe.read(n).decode("utf-8", errors="replace")
 
-HEF = "/home/bmo/bmo-ai/models/hailo/Qwen2.5-1.5B-Instruct.hef"
-BRIDGE = "/home/bmo/bmo-ai/tools/hailo-bmo-bridge/build/hailo_bmo_bridge"
+PROJECT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HEF = os.environ.get("HAILO_LLM_HEF", os.path.join(PROJECT, "models/hailo/Qwen2-1.5B-Instruct-Function-Calling-v1.hef"))
+BRIDGE = os.environ.get("HAILO_BMO_BRIDGE", os.path.join(PROJECT, "tools/hailo-bmo-bridge/build/hailo_bmo_bridge"))
 
 CHATML_SYSTEM = "<|im_start|>system\nEres BMO. Hablas español con tono cálido.<|im_end|>\n"
 

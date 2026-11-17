@@ -32,23 +32,25 @@ PORT = int(os.environ.get("TTS_PORT", "5005"))
 # process always sees the same paths even if the code defaults
 # drift. Do NOT move these to /tmp again: the Pi wipes it on
 # every reboot and the bot would go silent again. (bug 2026-07-07)
+# Defaults are relative to the project folder (the parent of scripts/).
+PROJECT_DIR = Path(__file__).resolve().parent.parent
 PIPER_BIN = Path(
     os.environ.get(
         "PIPER_BIN",
-        "/home/bmo/bmo-ai/tools/piper/piper/piper",
+        str(PROJECT_DIR / "tools/piper/piper/piper"),
     )
 )
 PIPER_MODEL = Path(
     os.environ.get(
         "PIPER_MODEL",
-        "/home/bmo/bmo-ai/models/piper/es_MX-ald-medium.onnx",
+        str(PROJECT_DIR / "models/piper/es_MX-ald-medium.onnx"),
     )
 )
 # es_MX-ald-medium runs ~6x faster than es_AR-daniela-high on the Pi 5
 # (RTF 0.29 vs 1.6-1.8, 2026-11-12); daniela stays in models/piper/ as
 # the rollback voice.
 # Fallback for when the BMO fine-tuned voice is ready:
-# PIPER_MODEL=/home/bmo/bmo-ai/models/piper/bmo_es-medium.onnx
+# PIPER_MODEL=<project>/models/piper/bmo_es-medium.onnx
 
 # ── Persistent Piper worker ──────────────────────────────────────────────────
 #

@@ -4,6 +4,7 @@ mod domotics;
 mod lipsync;
 mod llm;
 mod orchestrator;
+mod paths;
 mod recording;
 mod routines;
 mod server;
@@ -103,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
         #[cfg(feature = "whisper")]
         {
             let model_path = std::env::var("WHISPER_MODEL")
-                .unwrap_or_else(|_| "/home/bmo/bmo-ai/models/ggml-small.bin".to_string());
+                .unwrap_or_else(|_| paths::WHISPER_MODEL.to_string());
             tracing::info!("Loading Whisper model: {}", model_path);
             Arc::new(stt::whisper::WhisperStt::new(&model_path)?)
         }
@@ -140,9 +141,8 @@ async fn main() -> anyhow::Result<()> {
         if engine_choice == "hailo" {
             #[cfg(feature = "hailo-llm")]
             {
-                let hef_path = std::env::var("HAILO_LLM_HEF").unwrap_or_else(|_| {
-                    "/home/bmo/bmo-ai/models/hailo/Qwen2.5-1.5B-Instruct.hef".to_string()
-                });
+                let hef_path = std::env::var("HAILO_LLM_HEF")
+                    .unwrap_or_else(|_| paths::HAILO_LLM_HEF.to_string());
                 tracing::info!("Loading Hailo LLM: {}", hef_path);
                 Arc::new(std::sync::Mutex::new(llm::hailo::HailoLlmEngine::new(
                     &hef_path,

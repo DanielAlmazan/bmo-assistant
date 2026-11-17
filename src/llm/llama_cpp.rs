@@ -42,7 +42,7 @@ impl LlamaCppEngine {
     ) -> Result<Self, LlmError> {
         let binary = PathBuf::from(
             std::env::var("LLAMA_BIN")
-                .unwrap_or_else(|_| "/home/bmo/bmo-ai/tools/llama-cli".to_string()),
+                .unwrap_or_else(|_| crate::paths::LLAMA_CLI.to_string()),
         );
         if !binary.exists() {
             return Err(LlmError::InferenceFailed(format!(
@@ -152,7 +152,7 @@ mod tests {
         // We can't fully construct an engine without a real binary+model,
         // so just check that the path resolution logic defaults point at
         // the project's expected tools/llama-cli.
-        let bin: PathBuf = "/home/bmo/bmo-ai/tools/llama-cli".into();
+        let bin: PathBuf = crate::paths::LLAMA_CLI.into();
         assert_eq!(bin.file_name().unwrap(), "llama-cli");
     }
 

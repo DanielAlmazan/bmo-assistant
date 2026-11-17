@@ -1,0 +1,24 @@
+# Zigbee2MQTT, a separate project (https://www.zigbee2mqtt.io) installed in
+# @Z2M_DIR@. Template: scripts/install-units.sh --with zigbee, which fills
+# in the folder and where pnpm and node live.
+[Unit]
+Description=Zigbee2MQTT bridge
+After=network-online.target mosquitto.service
+Wants=mosquitto.service
+
+[Service]
+Type=simple
+WorkingDirectory=@Z2M_DIR@
+Environment=PATH=@TOOL_PATH@:/usr/local/bin:/usr/bin:/bin
+ExecStart=@PNPM@ start
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+StandardOutput=append:@Z2M_DIR@/z2m.log
+StandardError=append:@Z2M_DIR@/z2m.log
+
+NoNewPrivileges=yes
+ProtectHome=read-only
+
+[Install]
+WantedBy=default.target

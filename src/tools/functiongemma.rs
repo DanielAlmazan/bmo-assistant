@@ -19,8 +19,8 @@ use thiserror::Error;
 use super::ToolRegistry;
 
 const ROUTER_SELECTOR: &str = "functiongemma";
-const DEFAULT_BINARY: &str = "/home/bmo/bmo-ai/tools/llama-cli";
-const DEFAULT_MODEL: &str = "/home/bmo/bmo-ai/models/functiongemma/functiongemma-270m-it-q8_0.gguf";
+const DEFAULT_BINARY: &str = crate::paths::LLAMA_CLI;
+const DEFAULT_MODEL: &str = crate::paths::FUNCTIONGEMMA_MODEL;
 const MAX_PROMPT_BYTES: usize = 32 * 1024;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024;
 const MAX_STDERR_BYTES: usize = 16 * 1024;

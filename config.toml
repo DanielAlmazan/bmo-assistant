@@ -62,10 +62,10 @@ cat_enter_frames = 3
 cat_exit_frames = 10
 
 [telegram]
-# bot_token se carga desde secrets.env
+# El token y los usuarios permitidos van en .env (ver .env.example)
 
 [llm]
-model_path = "/home/bmo/bmo-ai/models/qwen2.5-3b-q4km.gguf"
+model_path = "models/qwen2.5-3b-q4km.gguf"  # relativa a la carpeta del proyecto
 context_size = 4096
 
 [weather]

@@ -1,0 +1,27 @@
+# BMO main process (the Rust binary). Template: scripts/install-units.sh
+# replaces @BMO_DIR@ with the project folder and installs it in
+# ~/.config/systemd/user/. Per-house values go in @BMO_DIR@/.env.
+[Unit]
+Description=BMO home assistant (Rust binary)
+After=network-online.target mosquitto.service
+Wants=bmo-tts.service
+
+[Service]
+Type=simple
+WorkingDirectory=@BMO_DIR@
+EnvironmentFile=@BMO_DIR@/.env
+Environment=BMO_WALKIE_FFMPEG=/usr/bin/ffmpeg
+Environment=BMO_WALKIE_SINK=hdmi_stereo
+ExecStart=@BMO_DIR@/target/release/bmo-ai
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+StandardOutput=append:@BMO_DIR@/data/logs/bmo-ai.log
+StandardError=append:@BMO_DIR@/data/logs/bmo-ai.log
+
+NoNewPrivileges=yes
+ProtectHome=read-only
+ReadWritePaths=@BMO_DIR@/data
+
+[Install]
+WantedBy=default.target

@@ -24,6 +24,7 @@ import os
 import socket
 import struct
 import time
+from pathlib import Path
 
 DEFAULT_MESSAGES = [
     "Hola BMO, ¿qué tal?",
@@ -144,7 +145,7 @@ def main() -> None:
     ap.add_argument("messages", nargs="*", default=DEFAULT_MESSAGES)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--tts-log", default="/home/bmo/bmo-ai/data/logs/tts_server.log")
+    ap.add_argument("--tts-log", default=str(Path(__file__).resolve().parent.parent / "data/logs/tts_server.log"))
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--pause", type=float, default=0.5)
     args = ap.parse_args()

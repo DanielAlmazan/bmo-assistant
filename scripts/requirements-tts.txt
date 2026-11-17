@@ -1,0 +1,4 @@
+# Piper TTS sidecar (scripts/tts_server.py), venv in scripts/venv_tts:
+#   python3 -m venv scripts/venv_tts && scripts/venv_tts/bin/pip install -r scripts/requirements-tts.txt
+# Piper itself is a separate binary in tools/piper/ (scripts/download-models.sh).
+Flask==3.1.3

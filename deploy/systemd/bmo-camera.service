@@ -1,0 +1,40 @@
+# Camera recorder: owns the CSI camera; HLS live view, hourly MP4s and the
+# UDP relay that vision reads (scripts/bmo_camera_recorder.sh).
+# Template: scripts/install-units.sh --with camera.
+# Per-house values go in .env, which wins over the defaults below:
+#   BMO_CAMERA_AUDIO_DEVICE  PipeWire source to record (`pactl list short sources`)
+#   BMO_CAMERA_ROTATION      0 or 180, depending on how the camera is mounted
+[Unit]
+Description=BMO continuous camera recorder and HLS publisher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@BMO_DIR@
+Environment=BMO_PROJECT_DIR=@BMO_DIR@
+Environment=BMO_RECORDINGS_DIR=@BMO_DIR@/data/recordings
+Environment=BMO_LIVE_DIR=@BMO_DIR@/data/live
+Environment=BMO_RECORDING_RETENTION_HOURS=72
+Environment=BMO_RECORDING_WIDTH=1920
+Environment=BMO_RECORDING_HEIGHT=1440
+Environment=BMO_RECORDING_FRAMERATE=25
+Environment=BMO_RECORDING_BITRATE=5000000
+Environment=BMO_CAMERA_AUDIO_FORMAT=pulse
+Environment=BMO_CAMERA_AUDIO_DEVICE=default
+Environment=BMO_CAMERA_AUDIO_RATE=48000
+Environment=BMO_CAMERA_AUDIO_BITRATE=128k
+EnvironmentFile=-@BMO_DIR@/.env
+ExecStart=/usr/bin/env bash @BMO_DIR@/scripts/bmo_camera_recorder.sh
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=20
+StandardOutput=append:@BMO_DIR@/data/logs/bmo-camera.log
+StandardError=append:@BMO_DIR@/data/logs/bmo-camera.log
+NoNewPrivileges=yes
+ProtectHome=read-only
+ReadWritePaths=@BMO_DIR@/data
+
+[Install]
+WantedBy=default.target

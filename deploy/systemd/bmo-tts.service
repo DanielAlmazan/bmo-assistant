@@ -1,0 +1,30 @@
+# Piper TTS sidecar (scripts/tts_server.py). Template: scripts/install-units.sh.
+[Unit]
+Description=BMO TTS server (Piper / Flask sidecar)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@BMO_DIR@/scripts
+
+# Persistent paths, exported explicitly so the unit never depends on code
+# defaults. Never point them at /tmp: it is wiped on every reboot.
+Environment=PIPER_BIN=@BMO_DIR@/tools/piper/piper/piper
+Environment=PIPER_MODEL=@BMO_DIR@/models/piper/es_MX-ald-medium.onnx
+Environment=TTS_PORT=5005
+# A different voice goes in .env (PIPER_MODEL=...), which wins over these lines.
+EnvironmentFile=-@BMO_DIR@/.env
+
+ExecStart=@BMO_DIR@/scripts/venv_tts/bin/python @BMO_DIR@/scripts/tts_server.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+StandardOutput=append:@BMO_DIR@/data/logs/tts_server.log
+StandardError=append:@BMO_DIR@/data/logs/tts_server.log
+
+NoNewPrivileges=yes
+ProtectHome=read-only
+ReadWritePaths=@BMO_DIR@/data /tmp
+
+[Install]
+WantedBy=default.target

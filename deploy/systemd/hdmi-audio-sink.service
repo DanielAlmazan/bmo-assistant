@@ -1,0 +1,14 @@
+# Raspberry Pi: exposes the HDMI output as the PipeWire sink `hdmi_stereo`,
+# which BMO plays through. Installed with scripts/install-units.sh --with hdmi-sink.
+[Unit]
+Description=HDMI audio sink for PipeWire
+After=pipewire-pulse.service
+Requires=pipewire-pulse.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/pactl load-module module-alsa-sink device=sysdefault:0 sink_name=hdmi_stereo sink_properties=device.description=HDMI
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target

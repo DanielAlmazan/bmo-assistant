@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-project_dir="${BMO_PROJECT_DIR:-/home/bmo/bmo-ai}"
+project_dir="${BMO_PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 recordings_dir="${BMO_RECORDINGS_DIR:-${project_dir}/data/recordings}"
 live_dir="${BMO_LIVE_DIR:-${project_dir}/data/live}"
 retention_hours="${BMO_RECORDING_RETENTION_HOURS:-72}"
@@ -20,7 +20,7 @@ audio_format="${BMO_CAMERA_AUDIO_FORMAT:-pulse}"
 audio_device="${BMO_CAMERA_AUDIO_DEVICE:-default}"
 audio_rate="${BMO_CAMERA_AUDIO_RATE:-48000}"
 audio_bitrate="${BMO_CAMERA_AUDIO_BITRATE:-128k}"
-rotation="${BMO_CAMERA_ROTATION:-180}"
+rotation="${BMO_CAMERA_ROTATION:-0}"
 live_segment_seconds="${BMO_LIVE_SEGMENT_SECONDS:-1}"
 live_dvr_seconds="${BMO_LIVE_DVR_SECONDS:-300}"
 

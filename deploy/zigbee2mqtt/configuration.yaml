@@ -1,0 +1,20 @@
+# Plantilla de configuración de Zigbee2MQTT para BMO.
+# Cópiala a <carpeta de zigbee2mqtt>/data/configuration.yaml y ajusta el
+# puerto del adaptador (`ls /dev/serial/by-id/`).
+homeassistant: false
+permit_join: false  # Ponlo a true solo mientras emparejas dispositivos nuevos
+mqtt:
+  base_topic: zigbee2mqtt  # BMO escucha bajo este prefijo
+  server: mqtt://localhost:1883
+  user:
+  password:
+  keepalive: 60
+serial:
+  port: /dev/serial/by-id/<tu-adaptador-zigbee>
+  adapter: zstack  # Sonoff ZBDongle-P/E con TI CC2652; otros: ember, deconz…
+frontend:
+  enabled: true
+  port: 8082
+advanced:
+  log_level: info
+  network_key: GENERATE  # Zigbee2MQTT genera la clave de red la primera vez

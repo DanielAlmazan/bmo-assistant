@@ -1,5 +1,54 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-17 — Instalable por otra persona
+
+Primera fase para que el proyecto sirva en otra casa.
+
+- **README.md** nuevo: qué es, hardware necesario y opcional, instalación
+  paso a paso y limitaciones actuales.
+- **Unidades systemd en el repo** (`deploy/systemd/`): `bmo-ai`, `bmo-tts`,
+  `bmo-camera` (+ drop-in de la cámara), `bmo-face`, `bmo-zigbee2mqtt` y
+  `hdmi-audio-sink`, como plantillas con `@BMO_DIR@`.
+  `scripts/install-units.sh [--with camera,face,hdmi-sink,zigbee] [--dry-run]`
+  las instala en `~/.config/systemd/user/` y guarda las que cambia como
+  `.bak-<fecha>`. Respecto a las instaladas aquí solo cambian: `bmo-tts` y
+  `bmo-camera` leen `.env`, el micrófono de la cámara pasa a
+  `BMO_CAMERA_AUDIO_DEVICE` en `.env` (en la unidad, `default`) y `bmo-face`
+  usa `%t` en lugar de `/run/user/1000`.
+- **Rutas relativas a la carpeta del proyecto**: las rutas por defecto de
+  Whisper, llama-cli, el puente y el HEF de Hailo y FunctionGemma están en
+  `src/paths.rs`, y ya no hay `/home/bmo/bmo-ai` compilado. El HEF por
+  defecto pasa a ser el FC-v1, el de producción. También `tts_server.py`,
+  el grabador de la cámara (giro por defecto 0; aquí se mantiene 180 por
+  `.env`), `[llm] model_path` y el lanzador de la cara.
+- **Compilación cruzada en el repo**: `deploy/cross/build.sh [bmo-ai|face|wasm]
+  [--deploy usuario@host:dir]` (Podman o Docker) sustituye a los `.xbuild*.sh`
+  del arch y a `cross-compile.sh`.
+- **`.env.example`** con todas las variables (sustituye a `secrets.env.example`,
+  que nadie cargaba), **`scripts/requirements-tts.txt`** y
+  **`scripts/download-models.sh`** (Whisper, Piper y su voz, Qwen 3B,
+  FunctionGemma, Vosk). La voz `es_MX-ald` va fijada a la versión `v1.0.0` de
+  `rhasspy/piper-voices`: la actual de `main` no funciona con Piper 1.2.0.
+- Fuera de git (siguen en disco): `data/comandos.json.bak-*` y
+  `data/config.*-test.toml`. La configuración de Zigbee2MQTT pasa a ser una
+  plantilla en `deploy/zigbee2mqtt/`. Retirado `scripts/start-services.sh`
+  (arranque sin systemd, duplicaba las unidades).
+
+Probado: las unidades generadas solo difieren de las instaladas en lo
+previsto (comparando directivas); `download-models.sh` en una carpeta vacía
+descarga Piper, la voz y Vosk, y `tts_server.py` arrancado desde ahí sin
+variables de entorno sintetiza (200, 81 KB); `deploy/cross/build.sh` compila
+`bmo-ai` con `llama,hailo-vision,hailo-llm` en el arch.
+
+Instalado en la Pi con `install-units.sh --with camera,face,hdmi-sink,zigbee`
+(copias `.bak-2026-11-17-231950`). El micrófono de la cámara de esta casa va
+en un drop-in local fuera del repo (`bmo-camera.service.d/local.conf`).
+Comparando lo que systemd ve antes y después (`systemctl show`), la
+configuración efectiva de todas las unidades es idéntica salvo que `bmo-tts`
+lee `.env`, que no tiene ninguna de sus variables. Solo se reinició
+`bmo-tts`: mismo `voice_id` (la caché de frases sigue valiendo) y sintetiza
+igual; el resto sigue en marcha sin reiniciar.
+
 ## 2026-11-17 — IDs de Telegram fuera del código
 
 Preparación para subir el repositorio a GitHub.

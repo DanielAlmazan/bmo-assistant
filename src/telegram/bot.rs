@@ -86,7 +86,7 @@ impl TelegramBot {
     pub fn new(state: Arc<AppState>) -> Self {
         let whisper_model = std::path::PathBuf::from(
             std::env::var("WHISPER_MODEL")
-                .unwrap_or_else(|_| "/home/bmo/bmo-ai/models/ggml-small.bin".to_string()),
+                .unwrap_or_else(|_| crate::paths::WHISPER_MODEL.to_string()),
         );
         Self {
             state,
