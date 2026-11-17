@@ -1,6 +1,7 @@
 //! Night mode: inside the configured window BMO sleeps on screen, and
 //! after a while the screen goes dark. A touch, or BMO doing anything,
-//! wakes it for a few minutes.
+//! wakes it for a few minutes. Dark means the HDMI output is really off
+//! (see `power`), not just painted black.
 
 use serde_json::Value;
 
@@ -8,7 +9,7 @@ use serde_json::Value;
 pub const WAKE_MS: f64 = 3.0 * 60_000.0;
 
 /// The face-related runtime settings (`/api/settings`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FaceSettings {
     /// Show subtitles.
     pub subtitles: bool,
@@ -16,6 +17,8 @@ pub struct FaceSettings {
     pub sleep: Option<(u32, u32)>,
     /// Minutes asleep before the screen goes dark; 0 = never.
     pub screen_off_minutes: u32,
+    /// Picture brightness `0.1..=1` (the face dims its own pixels).
+    pub brightness: f64,
 }
 
 impl Default for FaceSettings {
@@ -24,6 +27,7 @@ impl Default for FaceSettings {
             subtitles: true,
             sleep: None,
             screen_off_minutes: 0,
+            brightness: 1.0,
         }
     }
 }
@@ -51,6 +55,10 @@ impl FaceSettings {
                 .get("face_screen_off_minutes")
                 .and_then(Value::as_u64)
                 .map_or(0, |m| m.min(24 * 60) as u32),
+            brightness: settings
+                .get("face_brightness_percent")
+                .and_then(Value::as_f64)
+                .map_or(1.0, |p| (p / 100.0).clamp(0.1, 1.0)),
         })
     }
 
@@ -136,13 +144,14 @@ mod tests {
             subtitles: true,
             sleep: Some((start, end)),
             screen_off_minutes: off,
+            brightness: 1.0,
         }
     }
 
     #[test]
     fn reads_the_settings_api() {
         let reply: Value = serde_json::from_str(
-            r#"{"settings":{"face_subtitles":false,"face_screen_off_minutes":10,
+            r#"{"settings":{"face_subtitles":false,"face_screen_off_minutes":10,"face_brightness_percent":40,
                 "face_sleep":{"enabled":true,"start":"23:30","end":"07:30"}}}"#,
         )
         .unwrap_or_default();
@@ -150,11 +159,14 @@ mod tests {
         assert!(!settings.subtitles);
         assert_eq!(settings.sleep, Some((23 * 60 + 30, 7 * 60 + 30)));
         assert_eq!(settings.screen_off_minutes, 10);
+        assert!((settings.brightness - 0.4).abs() < 1e-9);
         let off: Value = serde_json::from_str(
             r#"{"settings":{"face_sleep":{"enabled":false,"start":"23:30","end":"07:30"}}}"#,
         )
         .unwrap_or_default();
-        assert_eq!(FaceSettings::from_api(&off).and_then(|s| s.sleep), None);
+        let off = FaceSettings::from_api(&off).unwrap_or_default();
+        assert_eq!(off.sleep, None);
+        assert_eq!(off.brightness, 1.0, "old servers: full brightness");
     }
 
     #[test]

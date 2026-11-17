@@ -18,12 +18,15 @@
 //!   back, or a tap, closes it.
 //! - In the quick panel, the «Volumen» slider sets the system volume
 //!   (`/api/volume`) when the finger lifts, and the confirmation chime
-//!   plays at the new level.
+//!   plays at the new level. The «Brillo» slider dims the picture while
+//!   it moves and saves `face_brightness_percent` when the finger lifts
+//!   (the panel has no backlight control, so the face dims its pixels).
 //! - Drag right across the face: a pat (BMO is happy).
 //! - Hold still 2.5 s: menu with «Ir al escritorio» (clean exit; the
 //!   service only restarts after failures) and «Cancelar».
 //! - At night (settings «Pantalla de BMO») BMO sleeps and, later, the
-//!   screen goes dark; any touch only wakes it for a few minutes.
+//!   HDMI output is switched off (`wlopm`, see `power`); any touch only
+//!   wakes it for a few minutes.
 //!
 //! BMO's cat alerts show the photo for a few seconds with a surprised face.
 //!
@@ -35,6 +38,8 @@
 //! - `BMO_FACE_FONT`: font for text (default bold DejaVu Sans).
 //! - `BMO_FACE_WINDOWED=1`: a normal 800×450 window instead of full screen.
 //! - `BMO_FACE_SUBTITLES=0`: never show subtitles, whatever the settings say.
+//! - `BMO_FACE_WLOPM`: `wlopm` binary (default `/usr/bin/wlopm`).
+//! - `BMO_FACE_OUTPUT`: output to switch off at night (default `*`, all).
 
 mod api;
 mod camera;
@@ -44,6 +49,7 @@ mod link;
 mod night;
 mod painter;
 mod panel;
+mod power;
 mod slide;
 mod subtitle;
 mod text;
@@ -70,7 +76,8 @@ use crate::gesture::{Direction, Drag, Gesture, Recognizer};
 use crate::link::Event;
 use crate::night::{FaceSettings, Night, Screen};
 use crate::painter::{Painter, View};
-use crate::panel::{Action, Panel, PanelData};
+use crate::panel::{Action, Panel, PanelData, Slider};
+use crate::power::Power;
 use crate::slide::{Settled, Sheet, Slide};
 use crate::subtitle::Subtitle;
 use crate::text::Text;
@@ -141,8 +148,10 @@ struct App {
     cat: Option<(Arc<Pixmap>, f64)>,
     /// The sheet in motion (following the finger or settling), if any.
     slide: Option<Slide>,
-    /// Contact holding the panel's volume slider, if any.
-    volume_drag: Option<u64>,
+    /// Contact holding one of the panel's sliders, if any.
+    slider_drag: Option<(u64, Slider)>,
+    /// Switches the HDMI output off while the screen is dark.
+    power: Power,
     last_draw: f64,
     /// Set when the window could not be opened, so the process exits with
     /// an error and systemd retries (a clean exit means "go to desktop").
@@ -268,20 +277,38 @@ impl App {
         if let Overlay::Panel(panel) = &mut self.overlay
             && self.slide.is_none()
             && self.screen == Screen::Awake
-            && panel.on_slider(x, y)
+            && let Some(slider) = panel.on_slider(x, y)
         {
-            panel.slide_volume(x, now);
-            self.volume_drag = Some(id);
+            panel.slide(slider, x, now);
+            self.slider_drag = Some((id, slider));
         }
         self.redraw();
     }
 
-    /// The finger left the volume slider: apply the level it was left at.
-    fn set_volume(&mut self) {
+    /// The finger left a slider: apply the level it was left at.
+    fn apply_slider(&mut self, slider: Slider) {
         let Overlay::Panel(panel) = &self.overlay else {
             return;
         };
-        let Some(level) = panel.volume() else { return };
+        let Some(level) = panel.level(slider) else {
+            return;
+        };
+        if slider == Slider::Brightness {
+            // Keep it now; the settings reload after the save confirms it.
+            self.settings.brightness = level;
+            let percent = (level * 100.0).round() as u8;
+            self.api.spawn(&self.proxy, move |api| {
+                let body = serde_json::json!({ "face_brightness_percent": percent });
+                match api.send_json("PATCH", "/api/settings", &body) {
+                    Ok(_) => None,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not save the brightness");
+                        Some(Event::PanelResult("No he podido guardar el brillo".into()))
+                    }
+                }
+            });
+            return;
+        }
         self.api.spawn(&self.proxy, move |api| {
             let body = serde_json::json!({ "volume": level, "preview": true });
             match api.send_json("PUT", "/api/volume", &body) {
@@ -297,10 +324,12 @@ impl App {
     fn moved(&mut self, id: u64, position: PhysicalPosition<f64>) {
         let (x, y) = self.to_view(position);
         self.gestures.moved(id, x, y);
-        if self.volume_drag == Some(id) {
+        if let Some((held, slider)) = self.slider_drag
+            && held == id
+        {
             let now = self.now();
             if let Overlay::Panel(panel) = &mut self.overlay {
-                panel.slide_volume(x, now);
+                panel.slide(slider, x, now);
             }
             self.redraw();
             return;
@@ -386,12 +415,14 @@ impl App {
         let now = self.now();
         let drag = self.gestures.drag();
         let gesture = self.gestures.release(id, x, y, now);
-        if self.volume_drag == Some(id) {
-            self.volume_drag = None;
+        if let Some((held, slider)) = self.slider_drag
+            && held == id
+        {
+            self.slider_drag = None;
             if let Overlay::Panel(panel) = &mut self.overlay {
-                panel.slide_volume(x, now);
+                panel.slide(slider, x, now);
             }
-            self.set_volume();
+            self.apply_slider(slider);
             self.night.poke(now);
             self.redraw();
             return;
@@ -419,6 +450,7 @@ impl App {
             self.night.poke(now);
             self.face.set_sleeping(false);
             self.screen = Screen::Awake;
+            self.power.set(true);
             return;
         }
         self.night.poke(now);
@@ -573,6 +605,7 @@ impl App {
         let minute = local.hour() * 60 + local.minute();
         let busy = !matches!(self.face.state(), State::Idle | State::Offline);
         self.screen = self.night.update(&self.settings, minute, busy, now);
+        self.power.set(self.screen != Screen::Dark);
         self.face.set_sleeping(self.screen != Screen::Awake);
         if self.screen != Screen::Awake {
             self.overlay = Overlay::None;
@@ -650,7 +683,15 @@ impl App {
             .surface
             .buffer_mut()
             .map_err(|e| anyhow::anyhow!("buffer: {e}"))?;
-        painter.copy_into(&mut buffer);
+        // While the brightness slider moves, preview its level.
+        let brightness = match (&self.overlay, self.slider_drag) {
+            (Overlay::Panel(panel), Some((_, Slider::Brightness))) => {
+                panel.level(Slider::Brightness)
+            }
+            _ => None,
+        }
+        .unwrap_or(self.settings.brightness);
+        painter.copy_into(&mut buffer, brightness);
         gfx.window.pre_present_notify();
         buffer
             .present()
@@ -781,10 +822,12 @@ impl ApplicationHandler<Event> for App {
             Event::PanelLoaded(data) => {
                 if let Overlay::Panel(panel) = &mut self.overlay {
                     // Keep the level under a finger that is still sliding.
-                    let held = self.volume_drag.and(panel.volume());
+                    let held = self
+                        .slider_drag
+                        .and_then(|(_, slider)| Some((slider, panel.level(slider)?)));
                     panel.set_data(data);
-                    if let Some(level) = held {
-                        panel.hold_volume(level);
+                    if let Some((slider, level)) = held {
+                        panel.hold(slider, level);
                     }
                 }
             }
@@ -901,6 +944,13 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
+    let wlopm =
+        std::env::var("BMO_FACE_WLOPM").unwrap_or_else(|_| power::DEFAULT_WLOPM.to_string());
+    let output = std::env::var("BMO_FACE_OUTPUT").unwrap_or_else(|_| "*".to_string());
+    let mut power = Power::spawn(wlopm, output);
+    // A previous run may have died with the screen off.
+    power.set(true);
+
     let event_loop = EventLoop::<Event>::with_user_event()
         .build()
         .context("event loop")?;
@@ -939,7 +989,8 @@ fn main() -> anyhow::Result<()> {
         weather: None,
         cat: None,
         slide: None,
-        volume_drag: None,
+        slider_drag: None,
+        power,
         last_draw: 0.0,
         failed: None,
     };

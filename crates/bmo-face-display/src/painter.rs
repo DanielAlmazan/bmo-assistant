@@ -154,11 +154,22 @@ impl Painter {
         }
     }
 
-    /// Copy the picture into a softbuffer frame (`0x00RRGGBB` per pixel).
-    /// The background is opaque, so premultiplied RGBA is plain RGB here.
-    pub fn copy_into(&self, out: &mut [u32]) {
-        for (dst, src) in out.iter_mut().zip(self.pixmap.data().chunks_exact(4)) {
-            *dst = (u32::from(src[0]) << 16) | (u32::from(src[1]) << 8) | u32::from(src[2]);
+    /// Copy the picture into a softbuffer frame (`0x00RRGGBB` per pixel),
+    /// scaled by `brightness` (`0..=1`; the panel has no backlight control,
+    /// so dimming happens here). The background is opaque, so
+    /// premultiplied RGBA is plain RGB here.
+    pub fn copy_into(&self, out: &mut [u32], brightness: f64) {
+        let pixels = out.iter_mut().zip(self.pixmap.data().chunks_exact(4));
+        let scale = (brightness.clamp(0.0, 1.0) * 256.0).round() as u32;
+        if scale >= 256 {
+            for (dst, src) in pixels {
+                *dst = (u32::from(src[0]) << 16) | (u32::from(src[1]) << 8) | u32::from(src[2]);
+            }
+        } else {
+            let dim = |c: u8| (u32::from(c) * scale) >> 8;
+            for (dst, src) in pixels {
+                *dst = (dim(src[0]) << 16) | (dim(src[1]) << 8) | dim(src[2]);
+            }
         }
     }
 }
@@ -202,11 +213,26 @@ mod tests {
     use super::*;
     use bmo_face::{Face, State};
 
-    fn pixel(painter: &Painter, x: u32, y: u32) -> u32 {
+    fn pixel_at(painter: &Painter, x: u32, y: u32, brightness: f64) -> u32 {
         let (width, _) = painter.size();
         let mut out = vec![0u32; (painter.size().0 * painter.size().1) as usize];
-        painter.copy_into(&mut out);
+        painter.copy_into(&mut out, brightness);
         out[(y * width + x) as usize]
+    }
+
+    fn pixel(painter: &Painter, x: u32, y: u32) -> u32 {
+        pixel_at(painter, x, y, 1.0)
+    }
+
+    #[test]
+    fn brightness_dims_every_channel() {
+        let mut painter = Painter::new(4, 4).unwrap_or_else(|| panic!("pixmap"));
+        painter
+            .pixmap_mut()
+            .fill(tiny_skia::Color::from_rgba8(200, 100, 50, 255));
+        assert_eq!(pixel_at(&painter, 1, 1, 1.0), 0x00C8_6432);
+        assert_eq!(pixel_at(&painter, 1, 1, 0.5), 0x0064_3219);
+        assert_eq!(pixel_at(&painter, 1, 1, 0.0), 0);
     }
 
     #[test]

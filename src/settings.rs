@@ -126,7 +126,15 @@ pub struct RuntimeSettings {
     pub face_screen_off_minutes: u32,
     /// Subtitles on the Pi's face: what BMO says and what it heard.
     pub face_subtitles: bool,
+    /// Brightness of the Pi's face, in percent. The HDMI panel has no
+    /// backlight control (no sysfs backlight, no DDC/CI), so the face
+    /// dims its own pixels.
+    pub face_brightness_percent: u8,
 }
+
+/// Allowed face brightness, in percent (never fully black: the screen
+/// must stay readable enough to find the slider again).
+pub const FACE_BRIGHTNESS_PERCENT_RANGE: std::ops::RangeInclusive<u8> = 10..=100;
 
 /// Longest wait before the face screen goes dark.
 pub const MAX_FACE_SCREEN_OFF_MINUTES: u32 = 240;
@@ -153,6 +161,7 @@ impl Default for RuntimeSettings {
             face_sleep: default_face_sleep(),
             face_screen_off_minutes: 10,
             face_subtitles: true,
+            face_brightness_percent: 100,
         }
     }
 }
@@ -181,6 +190,13 @@ impl RuntimeSettings {
         if self.face_screen_off_minutes > MAX_FACE_SCREEN_OFF_MINUTES {
             return Err(SettingsError::Invalid(format!(
                 "la pantalla no puede esperar más de {MAX_FACE_SCREEN_OFF_MINUTES} minutos para apagarse"
+            )));
+        }
+        if !FACE_BRIGHTNESS_PERCENT_RANGE.contains(&self.face_brightness_percent) {
+            return Err(SettingsError::Invalid(format!(
+                "el brillo de la pantalla debe estar entre {} y {} %",
+                FACE_BRIGHTNESS_PERCENT_RANGE.start(),
+                FACE_BRIGHTNESS_PERCENT_RANGE.end()
             )));
         }
         if self.alert_cooldown_minutes > MAX_ALERT_COOLDOWN_MINUTES {
@@ -224,6 +240,9 @@ impl RuntimeSettings {
         if let Some(value) = patch.face_subtitles {
             next.face_subtitles = value;
         }
+        if let Some(value) = patch.face_brightness_percent {
+            next.face_brightness_percent = value;
+        }
         next
     }
 }
@@ -242,6 +261,7 @@ pub struct SettingsPatch {
     pub face_sleep: Option<AlertSchedule>,
     pub face_screen_off_minutes: Option<u32>,
     pub face_subtitles: Option<bool>,
+    pub face_brightness_percent: Option<u8>,
 }
 
 /// Outcome of [`alert_decision`].
@@ -490,6 +510,14 @@ mod tests {
         let old: RuntimeSettings =
             serde_json::from_str(r#"{"confirm_chime":false}"#).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(old.face_screen_off_minutes, 10);
+        assert_eq!(old.face_brightness_percent, 100);
+        for percent in [0, 9, 101] {
+            let bad = RuntimeSettings {
+                face_brightness_percent: percent,
+                ..RuntimeSettings::default()
+            };
+            assert!(bad.validate().is_err(), "{percent} %");
+        }
     }
 
     #[test]

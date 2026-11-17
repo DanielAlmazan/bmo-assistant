@@ -1,8 +1,9 @@
 //! Quick panel (swipe down): routines, lights by room and a few settings,
 //! as big buttons. Routines and lights are sent to BMO as chat orders, so
 //! they go through the same resolver, chime and problem replies as voice;
-//! settings are patched through `/api/settings`, and the volume slider
-//! sets the system volume through `/api/volume`.
+//! settings are patched through `/api/settings`, the volume slider sets
+//! the system volume through `/api/volume` and the brightness slider the
+//! `face_brightness_percent` setting.
 
 use bmo_face::Color;
 use serde_json::Value;
@@ -25,12 +26,48 @@ const TEXT: Color = Color::hex(0xFFFFFF);
 const TITLE: Color = Color::hex(0xC9E4C3);
 const KNOB: Color = Color::hex(0xFFFFFF);
 
-/// Volume slider track, view units: left end, right end, centre line.
+/// Slider tracks, view units: left end, right end.
 const SLIDER_X0: f64 = 985.0;
 const SLIDER_X1: f64 = 1210.0;
-const SLIDER_Y: f64 = 585.0;
-/// How far above/below the track a press still grabs the slider.
-const SLIDER_GRAB: f64 = 50.0;
+/// How far above/below the track a press still grabs a slider (less than
+/// half the gap between the two tracks).
+const SLIDER_GRAB: f64 = 44.0;
+/// Lowest brightness the slider allows (never a black screen).
+pub const MIN_BRIGHTNESS: f64 = 0.1;
+
+/// One of the panel's sliders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slider {
+    /// System volume (`/api/volume`).
+    Volume,
+    /// Face brightness (`face_brightness_percent`).
+    Brightness,
+}
+
+impl Slider {
+    /// Centre line of the track, view units.
+    fn y(self) -> f64 {
+        match self {
+            Self::Volume => 540.0,
+            Self::Brightness => 630.0,
+        }
+    }
+
+    fn label(self, level: f64) -> String {
+        let percent = (level * 100.0).round();
+        match self {
+            Self::Volume => format!("Volumen {percent} %"),
+            Self::Brightness => format!("Brillo {percent} %"),
+        }
+    }
+
+    fn min(self) -> f64 {
+        match self {
+            Self::Volume => 0.0,
+            Self::Brightness => MIN_BRIGHTNESS,
+        }
+    }
+}
 
 /// A toggle in the «Ajustes» column.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +91,24 @@ pub struct PanelData {
     pub toggles: Vec<Toggle>,
     /// System volume `0..=1`, `None` when it could not be read.
     pub volume: Option<f64>,
+    /// Face brightness `0.1..=1`.
+    pub brightness: f64,
+}
+
+impl PanelData {
+    fn level(&self, slider: Slider) -> Option<f64> {
+        match slider {
+            Slider::Volume => self.volume,
+            Slider::Brightness => Some(self.brightness),
+        }
+    }
+
+    fn set_level(&mut self, slider: Slider, level: f64) {
+        match slider {
+            Slider::Volume => self.volume = Some(level),
+            Slider::Brightness => self.brightness = level,
+        }
+    }
 }
 
 impl PanelData {
@@ -116,6 +171,10 @@ impl PanelData {
             volume: volume
                 .and_then(|v| v.get("volume")?.as_f64())
                 .map(|v| v.clamp(0.0, 1.0)),
+            brightness: settings
+                .get("face_brightness_percent")
+                .and_then(Value::as_f64)
+                .map_or(1.0, |p| (p / 100.0).clamp(MIN_BRIGHTNESS, 1.0)),
         }
     }
 }
@@ -175,33 +234,37 @@ impl Panel {
         self.last_touch = now;
     }
 
-    /// Whether a press at view `(x, y)` grabs the volume slider.
-    pub fn on_slider(&self, x: f64, y: f64) -> bool {
-        self.data.as_ref().is_some_and(|d| d.volume.is_some())
-            && (SLIDER_X0 - 30.0..=SLIDER_X1 + 30.0).contains(&x)
-            && (y - SLIDER_Y).abs() <= SLIDER_GRAB
+    /// The slider a press at view `(x, y)` grabs, if any.
+    pub fn on_slider(&self, x: f64, y: f64) -> Option<Slider> {
+        let data = self.data.as_ref()?;
+        if !(SLIDER_X0 - 30.0..=SLIDER_X1 + 30.0).contains(&x) {
+            return None;
+        }
+        [Slider::Volume, Slider::Brightness]
+            .into_iter()
+            .find(|s| data.level(*s).is_some() && (y - s.y()).abs() <= SLIDER_GRAB)
     }
 
-    /// Move the slider to view `x`; returns the new level (`0..=1`, in
-    /// steps of 1 %).
-    pub fn slide_volume(&mut self, x: f64, now: f64) -> Option<f64> {
+    /// Move `slider` to view `x`; returns the new level (`0..=1`, in steps
+    /// of 1 %, never under the slider's minimum).
+    pub fn slide(&mut self, slider: Slider, x: f64, now: f64) -> Option<f64> {
         self.last_touch = now;
         let data = self.data.as_mut()?;
-        let level = ((x - SLIDER_X0) / (SLIDER_X1 - SLIDER_X0)).clamp(0.0, 1.0);
+        let level = ((x - SLIDER_X0) / (SLIDER_X1 - SLIDER_X0)).clamp(slider.min(), 1.0);
         let level = (level * 100.0).round() / 100.0;
-        data.volume = Some(level);
+        data.set_level(slider, level);
         Some(level)
     }
 
-    /// The slider's level, if the volume is known.
-    pub fn volume(&self) -> Option<f64> {
-        self.data.as_ref()?.volume
+    /// `slider`'s level, if known.
+    pub fn level(&self, slider: Slider) -> Option<f64> {
+        self.data.as_ref()?.level(slider)
     }
 
-    /// Keep `level` on the slider (fresh data arrived mid-slide).
-    pub fn hold_volume(&mut self, level: f64) {
+    /// Keep `level` on `slider` (fresh data arrived mid-slide).
+    pub fn hold(&mut self, slider: Slider, level: f64) {
         if let Some(data) = self.data.as_mut() {
-            data.volume = Some(level);
+            data.set_level(slider, level);
         }
     }
 
@@ -310,9 +373,12 @@ impl Panel {
                 );
             }
         }
-        let volume = self.data.as_ref().and_then(|d| d.volume);
-        if let Some(level) = volume {
-            draw_slider(painter, level);
+        let sliders: Vec<(Slider, f64)> = [Slider::Volume, Slider::Brightness]
+            .into_iter()
+            .filter_map(|s| Some((s, self.level(s)?)))
+            .collect();
+        for (slider, level) in &sliders {
+            draw_slider(painter, slider.y(), *level);
         }
         let Some(text) = text else { return };
         let px = |size: f64| (size * view.scale) as f32;
@@ -334,10 +400,9 @@ impl Panel {
             let (cx, y) = view.to_px(b.x + b.w / 2.0, b.y + b.h / 2.0 + size * 0.36);
             text.draw_centered(pixmap, &label, px(size), cx, y, TEXT);
         }
-        if let Some(level) = volume {
-            let label = format!("Volumen {} %", (level * 100.0).round());
-            let (cx, y) = view.to_px((SLIDER_X0 + SLIDER_X1) / 2.0, 535.0);
-            text.draw_centered(pixmap, &label, px(28.0), cx, y, TITLE);
+        for (slider, level) in &sliders {
+            let (cx, y) = view.to_px((SLIDER_X0 + SLIDER_X1) / 2.0, slider.y() - 30.0);
+            text.draw_centered(pixmap, &slider.label(*level), px(26.0), cx, y, TITLE);
         }
         let status = match (&self.data, &self.message) {
             (None, _) => Some("Cargando…"),
@@ -355,8 +420,8 @@ impl Panel {
     }
 }
 
-/// The volume track, filled up to `level`, with a round knob.
-fn draw_slider(painter: &mut Painter, level: f64) {
+/// A slider track at `y`, filled up to `level`, with a round knob.
+fn draw_slider(painter: &mut Painter, y: f64, level: f64) {
     let transform = painter.view().transform();
     let pixmap = painter.pixmap_mut();
     let (h, r) = (16.0, 8.0);
@@ -365,7 +430,7 @@ fn draw_slider(painter: &mut Painter, level: f64) {
         if x1 - x0 < 1.0 {
             continue;
         }
-        if let Some(path) = rounded(x0, SLIDER_Y - h / 2.0, x1 - x0, h, r) {
+        if let Some(path) = rounded(x0, y - h / 2.0, x1 - x0, h, r) {
             pixmap.fill_path(
                 &path,
                 &solid(color, 1.0),
@@ -375,7 +440,7 @@ fn draw_slider(painter: &mut Painter, level: f64) {
             );
         }
     }
-    if let Some(knob) = PathBuilder::from_circle(knob_x as f32, SLIDER_Y as f32, 26.0) {
+    if let Some(knob) = PathBuilder::from_circle(knob_x as f32, y as f32, 24.0) {
         pixmap.fill_path(&knob, &solid(KNOB, 1.0), FillRule::Winding, transform, None);
     }
 }
@@ -432,7 +497,7 @@ mod tests {
             "scenes": [{"name": "Buenas noches"}, {"name": "Cine", "enabled": false}]
         }});
         let settings =
-            serde_json::json!({"settings": {"cat_detection": true, "cat_alerts": false}});
+            serde_json::json!({"settings": {"cat_detection": true, "cat_alerts": false, "face_brightness_percent": 50}});
         let volume = serde_json::json!({"volume": 0.23, "muted": false});
         PanelData::from_api(&catalog, &settings, Some(&volume))
     }
@@ -465,20 +530,33 @@ mod tests {
     }
 
     #[test]
-    fn the_volume_slider_follows_the_finger() {
+    fn the_sliders_follow_the_finger() {
         let mut p = Panel::open(0.0);
-        assert!(!p.on_slider(1100.0, SLIDER_Y), "no data yet");
+        let (vol, bright) = (Slider::Volume.y(), Slider::Brightness.y());
+        assert_eq!(p.on_slider(1100.0, vol), None, "no data yet");
         p.set_data(data());
-        assert_eq!(p.data.as_ref().and_then(|d| d.volume), Some(0.23));
-        assert!(p.on_slider(1100.0, SLIDER_Y + 30.0));
-        assert!(!p.on_slider(1100.0, 300.0), "the toggles are above");
-        assert_eq!(p.slide_volume(SLIDER_X0 - 40.0, 1.0), Some(0.0));
-        assert_eq!(p.slide_volume(SLIDER_X1 + 40.0, 2.0), Some(1.0));
+        assert_eq!(p.level(Slider::Volume), Some(0.23));
+        assert_eq!(p.level(Slider::Brightness), Some(0.5));
+        assert_eq!(p.on_slider(1100.0, vol + 30.0), Some(Slider::Volume));
+        assert_eq!(p.on_slider(1100.0, bright - 30.0), Some(Slider::Brightness));
+        assert_eq!(p.on_slider(1100.0, 300.0), None, "the toggles are above");
+        assert_eq!(p.slide(Slider::Volume, SLIDER_X0 - 40.0, 1.0), Some(0.0));
+        assert_eq!(p.slide(Slider::Volume, SLIDER_X1 + 40.0, 2.0), Some(1.0));
         let middle = (SLIDER_X0 + SLIDER_X1) / 2.0;
-        assert_eq!(p.slide_volume(middle, 3.0), Some(0.5));
+        assert_eq!(p.slide(Slider::Volume, middle, 3.0), Some(0.5));
         assert_eq!(p.deadline(), 3.0 + PANEL_IDLE_MS);
+        assert_eq!(
+            p.slide(Slider::Brightness, SLIDER_X0 - 40.0, 4.0),
+            Some(MIN_BRIGHTNESS),
+            "never black"
+        );
         let none = PanelData::from_api(&serde_json::json!({}), &serde_json::json!({}), None);
         assert_eq!(none.volume, None);
+        assert_eq!(none.brightness, 1.0);
+        // The toggles end above the first slider's grab zone.
+        let last = 130.0 + 84.0 * 3.0 + 72.0;
+        assert!(last < vol - SLIDER_GRAB);
+        assert!(vol + SLIDER_GRAB < bright - SLIDER_GRAB);
     }
 
     #[test]

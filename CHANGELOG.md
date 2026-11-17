@@ -1,5 +1,27 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-17 — Brillo de la pantalla de BMO y apagado real por la noche
+
+La pantalla HDMI de la Pi (Mediatrix MPI7002, 7") no deja regular su
+brillo: no aparece en `/sys/class/backlight` y no responde a DDC/CI (el bus
+DDC funciona, porque se lee el EDID, pero las peticiones de brillo vuelven
+vacías). Lo que sí funciona es apagar la salida desde el compositor:
+`wlopm --off HDMI-A-1` (hace falta `WAYLAND_DISPLAY=wayland-0`; por SSH no
+está puesta, por eso antes no salía).
+
+- **Brillo:** ajuste nuevo `face_brightness_percent` (10–100 %, por
+  defecto 100). La cara oscurece sus propios píxeles al copiarlos a la
+  pantalla. La luz de fondo sigue igual, así que el negro no queda más
+  negro, pero baja la luz que da la pantalla. Se cambia con el deslizador
+  «Brillo» del panel rápido (bajo «Volumen»: se ve el cambio mientras se
+  mueve y se guarda al soltar) o en `/ajustes` → «Pantalla de BMO».
+- **Apagado de verdad:** en el modo noche, «Apagar la pantalla» ya no
+  pinta la pantalla de negro: apaga la salida HDMI con `wlopm`
+  (`crates/bmo-face-display/src/power.rs`, en su propio hilo y en orden).
+  Un toque, o BMO hablando, la vuelve a encender. Al arrancar la cara la
+  enciende siempre, por si el proceso murió con ella apagada. Variables:
+  `BMO_FACE_WLOPM` y `BMO_FACE_OUTPUT` (por defecto `*`).
+
 ## 2026-11-15 — Volumen del sistema desde la pantalla de BMO (rama `feature/cara-rust`)
 
 Hasta ahora no había forma de cambiar el volumen desde la pantalla de BMO.

@@ -101,6 +101,13 @@
       <label for="face_subtitles">Subtítulos<span class="hint">En la pantalla de la Raspberry Pi, lo que dice BMO y lo que ha entendido cuando le hablas.</span></label>
       <span class="switch"><input type="checkbox" id="face_subtitles"><span></span></span>
     </div>
+    <div class="row stack">
+      <div class="head">
+        <label for="face_brightness">Brillo<span class="hint">La pantalla no deja regular su luz, así que BMO oscurece la imagen. También en su pantalla, deslizando hacia abajo.</span></label>
+        <output id="face_brightness_value" for="face_brightness">–</output>
+      </div>
+      <input type="range" class="slider" id="face_brightness" min="10" max="100" step="1">
+    </div>
     <div class="row">
       <label for="sleep_enabled">Dormir por la noche<span class="hint">En esta franja BMO cierra los ojos. Si le tocas o le hablas, se despierta un rato. Si el fin es anterior al inicio, la franja cruza la medianoche.</span></label>
       <span class="switch"><input type="checkbox" id="sleep_enabled"><span></span></span>
@@ -112,7 +119,7 @@
       </div>
     </div>
     <div class="row">
-      <label for="screen_off">Apagar la pantalla<span class="hint">Tiempo dormido antes de dejar la pantalla en negro. Un toque la enciende.</span></label>
+      <label for="screen_off">Apagar la pantalla<span class="hint">Tiempo dormido antes de apagar la pantalla. Un toque la enciende.</span></label>
       <select id="screen_off">
         <option value="0">Nunca</option>
         <option value="1">1 min</option>
@@ -128,7 +135,7 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const fields = ['cat_detection','cat_confidence','ignore_on_person','cat_alerts','schedule_enabled','schedule_start','schedule_end','cooldown','confirm_chime','face_subtitles','sleep_enabled','sleep_start','sleep_end','screen_off'];
+const fields = ['cat_detection','cat_confidence','ignore_on_person','cat_alerts','schedule_enabled','schedule_start','schedule_end','cooldown','confirm_chime','face_subtitles','sleep_enabled','sleep_start','sleep_end','screen_off','face_brightness'];
 const status = $('status');
 
 function setStatus(text, error = false) {
@@ -164,6 +171,8 @@ function render({settings, vision_available}) {
   $('schedule_start').disabled = alertsOff || !settings.alert_schedule.enabled;
   $('schedule_end').disabled = alertsOff || !settings.alert_schedule.enabled;
   $('face_subtitles').checked = settings.face_subtitles;
+  $('face_brightness').value = settings.face_brightness_percent;
+  paintBrightness(settings.face_brightness_percent);
   $('sleep_enabled').checked = settings.face_sleep.enabled;
   $('sleep_start').value = settings.face_sleep.start;
   $('sleep_end').value = settings.face_sleep.end;
@@ -201,7 +210,7 @@ async function save(patch) {
     await load();
     return;
   } finally {
-    ['cat_detection','cat_alerts','confirm_chime','face_subtitles','sleep_enabled'].forEach(id => $(id).disabled = false);
+    ['cat_detection','cat_alerts','confirm_chime','face_subtitles','sleep_enabled','face_brightness'].forEach(id => $(id).disabled = false);
   }
 }
 
@@ -234,6 +243,14 @@ $('sleep_enabled').addEventListener('change', () => save(sleepPatch()));
 $('sleep_start').addEventListener('change', () => save(sleepPatch()));
 $('sleep_end').addEventListener('change', () => save(sleepPatch()));
 $('screen_off').addEventListener('change', e => save({face_screen_off_minutes: Number(e.target.value)}));
+function paintBrightness(percent) {
+  const range = $('face_brightness');
+  const fill = (percent - range.min) / (range.max - range.min) * 100;
+  range.style.setProperty('--fill', `${fill}%`);
+  $('face_brightness_value').textContent = `${percent} %`;
+}
+$('face_brightness').addEventListener('input', e => paintBrightness(Number(e.target.value)));
+$('face_brightness').addEventListener('change', e => save({face_brightness_percent: Number(e.target.value)}));
 
 // System volume: separate from the settings file (it lives in PipeWire).
 function paintVolume(percent) {
