@@ -115,6 +115,8 @@ enum Overlay {
     Menu(Menu),
     Clock {
         until: f64,
+        /// When it finished sliding in (its LEDs light up from then).
+        opened: Option<f64>,
     },
     Panel(Panel),
     Camera {
@@ -133,6 +135,8 @@ struct App {
     gestures: Recognizer,
     cursor: PhysicalPosition<f64>,
     text: Option<Text>,
+    /// Built-in dot-matrix font for the clock card.
+    dots: Option<Text>,
     /// Requests for BMO (the connection thread sends them).
     outbox: link::Outbox,
     api: Api,
@@ -363,6 +367,7 @@ impl App {
                 }
                 Overlay::Clock {
                     until: f64::INFINITY,
+                    opened: None,
                 }
             }
             Sheet::Panel => {
@@ -535,7 +540,7 @@ impl App {
     fn expire(&mut self, now: f64) {
         match &self.overlay {
             Overlay::Menu(menu) if now >= menu.deadline() => self.overlay = Overlay::None,
-            Overlay::Clock { until } if now >= *until => self.close_sheet(),
+            Overlay::Clock { until, .. } if now >= *until => self.close_sheet(),
             Overlay::Panel(panel) if now >= panel.deadline() && self.slide.is_none() => {
                 self.close_sheet()
             }
@@ -553,7 +558,13 @@ impl App {
     fn next_deadline(&self, face_wake: f64) -> f64 {
         let overlay = match &self.overlay {
             Overlay::Menu(menu) => menu.deadline(),
-            Overlay::Clock { until } => *until,
+            Overlay::Clock { until, opened } => match opened {
+                // The colon blinks while the card is up.
+                Some(_) => until.min(
+                    self.now() + clock::next_blink(chrono::Local::now().timestamp_subsec_millis()),
+                ),
+                None => *until,
+            },
             Overlay::Panel(panel) => panel.deadline(),
             Overlay::Camera { .. } | Overlay::None => f64::INFINITY,
         };
@@ -583,7 +594,10 @@ impl App {
         match settled {
             Settled::Closed => self.overlay = Overlay::None,
             Settled::Open => match &mut self.overlay {
-                Overlay::Clock { until } => *until = now + clock::CLOCK_MS,
+                Overlay::Clock { until, opened } => {
+                    *until = now + clock::CLOCK_MS;
+                    *opened = Some(now);
+                }
                 Overlay::Panel(panel) => panel.touch(now),
                 _ => {}
             },
@@ -641,6 +655,7 @@ impl App {
         let Some(painter) = gfx.painter.as_mut() else {
             return Ok(());
         };
+        let mut sheet_animating = false;
         if self.screen == Screen::Dark {
             painter.pixmap_mut().fill(tiny_skia::Color::BLACK);
         } else {
@@ -655,12 +670,22 @@ impl App {
                 menu.draw(painter, self.text.as_mut());
             }
             if let (true, Some(layer)) = (sheet_open, gfx.layer.as_mut()) {
-                draw_sheet(
+                let reveal = clock::Reveal {
+                    opened: match &self.overlay {
+                        Overlay::Clock { opened, .. } => *opened,
+                        _ => None,
+                    },
+                    weather_at: self.weather.as_ref().map(|(at, _)| *at),
+                    now,
+                };
+                sheet_animating = draw_sheet(
                     layer,
                     &self.overlay,
                     self.text.as_mut(),
+                    self.dots.as_mut(),
                     local,
                     self.weather.as_ref().map(|(_, w)| w),
+                    &reveal,
                 );
                 let (dx, dy) = self
                     .slide
@@ -699,7 +724,8 @@ impl App {
 
         let animating = (frame.animating && self.screen != Screen::Dark)
             || hold.is_some()
-            || self.slide.is_some();
+            || self.slide.is_some()
+            || sheet_animating;
         if animating {
             // Throttled to the compositor's frame callbacks.
             gfx.window.request_redraw();
@@ -724,18 +750,22 @@ impl App {
 }
 
 /// Paint the clock, panel or camera on `layer` (opaque, full window).
+/// Returns true while the sheet animates by itself (the clock lighting up).
 fn draw_sheet(
     layer: &mut Painter,
     overlay: &Overlay,
     text: Option<&mut Text>,
+    dots: Option<&mut Text>,
     local: chrono::DateTime<chrono::Local>,
     weather: Option<&clock::Weather>,
-) {
+    reveal: &clock::Reveal,
+) -> bool {
     match overlay {
         Overlay::Clock { .. } => {
             layer.pixmap_mut().fill(tiny_skia::Color::BLACK);
-            if let Some(text) = text {
-                clock::draw(layer, text, local, weather);
+            // The system font is the fallback if Doto did not load.
+            if let Some(font) = dots.or(text) {
+                return clock::draw(layer, font, local, weather, reveal);
             }
         }
         Overlay::Panel(panel) => {
@@ -768,6 +798,7 @@ fn draw_sheet(
         }
         Overlay::None | Overlay::Menu(_) => {}
     }
+    false
 }
 
 impl ApplicationHandler<Event> for App {
@@ -951,6 +982,10 @@ fn main() -> anyhow::Result<()> {
     // A previous run may have died with the screen off.
     power.set(true);
 
+    let dots = Text::dots()
+        .inspect_err(|error| tracing::warn!(%error, "the clock falls back to the system font"))
+        .ok();
+
     let event_loop = EventLoop::<Event>::with_user_event()
         .build()
         .context("event loop")?;
@@ -976,6 +1011,7 @@ fn main() -> anyhow::Result<()> {
         gestures: Recognizer::default(),
         cursor: PhysicalPosition::new(0.0, 0.0),
         text,
+        dots,
         outbox,
         api,
         proxy,

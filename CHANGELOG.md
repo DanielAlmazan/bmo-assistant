@@ -1,5 +1,28 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-17 — Reloj con fuente de matriz de puntos y animación de encendido
+
+- El reloj y el tiempo (deslizar hacia arriba) usan ahora **Doto**, una
+  fuente de matriz de puntos (OFL 1.1) que va incrustada en el binario
+  (`crates/bmo-face-display/fonts/`), así que no depende de ninguna ruta en
+  la Pi. Se dibuja con los puntos redondos (`ROND` 100).
+- **Animación de encendido**, como un panel de LEDs: mientras la hoja se
+  desliza, todo se ve como puntos apagados, muy tenues. Al abrirse, los
+  dígitos de la hora se encienden uno a uno (45 ms entre uno y otro) y sus
+  puntos crecen con un pequeño rebote (el eje de grosor de Doto es el
+  tamaño del punto). Después se encienden la fecha y el tiempo, letra a
+  letra. Todo tarda algo más de medio segundo. Si el tiempo llega tarde, se enciende
+  cuando llega.
+- El reloj se queda 10 s abierto (antes 6), o hasta que lo bajas o lo
+  tocas.
+- Los dos puntos de la hora parpadean cada segundo mientras el reloj está
+  abierto. Solo se repinta en cada parpadeo, no en cada fotograma.
+- `Text` admite fuentes variables (`draw_char` con grosor). La caché de
+  glifos guarda el grosor redondeado de 10 en 10.
+
+Probado: tests y un GIF de la animación generado con el código real.
+Desplegado en la Pi; falta verlo con el dedo.
+
 ## 2026-11-17 — Brillo de la pantalla de BMO y apagado real por la noche
 
 La pantalla HDMI de la Pi (Mediatrix MPI7002, 7") no deja regular su

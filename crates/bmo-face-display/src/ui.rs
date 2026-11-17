@@ -229,6 +229,7 @@ mod tests {
     #[ignore = "writes preview images"]
     fn preview_screens() {
         use crate::{clock, panel, subtitle::Subtitle};
+        use chrono::Timelike;
         let Ok(dir) = std::env::var("BMO_FACE_PREVIEW_DIR") else {
             return;
         };
@@ -268,14 +269,27 @@ mod tests {
         let weather = clock::Weather::from_api(
             &serde_json::json!({"now": 19, "sky": "Hay algunas nubes", "max": 22, "min": 12, "rain": 40}),
         );
-        painter.paint(&face_after(&|_| {}));
-        clock::draw(
-            &mut painter,
-            &mut text,
-            chrono::Local::now(),
-            weather.as_ref(),
-        );
-        save("clock", &mut painter);
+        // The clock lighting up, frame by frame, at the Pi's 1024×600.
+        let mut dots = Text::dots().unwrap_or_else(|e| panic!("{e}"));
+        let mut big = Painter::new(1024, 600).unwrap_or_else(|| panic!("pixmap"));
+        let at = chrono::Local::now()
+            .with_nanosecond(100_000_000)
+            .unwrap_or_else(chrono::Local::now);
+        for (name, opened, ms) in [
+            ("clock-0-sliding", None, 0.0),
+            ("clock-1-150ms", Some(0.0), 150.0),
+            ("clock-2-400ms", Some(0.0), 400.0),
+            ("clock-3-800ms", Some(0.0), 800.0),
+            ("clock-4-done", Some(0.0), 3000.0),
+        ] {
+            let reveal = clock::Reveal {
+                opened,
+                weather_at: Some(0.0),
+                now: ms,
+            };
+            clock::draw(&mut big, &mut dots, at, weather.as_ref(), &reveal);
+            save(name, &mut big);
+        }
 
         let catalog = serde_json::json!({"catalog": {
             "rooms": [{"name": "pasillo"}, {"name": "salón"}, {"name": "despacho"}],

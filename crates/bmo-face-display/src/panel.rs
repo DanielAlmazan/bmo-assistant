@@ -496,8 +496,7 @@ mod tests {
             "devices": [{"name": "luz pasillo", "room": "pasillo"}, {"name": "enchufe", "room": "Despacho", "kind": "plug"}],
             "scenes": [{"name": "Buenas noches"}, {"name": "Cine", "enabled": false}]
         }});
-        let settings =
-            serde_json::json!({"settings": {"cat_detection": true, "cat_alerts": false, "face_brightness_percent": 50}});
+        let settings = serde_json::json!({"settings": {"cat_detection": true, "cat_alerts": false, "face_brightness_percent": 50}});
         let volume = serde_json::json!({"volume": 0.23, "muted": false});
         PanelData::from_api(&catalog, &settings, Some(&volume))
     }
