@@ -238,7 +238,11 @@ async fn put_scene(
             .actions
             .into_iter()
             .map(|a| SceneAction {
-                device: a.device.trim().to_string(),
+                device: if a.volume.is_some() {
+                    String::new()
+                } else {
+                    a.device.trim().to_string()
+                },
                 except: if a.all.is_some() {
                     clean_list(a.except)
                 } else {
@@ -246,6 +250,7 @@ async fn put_scene(
                 },
                 all: a.all,
                 on: a.on,
+                volume: a.volume,
             })
             .collect(),
         enabled: body.scene.enabled,

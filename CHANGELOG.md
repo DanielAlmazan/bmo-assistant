@@ -1,5 +1,25 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-17 — Rutinas: «Volumen de BMO»
+
+Como la acción «Regular el volumen» de Alexa.
+
+- **/rutinas:** en «Añadir» hay una opción nueva, «Volumen de BMO». Abre una
+  pantalla con un deslizador (de 0 a 100 %, empieza en el volumen actual) y
+  «Siguiente». En la rutina se ve como «Volumen de BMO · Al 20 %». Solo
+  puede haber una por rutina.
+- **Datos:** la acción se guarda como `{"volume": 20}` en `comandos.json`
+  (`SceneAction.volume`); los catálogos antiguos se leen igual.
+- **Al ejecutarse** (por voz, por horario, por un dispositivo o con
+  «Ejecutar ahora») cambia el volumen del altavoz de la Pi antes que las
+  luces y enchufes, así que lo que diga la rutina ya suena con el volumen
+  nuevo. Si falla, BMO dice «No he podido cambiar el volumen» y el resto de
+  la rutina se hace igual.
+
+Probado en la Pi: una rutina temporal con volumen 37 % lo cambió de 18 % a
+37 % con «Ejecutar» (después se dejó en 18 % y se borró la rutina). Falta
+probar la pantalla nueva desde el móvil.
+
 ## 2026-11-17 — Doble toque en la cara para apagar la pantalla
 
 - Un **doble toque** en la cara de BMO apaga la pantalla (la salida HDMI,

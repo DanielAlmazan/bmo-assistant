@@ -180,7 +180,8 @@ pub struct DeviceEntry {
     pub backend: Backend,
 }
 
-/// One step of a scene: one device, or every light / every plug.
+/// One step of a scene: one device, every light / every plug, or BMO's
+/// own volume.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SceneAction {
     /// Zigbee2MQTT friendly name of the device; empty when `all` is set.
@@ -197,7 +198,13 @@ pub struct SceneAction {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub except: Vec<String>,
     /// Whether the scene turns it on (`true`) or off.
+    #[serde(default)]
     pub on: bool,
+    /// Set the volume of BMO's speaker (the Pi) to this percent instead
+    /// of switching a device ("Regular el volumen"). It runs before the
+    /// device orders, so the routine's reply is heard at the new level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<u8>,
 }
 
 impl SceneAction {
@@ -208,6 +215,15 @@ impl SceneAction {
             all: None,
             except: Vec::new(),
             on,
+            volume: None,
+        }
+    }
+
+    /// Set BMO's volume to `percent`.
+    pub fn volume(percent: u8) -> Self {
+        Self {
+            volume: Some(percent),
+            ..Self::default()
         }
     }
 }
@@ -526,6 +542,15 @@ impl Catalog {
                 }
             }
             for action in &scene.actions {
+                if let Some(volume) = action.volume {
+                    if volume > 100 || action.all.is_some() || !action.device.is_empty() {
+                        return Err(invalid(format!(
+                            "«{}»: el volumen va de 0 a 100 % y no lleva dispositivo",
+                            scene.name
+                        )));
+                    }
+                    continue;
+                }
                 match action.all {
                     Some(DeviceKind::Light | DeviceKind::Plug) if action.device.is_empty() => {
                         if action.except.len() > MAX_SCENE_ACTIONS {
@@ -589,7 +614,7 @@ impl Catalog {
                 let devices = scene
                     .actions
                     .iter()
-                    .filter(|a| a.all.is_none())
+                    .filter(|a| a.all.is_none() && a.volume.is_none())
                     .map(|a| &a.device)
                     .chain(scene.device_triggers.iter().map(|t| &t.device));
                 for device in devices {
@@ -958,6 +983,37 @@ mod tests {
             devices,
             scenes: vec![],
         }
+    }
+
+    #[test]
+    fn a_routine_can_set_the_volume() {
+        let with = |action: SceneAction| Catalog {
+            scenes: vec![Scene {
+                name: "volumen bajo".into(),
+                actions: vec![action],
+                ..Scene::default()
+            }],
+            ..catalog(vec![], vec![device("lampara", &[], None)])
+        };
+        // No device, and not checked against the known devices.
+        assert!(
+            with(SceneAction::volume(20))
+                .validate(Some(&known(&["lampara"])))
+                .is_ok()
+        );
+        assert!(with(SceneAction::volume(101)).validate(None).is_err());
+        let with_device = SceneAction {
+            device: "lampara".into(),
+            ..SceneAction::volume(20)
+        };
+        assert!(with(with_device).validate(None).is_err());
+        // Saved as `{"volume": 20}`; old files without it still load.
+        let json = serde_json::to_string(&SceneAction::volume(20)).unwrap_or_default();
+        assert_eq!(json, r#"{"on":false,"volume":20}"#);
+        let old: SceneAction =
+            serde_json::from_str(r#"{"device":"lampara","on":true}"#).unwrap_or_default();
+        assert_eq!(old.volume, None);
+        assert!(old.on);
     }
 
     #[test]

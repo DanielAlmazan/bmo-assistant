@@ -755,6 +755,7 @@ pub fn routine_plan(
         // Only a reply the user wrote is spoken.
         "speak": scene.reply.is_some(),
         "on_pi": scene.speak_on == SpeakOn::Pi,
+        "volume": scene_volume(scene),
     });
     let calls = vec![PlannedCall {
         tool,
@@ -767,13 +768,19 @@ pub fn routine_plan(
     })
 }
 
+/// The volume routine `scene` sets BMO to, in percent (the last one if it
+/// has several).
+pub fn scene_volume(scene: &Scene) -> Option<u8> {
+    scene.actions.iter().rev().find_map(|a| a.volume)
+}
+
 /// The device orders of routine `scene`, in order. "Todas las luces" is
 /// resolved now, so it covers today's devices minus the ones left out. A
 /// device named twice keeps its last order.
 pub fn scene_steps(ctx: &ResolveContext, scene: &Scene) -> Vec<(String, bool)> {
     let names = ctx.device_names();
     let mut steps: Vec<(String, bool)> = Vec::new();
-    for action in &scene.actions {
+    for action in scene.actions.iter().filter(|a| a.volume.is_none()) {
         let mut devices = match action.all {
             Some(DeviceKind::Light) => ctx.lights(&names),
             Some(kind) => ctx.of_kind(&names, kind),
@@ -1372,6 +1379,43 @@ mod tests {
         let reply = run(&routine).await;
         assert!(reply.starts_with("¡Soy BMO! ¡"), "{reply}");
         assert!(reply.ends_with("! No sé lo que es «nevera»."), "{reply}");
+    }
+
+    #[test]
+    fn routine_volume_goes_with_the_orders_not_as_a_device() {
+        let registry = corpus_registry();
+        let ctx = corpus_ctx();
+        let scene = Scene {
+            name: "volumen bajo".into(),
+            actions: vec![
+                SceneAction::volume(60),
+                SceneAction::device("lampara", false),
+                SceneAction::volume(20),
+            ],
+            ..Scene::default()
+        };
+        assert_eq!(scene_volume(&scene), Some(20), "the last one wins");
+        let steps = scene_steps(&ctx, &scene);
+        assert_eq!(steps, vec![("lampara".to_string(), false)]);
+        let plan = routine_plan(&registry, &ctx, &scene, "prueba").expect("plan");
+        let args: serde_json::Value = serde_json::from_str(&plan.calls[0].args).expect("json");
+        assert_eq!(args["volume"], 20);
+        // Only the volume: no device orders, still a plan.
+        let only = Scene {
+            name: "silencio".into(),
+            actions: vec![SceneAction::volume(0)],
+            ..Scene::default()
+        };
+        let plan = routine_plan(&registry, &ctx, &only, "prueba").expect("plan");
+        let args: serde_json::Value = serde_json::from_str(&plan.calls[0].args).expect("json");
+        assert_eq!(args["volume"], 0);
+        assert_eq!(args["actions"].as_array().map(Vec::len), Some(0));
+        let none = Scene {
+            name: "luces".into(),
+            actions: vec![SceneAction::device("lampara", true)],
+            ..Scene::default()
+        };
+        assert_eq!(scene_volume(&none), None);
     }
 
     #[test]

@@ -31,6 +31,17 @@
     .lead-icon svg { width: 22px; height: 22px; color: var(--c, var(--bmo-teal)); }
     .t-voice { --c: var(--bmo-blue); } .t-time { --c: var(--bmo-yellow); } .t-device, .t-light { --c: var(--bmo-green); }
     .t-say { --c: var(--bmo-red); } .t-plug { --c: var(--bmo-teal); } .t-none { --c: var(--bmo-muted); }
+    .t-volume { --c: var(--bmo-blue); }
+    /* «Volumen de BMO»: the level, big, over a slider between two speakers. */
+    .level { text-align: center; font-size: 3rem; font-weight: 700; font-variant-numeric: tabular-nums; margin: 2.5rem 0 1rem; }
+    .volume-row { display: flex; align-items: center; gap: .6rem; color: var(--bmo-muted); }
+    .volume-row svg { width: 1.6rem; height: 1.6rem; flex: none; }
+    .slider { -webkit-appearance: none; appearance: none; flex: 1; width: 100%; height: 2.75rem; margin: 0; background: transparent; touch-action: pan-y; cursor: pointer; --fill: 0%; }
+    .slider::-webkit-slider-runnable-track { height: .5rem; border-radius: 999px; background: linear-gradient(to right, var(--bmo-teal) var(--fill), var(--bmo-line) var(--fill)); }
+    .slider::-moz-range-track { height: .5rem; border-radius: 999px; background: var(--bmo-line); }
+    .slider::-moz-range-progress { height: .5rem; border-radius: 999px; background: var(--bmo-teal); }
+    .slider::-webkit-slider-thumb { -webkit-appearance: none; width: 1.6rem; height: 1.6rem; margin-top: -.55rem; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+    .slider::-moz-range-thumb { width: 1.6rem; height: 1.6rem; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
     .chev svg { width: 18px; height: 18px; color: var(--bmo-muted); }
 
     /* Routine list */
@@ -155,6 +166,8 @@ const PATHS = {
   device: '<path d="m3 11 9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-5h4v5"/>',
   light: '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V18h6v-1.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/>',
   plug: '<path d="M9 2v6M15 2v6"/><path d="M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
+  volume: '<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
+  mute: '<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z"/>',
   say: '<path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.9-.9L3 20l1.1-4.4A8.4 8.4 0 0 1 3 11.5 8.5 8.5 0 0 1 12 3a8.5 8.5 0 0 1 9 8.5z"/>',
   none: '<path d="m8 5 11 7-11 7z"/>',
   play: '<path d="m8 5 11 7-11 7z" fill="currentColor"/>',
@@ -217,6 +230,7 @@ function draftFrom(scene) {
   // step, like Alexa's "Lámpara y tira led · Apagar".
   const actions = [];
   for (const action of scene.actions || []) {
+    if (action.volume != null) { actions.push({type: 'volume', level: action.volume}); continue; }
     if (action.all) { actions.push({type: 'devices', group: action.all, all: true, devices: [], except: [...(action.except || [])], on: action.on}); continue; }
     const group = groupOf(action.device) || 'light';
     const last = actions[actions.length - 1];
@@ -231,8 +245,10 @@ function draftFrom(scene) {
 function sceneFrom(d) {
   const voice = d.triggers.find(t => t.type === 'voice');
   const actions = [];
-  for (const a of d.actions.filter(a => a.type === 'devices')) {
-    if (a.all) actions.push({all: a.group, except: a.except, on: a.on});
+  for (const a of d.actions) {
+    if (a.type === 'volume') actions.push({volume: a.level});
+    else if (a.type !== 'devices') continue;
+    else if (a.all) actions.push({all: a.group, except: a.except, on: a.on});
     else for (const device of a.devices) actions.push({device, on: a.on});
   }
   const say = d.actions.find(a => a.type === 'say');
@@ -260,6 +276,7 @@ function triggerText(t) {
 }
 function actionText(a) {
   if (a.type === 'say') return [`BMO dice «${a.text}»`, ''];
+  if (a.type === 'volume') return ['Volumen de BMO', `Al ${a.level} %`];
   const what = !a.all ? capital(joinNames(a.devices))
     : a.except.length ? `${GROUPS[a.group].all} menos ${joinNames(a.except)}` : GROUPS[a.group].all;
   return [what, a.on ? 'Encender' : 'Apagar'];
@@ -273,7 +290,7 @@ function sceneTypes(scene) {
 }
 function sceneRooms(scene) {
   const names = [];
-  for (const a of scene.actions || []) names.push(...(a.all ? devicesIn(a.all).filter(n => !(a.except || []).includes(n)) : [a.device]));
+  for (const a of (scene.actions || []).filter(a => a.volume == null)) names.push(...(a.all ? devicesIn(a.all).filter(n => !(a.except || []).includes(n)) : [a.device]));
   names.push(...(scene.device_triggers || []).map(t => t.device));
   return new Set(names.map(n => entryOf(n).room).filter(Boolean));
 }
@@ -395,10 +412,11 @@ const SCREENS = {
       removeRow(draft.triggers, i)));
     const actionRows = draft.actions.map((a, i) => {
       const [what, how] = actionText(a);
-      const open = a.type === 'say' ? {id: 'say', index: i} : {id: 'pick', group: a.group, index: i};
+      const open = a.type === 'say' ? {id: 'say', index: i}
+        : a.type === 'volume' ? {id: 'volume', index: i} : {id: 'pick', group: a.group, index: i};
       return el('div', {class: 'item'},
         el('button', {type: 'button', class: 'row-btn', onclick: () => push(open)},
-          leadIcon(a.type === 'say' ? 'say' : a.group), el('span', {class: 'grow'}, what, how ? el('small', {}, how) : null)),
+          leadIcon(a.type === 'devices' ? a.group : a.type), el('span', {class: 'grow'}, what, how ? el('small', {}, how) : null)),
         removeRow(draft.actions, i));
     });
     return [
@@ -553,11 +571,13 @@ const SCREENS = {
   // "Añadir": action types.
   add() {
     const hasSay = draft.actions.some(a => a.type === 'say');
+    const hasVolume = draft.actions.some(a => a.type === 'volume');
     const option = (type, label, hint, screen, disabled) => el('button', {type: 'button', class: 'row-btn', disabled, onclick: () => push(screen)},
       leadIcon(type), el('span', {class: 'grow'}, label, el('small', {}, hint)), el('span', {class: 'chev'}, svg('chev')));
     return [bar(backButton(), 'Añadir', null),
       el('div', {class: 'rows'},
         option('device', 'Hogar digital', 'Encender o apagar luces y enchufes', {id: 'categories'}),
+        option('volume', 'Volumen de BMO', hasVolume ? 'Esta rutina ya cambia el volumen' : 'Subir o bajar el altavoz de BMO', {id: 'volume', index: -1}, hasVolume),
         option('say', 'BMO dice', hasSay ? 'Esta rutina ya dice algo' : 'Una frase al terminar', {id: 'say', index: -1}, hasSay))];
   },
 
@@ -627,6 +647,29 @@ const SCREENS = {
         el('span', {class: 'grow'}, label),
         el('input', {type: 'radio', name: 'on', checked: value.on === (id === 'on'), onchange: () => { value.on = id === 'on'; }}))),
       el('p', {class: 'note'}, 'El brillo y el color llegarán más adelante.')];
+  },
+
+  // «Volumen de BMO»: a slider, like Alexa's «Regular el volumen».
+  volume(screen) {
+    const existing = screen.index >= 0 ? draft.actions[screen.index] : null;
+    if (screen.level == null) {
+      screen.level = existing ? existing.level : 50;
+      // A new action starts at today's volume.
+      if (!existing) api('GET', '/api/volume').then(v => { screen.level = Math.round(v.volume * 100); render(); }).catch(() => {});
+    }
+    const output = el('div', {class: 'level', 'aria-live': 'polite'}, `${screen.level} %`);
+    const slider = el('input', {type: 'range', class: 'slider', min: 0, max: 100, step: 1, value: screen.level, 'aria-label': 'Volumen de BMO'});
+    const paint = () => { slider.style.setProperty('--fill', `${slider.value}%`); output.textContent = `${slider.value} %`; };
+    slider.addEventListener('input', () => { screen.level = Number(slider.value); paint(); });
+    paint();
+    const next = () => {
+      const action = {type: 'volume', level: screen.level};
+      if (existing) draft.actions[screen.index] = action; else draft.actions.push(action);
+      backTo('routine');
+    };
+    return [bar(backButton(), 'Volumen de BMO', nextButton('Siguiente', next)),
+      output, el('div', {class: 'volume-row'}, svg('mute'), slider, svg('volume')),
+      el('p', {class: 'note'}, 'Se aplica al empezar la rutina, antes que lo demás: si BMO dice algo, ya suena con el volumen nuevo.')];
   },
 
   // "BMO dice".

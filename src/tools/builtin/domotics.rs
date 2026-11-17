@@ -51,6 +51,10 @@ pub struct ControlArgs {
     /// to "Raspberry Pi"). Problems still go back to that channel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_pi: bool,
+    /// Set BMO's speaker to this percent first (a routine's «Volumen de
+    /// BMO»), so its reply is already heard at the new level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<u8>,
 }
 
 /// Turns devices, rooms and scenes on and off.
@@ -154,6 +158,7 @@ impl Tool for ControlDevice {
             return ClauseMatch::NoMatch;
         }
         let on = verb == Verb::On;
+        let mut volume: Option<u8> = None;
         let mut actions: Vec<DeviceAction> = Vec::new();
         let mut push = |device: &str, on: bool| {
             actions.retain(|a| a.device != device);
@@ -196,6 +201,7 @@ impl Tool for ControlDevice {
                     }
                     scene = true;
                     if let Some(found) = ctx.catalog.scenes.iter().find(|s| s.name == *name) {
+                        volume = volume.or(commands::scene_volume(found));
                         commands::scene_steps(ctx, found)
                             .iter()
                             .for_each(|(d, on)| push(d, *on));
@@ -224,6 +230,7 @@ impl Tool for ControlDevice {
             reply,
             speak,
             on_pi,
+            volume,
         };
         match serde_json::to_string(&args) {
             Ok(json) => ClauseMatch::Call(json),
@@ -240,7 +247,47 @@ impl Tool for ControlDevice {
             source,
         };
         let args: ControlArgs = serde_json::from_str(args).map_err(|e| fail(e.into()))?;
-        let pi_voice = self.pi_target(&args);
+        let volume_problem = match args.volume {
+            Some(percent) => set_volume(percent).await,
+            None => None,
+        };
+        let reply = self.run(&args).await?;
+        Ok(with_problem(volume_problem, reply))
+    }
+
+    fn user_facing_summary(&self, _user_message: &str, result: &str) -> Option<String> {
+        Some(result.to_string())
+    }
+}
+
+/// Set BMO's speaker to `percent`; what to say if it failed.
+async fn set_volume(percent: u8) -> Option<String> {
+    let level = f32::from(percent.min(100)) / 100.0;
+    match crate::volume::set(level).await {
+        Ok(_) => {
+            tracing::info!(percent, "routine set the volume");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, percent, "routine could not set the volume");
+            Some(oops::mark("No he podido cambiar el volumen."))
+        }
+    }
+}
+
+/// `reply` with a `problem` said first, if any.
+fn with_problem(problem: Option<String>, reply: String) -> String {
+    match problem {
+        Some(problem) if reply.trim().is_empty() => problem,
+        Some(problem) => format!("{problem} {reply}"),
+        None => reply,
+    }
+}
+
+impl ControlDevice {
+    /// The device part of [`Tool::execute`]: switch, then reply.
+    async fn run(&self, args: &ControlArgs) -> Result<String, ToolError> {
+        let pi_voice = self.pi_target(args);
         // Said on the Pi instead: this channel only hears about problems.
         let done = args
             .speak
@@ -274,12 +321,6 @@ impl Tool for ControlDevice {
         reply
     }
 
-    fn user_facing_summary(&self, _user_message: &str, result: &str) -> Option<String> {
-        Some(result.to_string())
-    }
-}
-
-impl ControlDevice {
     /// Send the `runnable` orders and build the reply: `done` when all
     /// went well, plus what went wrong.
     async fn switch(
@@ -662,6 +703,40 @@ mod tests {
     use crate::tools::commands::{LiveDevice, split_clauses};
     use std::sync::Arc;
 
+    #[test]
+    fn a_volume_problem_is_said_first() {
+        assert_eq!(with_problem(None, "✓".into()), "✓");
+        assert_eq!(
+            plain(with_problem(
+                Some(oops::mark("Sin volumen.")),
+                String::new()
+            )),
+            "Sin volumen."
+        );
+        assert_eq!(
+            plain(with_problem(
+                Some(oops::mark("Sin volumen.")),
+                "Hecho.".into()
+            )),
+            "Sin volumen. Hecho."
+        );
+    }
+
+    #[test]
+    fn activating_a_routine_carries_its_volume() {
+        let mut ctx = ctx();
+        ctx.catalog.scenes[0].actions.push(SceneAction::volume(30));
+        let clauses = split_clauses("activa el modo noche");
+        let ClauseMatch::Call(json) =
+            ControlDevice::new(Default::default()).match_clause(&clauses[0], &ctx)
+        else {
+            panic!("call");
+        };
+        let args: ControlArgs = serde_json::from_str(&json).expect("args");
+        assert_eq!(args.volume, Some(30));
+        assert_eq!(args.actions.len(), 1, "the light is still switched");
+    }
+
     fn ctx() -> ResolveContext {
         ResolveContext {
             catalog: Catalog {
@@ -824,6 +899,7 @@ mod tests {
             reply: "He encendido el ventilador.".into(),
             speak: false,
             on_pi: false,
+            volume: None,
         };
         let reply = tool
             .execute(&serde_json::to_string(&args).expect("json"))
@@ -845,6 +921,7 @@ mod tests {
             reply: "He activado algo.".into(),
             speak: false,
             on_pi: false,
+            volume: None,
         };
         assert_eq!(
             tool.execute(&serde_json::to_string(&silent).expect("json"))
@@ -874,6 +951,7 @@ mod tests {
             reply: "¡A dormir!".into(),
             speak: true,
             on_pi: true,
+            volume: None,
         };
         assert_eq!(
             tool.execute(&serde_json::to_string(&on_pi).expect("json"))
