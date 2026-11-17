@@ -1,5 +1,19 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-17 — IDs de Telegram fuera del código
+
+Preparación para subir el repositorio a GitHub.
+
+- **Telegram:** los IDs de usuario permitidos y los chats que reciben los
+  avisos de gatos ya no están en `src/telegram/access.rs`. Se leen de
+  `.env`: `BMO_TELEGRAM_ALLOWED_USERS` y `BMO_TELEGRAM_ALERT_CHATS` (listas
+  separadas por comas). Si faltan, el bot no deja pasar a nadie, no manda
+  avisos y lo dice en el log al arrancar.
+- **Historial:** reescrito con `git filter-repo` para quitar el token del
+  bot, los IDs de Telegram, la IP de la Pi, el nombre del tailnet, las
+  direcciones IEEE de Zigbee y el código postal. El autor de los commits
+  pasa a ser el correo noreply de GitHub.
+
 ## 2026-11-17 — Rutinas: «Volumen de BMO»
 
 Como la acción «Regular el volumen» de Alexa.
