@@ -1,5 +1,21 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-17 — Doble toque en la cara para apagar la pantalla
+
+- Un **doble toque** en la cara de BMO apaga la pantalla (la salida HDMI,
+  igual que el modo noche) a cualquier hora. Un toque la vuelve a encender,
+  y también se enciende cuando BMO empieza a hacer algo (le hablan, habla).
+- Para distinguirlo, un toque simple sigue haciendo parpadear a BMO al
+  momento, pero espera 400 ms antes de ponerle a escuchar. El doble toque
+  también vale en los ojos o la boca: el primer toque hace su gesto al
+  instante (guiño, boca apretada) y el segundo apaga la pantalla.
+- Si el primer toque ya le había puesto a escuchar, la pantalla se queda
+  apagada igualmente: solo la enciende algo nuevo de BMO, no lo que ya
+  estaba haciendo.
+
+Probado en la Pi: el doble toque apaga la pantalla (también con BMO
+escuchando) y un toque la enciende.
+
 ## 2026-11-17 — Reloj con fuente de matriz de puntos y animación de encendido
 
 - El reloj y el tiempo (deslizar hacia arriba) usan ahora **Doto**, una

@@ -9,7 +9,10 @@
 //!
 //! Touch (labwc turns the touchscreen into pointer events with
 //! `mouseEmulation`, so mouse buttons and real touch both work):
-//! - Tap: BMO blinks and, when idle, listens («tocar para hablar»).
+//! - Tap: BMO blinks and, when idle, listens («tocar para hablar»). The
+//!   listening waits [`DOUBLE_TAP_MS`] in case a second tap follows.
+//! - Double tap anywhere on the face (eyes and mouth too): the screen turns off (HDMI output off) until
+//!   the next touch or until BMO does something.
 //! - Tap an eye: BMO winks that eye shut and frowns. Tap the mouth: BMO
 //!   squeezes its eyes («> <») and presses its lips together.
 //! - Drag up: clock and weather. Drag down: quick panel (routines,
@@ -91,6 +94,8 @@ const MOUSE: u64 = u64::MAX;
 const SETTINGS_EVERY_MS: f64 = 5.0 * 60_000.0;
 /// A cat photo stays up this long.
 const CAT_MS: f64 = 6_000.0;
+/// A second tap on the face within this long turns the screen off.
+const DOUBLE_TAP_MS: f64 = 400.0;
 /// Taps this close to an eye (view units) poke the eye.
 const EYE_RADIUS: f64 = 95.0;
 /// Taps within this box around the mouth (view units) poke the mouth.
@@ -152,6 +157,10 @@ struct App {
     cat: Option<(Arc<Pixmap>, f64)>,
     /// The sheet in motion (following the finger or settling), if any.
     slide: Option<Slide>,
+    /// Window for a second tap (screen off) after a tap on the face: when
+    /// it ends, and whether that single tap then asks BMO to listen (taps
+    /// on an eye or the mouth only poke, at once).
+    pending_tap: Option<(f64, bool)>,
     /// Contact holding one of the panel's sliders, if any.
     slider_drag: Option<(u64, Slider)>,
     /// Switches the HDMI output off while the screen is dark.
@@ -513,16 +522,23 @@ impl App {
                         .position(|(ex, ey)| (x - ex).hypot(y - ey) < EYE_RADIUS);
                     let on_mouth = (x - bmo_face::CX).abs() < MOUTH_HALF_WIDTH
                         && (y - bmo_face::CY).abs() < MOUTH_HALF_HEIGHT;
-                    if let Some(eye) = eye {
+                    if self.pending_tap.take().is_some() {
+                        // Double tap, anywhere on the face: lights out.
+                        tracing::info!("screen off (double tap)");
+                        self.night.turn_off();
+                        return;
+                    }
+                    let listen = if let Some(eye) = eye {
                         self.face.poke(Poke::Eye(eye), now);
+                        false
                     } else if on_mouth {
                         self.face.poke(Poke::Mouth, now);
+                        false
                     } else {
                         self.face.blink_now(now);
-                        if self.face.state() == State::Idle {
-                            self.send(link::LISTEN.to_string());
-                        }
-                    }
+                        true
+                    };
+                    self.pending_tap = Some((now + DOUBLE_TAP_MS, listen));
                 }
                 // A pat: dragging right across the face.
                 Gesture::Stroke(Direction::Right) | Gesture::Swipe(Direction::Right) => {
@@ -545,6 +561,15 @@ impl App {
                 self.close_sheet()
             }
             _ => {}
+        }
+        if let Some((at, listen)) = self.pending_tap
+            && now >= at
+        {
+            // A single tap after all: BMO listens (unless it poked).
+            self.pending_tap = None;
+            if listen && self.face.state() == State::Idle && self.screen == Screen::Awake {
+                self.send(link::LISTEN.to_string());
+            }
         }
         if self.subtitle.as_ref().is_some_and(|s| now >= s.deadline()) {
             self.subtitle = None;
@@ -570,6 +595,7 @@ impl App {
         };
         [
             face_wake,
+            self.pending_tap.map_or(f64::INFINITY, |(at, _)| at),
             overlay,
             self.subtitle
                 .as_ref()
@@ -1025,6 +1051,7 @@ fn main() -> anyhow::Result<()> {
         weather: None,
         cat: None,
         slide: None,
+        pending_tap: None,
         slider_drag: None,
         power,
         last_draw: 0.0,

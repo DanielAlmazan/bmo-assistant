@@ -1,6 +1,8 @@
 //! Night mode: inside the configured window BMO sleeps on screen, and
 //! after a while the screen goes dark. A touch, or BMO doing anything,
-//! wakes it for a few minutes. Dark means the HDMI output is really off
+//! wakes it for a few minutes. A double tap on the face turns the screen
+//! off at any hour, until the next touch or until BMO does something.
+//! Dark means the HDMI output is really off
 //! (see `power`), not just painted black.
 
 use serde_json::Value;
@@ -94,6 +96,10 @@ pub enum Screen {
 pub struct Night {
     awake_until: f64,
     asleep_since: Option<f64>,
+    /// Turned off by hand (double tap).
+    off: bool,
+    /// Whether BMO was busy on the last update.
+    was_busy: bool,
 }
 
 impl Night {
@@ -101,6 +107,13 @@ impl Night {
     pub fn poke(&mut self, now: f64) {
         self.awake_until = now + WAKE_MS;
         self.asleep_since = None;
+        self.off = false;
+    }
+
+    /// Turn the screen off by hand until the next [`Night::poke`].
+    pub fn turn_off(&mut self) {
+        self.off = true;
+        self.awake_until = 0.0;
     }
 
     /// Decide the screen at `now` (ms) for local `minute` of the day.
@@ -111,6 +124,14 @@ impl Night {
         bmo_busy: bool,
         now: f64,
     ) -> Screen {
+        // Turned off by hand, only BMO starting something new wakes it:
+        // it may still be busy with what it was doing (e.g. listening
+        // after the first tap of the double tap).
+        let started = bmo_busy && !self.was_busy;
+        self.was_busy = bmo_busy;
+        if self.off && !started {
+            return Screen::Dark;
+        }
         if bmo_busy {
             self.poke(now);
         }
@@ -187,6 +208,24 @@ mod tests {
         n.poke(700_000.0);
         assert_eq!(n.update(&s, 60, false, 700_001.0), Screen::Awake);
         assert_eq!(n.update(&s, 60, false, 700_000.0 + WAKE_MS), Screen::Asleep);
+    }
+
+    #[test]
+    fn turned_off_by_hand_until_a_touch_or_bmo_talks() {
+        let day = FaceSettings::default();
+        let mut n = Night::default();
+        assert_eq!(n.update(&day, 12 * 60, false, 0.0), Screen::Awake);
+        n.turn_off();
+        assert_eq!(n.update(&day, 12 * 60, false, 1.0), Screen::Dark);
+        assert_eq!(n.update(&day, 12 * 60, false, 3_600_000.0), Screen::Dark);
+        n.poke(3_600_001.0);
+        assert_eq!(n.update(&day, 12 * 60, false, 3_600_002.0), Screen::Awake);
+        // Off while BMO is still busy: stays off until it starts anew.
+        assert_eq!(n.update(&day, 12 * 60, true, 3_600_003.0), Screen::Awake);
+        n.turn_off();
+        assert_eq!(n.update(&day, 12 * 60, true, 3_600_004.0), Screen::Dark);
+        assert_eq!(n.update(&day, 12 * 60, false, 3_600_005.0), Screen::Dark);
+        assert_eq!(n.update(&day, 12 * 60, true, 3_600_006.0), Screen::Awake);
     }
 
     #[test]
