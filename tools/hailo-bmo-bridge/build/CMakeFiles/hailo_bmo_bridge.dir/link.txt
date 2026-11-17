@@ -1,1 +1,0 @@
-/usr/bin/c++ -O3 -DNDEBUG CMakeFiles/hailo_bmo_bridge.dir/hailo_bmo_bridge.cpp.o -o hailo_bmo_bridge  /usr/lib/libhailort.so -lpthread 
