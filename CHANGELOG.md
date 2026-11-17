@@ -1,5 +1,14 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-17 — Licencia: MIT OR Apache-2.0
+
+- `LICENSE-MIT` y `LICENSE-APACHE` (texto oficial de apache.org); los cuatro
+  crates declaran `license = "MIT OR Apache-2.0"`.
+- README: sección «Licencia», con lo que no cubre (BMO es de Cartoon Network,
+  los modelos tienen sus propias licencias, la fuente Doto va con la OFL).
+- `crates/bmo-face-display/fonts/OFL.txt`: texto de la SIL Open Font License
+  1.1 de Doto, que la licencia exige distribuir junto a la fuente.
+
 ## 2026-11-17 — Instalable por otra persona
 
 Primera fase para que el proyecto sirva en otra casa.

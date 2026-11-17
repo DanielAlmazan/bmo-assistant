@@ -2,6 +2,7 @@
 name = "bmo-face-display"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 description = "BMO's face, full screen on the Pi's own display (Wayland, CPU rendering)"
 
 [dependencies]

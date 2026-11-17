@@ -157,6 +157,28 @@ como [Tailscale Serve](https://tailscale.com/kb/1312/serve).
 - Si falta el modelo de Whisper o del LLM configurado, `bmo-ai` no arranca.
 - La salida de audio da por hecho el sink `hdmi_stereo` en algunos sitios.
 
+## Licencia
+
+El código de este repositorio se distribuye bajo cualquiera de estas dos
+licencias, a tu elección:
+
+- MIT ([LICENSE-MIT](LICENSE-MIT))
+- Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+Salvo que digas lo contrario, cualquier contribución que envíes para
+incluirla en el proyecto se acepta bajo esas mismas dos licencias, sin
+condiciones adicionales.
+
+No cubre lo que no es de este proyecto:
+
+- **BMO** y Hora de Aventuras son marcas y personajes de Cartoon Network. Este
+  es un proyecto de aficionados sin relación con sus dueños.
+- **Los modelos** (Whisper, Piper y sus voces, Qwen, FunctionGemma, Vosk,
+  Hailo) no están en el repositorio: cada uno tiene su propia licencia, que
+  aceptas al descargarlo. Algunos no permiten uso comercial.
+- **La fuente Doto** (`crates/bmo-face-display/fonts/`) es de The Doto Project
+  Authors, bajo SIL Open Font License 1.1 ([OFL.txt](crates/bmo-face-display/fonts/OFL.txt)).
+
 ## Documentación
 
 - [CLAUDE.md](CLAUDE.md): arquitectura y reglas del código.
