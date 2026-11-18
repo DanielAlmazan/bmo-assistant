@@ -82,24 +82,10 @@ sensitivity = 0.65
 El modelo puede ser binario y aceptar las tres variantes; el evento interno se
 etiquetará como `BMO`. No se usan `.ppn`, cuenta de Picovoice ni AccessKey.
 
-## Datos para entrenar
+## Entrenamiento
 
-OpenWakeWord permite generar los positivos de forma sintética; para un modelo
-robusto, complementa el entrenamiento con muestras y negativos reales.
-
-| Conjunto | Dónde grabarlo | Objetivo |
-| --- | --- | --- |
-| Positivos | Varios equipos y voces; una parte con el ReSpeaker | Diversidad de acentos, velocidad y distancia al decir las tres frases. |
-| Negativos | Principalmente en la habitación final con el ReSpeaker | Conversación, TV, música, TTS de BMO, electrodomésticos y silencios sin la frase. |
-| Validación | Solo ReSpeaker, separado del entrenamiento | Medir falsos positivos y fallos en la instalación real. |
-
-Grabar desde otro equipo es válido y recomendable para añadir variedad. Pero no
-sustituye a probar ni a recopilar negativos con el ReSpeaker: su ganancia,
-beamforming y acústica doméstica determinan el comportamiento de producción.
-
-Los clips personales no van al repositorio. Guárdalos, si se necesitan, bajo
-`data/cache/wakeword/` durante la preparación; el único artefacto de runtime
-es el modelo final en `models/wakewords/`.
+Entrenar el modelo no forma parte de este proyecto: aquí solo se usa el
+resultado final, el modelo ONNX en `models/wakewords/`.
 
 ## Prueba física
 
