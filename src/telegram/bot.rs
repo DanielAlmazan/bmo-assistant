@@ -296,8 +296,9 @@ impl TelegramBot {
             &text[..text.len().min(50)]
         );
 
-        // Quick-help command.
-        if text == "/start" || text == "/start@bmo_ejemplo_bot" {
+        // Quick-help command; group chats append the bot's username
+        // (`/start@<bot>`), whatever the bot is called.
+        if text.as_str().split_once('@').map_or(text.as_str(), |(command, _)| command) == "/start" {
             if let Err(error) =
                 reply_text(bot, &msg, "¡Hola! Soy BMO. Pregúntame lo que quieras.").await
             {

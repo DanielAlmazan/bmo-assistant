@@ -52,7 +52,7 @@ pub const USAGE: &str = "Usa:\n\
 pub fn parse_settings_command(text: &str) -> Option<Result<SettingsCommand, String>> {
     let text = text.trim();
     let (head, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    // Group chats append the bot username: `/ajustes@bmo_ejemplo_bot`.
+    // Group chats append the bot username: `/ajustes@<bot>`.
     let command = head.split('@').next().unwrap_or(head).to_lowercase();
     let arg = rest.trim();
     match command.as_str() {
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn recognises_commands_with_bot_suffix() {
         assert_eq!(
-            parse_settings_command("/ajustes@bmo_ejemplo_bot"),
+            parse_settings_command("/ajustes@any_name_bot"),
             Some(Ok(SettingsCommand::Show))
         );
         assert_eq!(parse_settings_command("hola BMO"), None);
