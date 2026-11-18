@@ -34,8 +34,10 @@ node_modules/
 /data/logs/
 /data/cache/
 /data/live/
+/data/live_yi/
 /data/recording-benchmark/
 /data/recordings/
+/data/recordings_yi/
 # HA Supervised deprecated per TODO
 /data/homeassistant/
 # eWeLink cloud API closed per TODO

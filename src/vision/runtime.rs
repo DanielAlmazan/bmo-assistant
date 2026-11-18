@@ -1,6 +1,7 @@
 //! Continuous CSI capture, JPEG preview, and cat-presence events.
 
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -56,6 +57,22 @@ pub enum VisionRuntimeError {
 struct CameraCapture {
     pipeline: gst::Pipeline,
     sink: gst_app::AppSink,
+    preview: gst_app::AppSink,
+}
+
+/// Width of the preview frames (MJPEG and alert photos). Their height
+/// follows the camera's own aspect ratio: 480 for the 4:3 CSI, 360 for a
+/// 16:9 camera.
+const PREVIEW_WIDTH: u32 = 640;
+
+/// One captured frame in the two shapes the runtime needs.
+struct Frame {
+    /// Square RGB frame for the detector (the camera image stretched).
+    rgb: Vec<u8>,
+    /// RGB frame at the camera's aspect ratio, for people to look at.
+    preview: Vec<u8>,
+    /// Size of `preview` in pixels.
+    preview_size: (u32, u32),
 }
 
 /// Kernel receive buffer requested for the UDP relay. An H.264 keyframe at
@@ -70,11 +87,16 @@ const UDP_RECEIVE_BUFFER_BYTES: u32 = 4 * 1024 * 1024;
 /// conversion and scaling only run at `fps` instead of the camera's full
 /// rate. Decoding itself cannot be skipped: H.264 P-frames depend on the
 /// frames before them.
-fn pipeline_description(source: &str, fps: u32, camera_device: &str) -> String {
+///
+/// After that a `tee` feeds two branches: the square frame the detector
+/// expects, and a preview at the camera's aspect ratio (`pixel-aspect-ratio
+/// =1/1` with only the width fixed lets `videoscale` pick the height), so
+/// the live view and the alert photos are not squashed into a square.
+fn pipeline_description(source: &str, udp_port: u16, fps: u32, camera_device: &str) -> String {
     let (input, rotation) = match source {
         "udp" => (
             format!(
-                "udpsrc port=5600 buffer-size={UDP_RECEIVE_BUFFER_BYTES} \
+                "udpsrc port={udp_port} buffer-size={UDP_RECEIVE_BUFFER_BYTES} \
                  caps=\"video/mpegts,systemstream=(boolean)true,packetsize=(int)188\" ! \
                  tsdemux ! h264parse ! avdec_h264"
             ),
@@ -88,34 +110,130 @@ fn pipeline_description(source: &str, fps: u32, camera_device: &str) -> String {
     };
     format!(
         "{input} ! videorate drop-only=true ! video/x-raw,framerate={fps}/1 ! \
-         videoconvert ! {rotation}videoscale ! \
+         videoconvert ! video/x-raw,format=RGB ! {rotation}tee name=split \
+         split. ! queue max-size-buffers=2 leaky=downstream ! videoscale ! \
          video/x-raw,format=RGB,width={FRAME_WIDTH},height={FRAME_HEIGHT} ! \
-         appsink name=camera_sink sync=false max-buffers=1 drop=true"
+         appsink name=camera_sink sync=false max-buffers=1 drop=true \
+         split. ! queue max-size-buffers=2 leaky=downstream ! videoscale ! \
+         video/x-raw,format=RGB,width={PREVIEW_WIDTH},pixel-aspect-ratio=1/1 ! \
+         appsink name=preview_sink sync=false max-buffers=1 drop=true"
     )
 }
 
-impl CameraCapture {
-    fn new(fps: u32, camera_device: &str) -> Result<Self, VisionRuntimeError> {
-        let source = std::env::var("BMO_CAMERA_SOURCE").unwrap_or_else(|_| "csi".to_string());
-        let description = pipeline_description(&source, fps, camera_device);
-        let pipeline = pipeline_from_description(&description)?;
-        let sink = app_sink(&pipeline, "camera_sink")?;
-        pipeline.set_state(gst::State::Playing)?;
-        Ok(Self { pipeline, sink })
+/// Which camera one vision instance watches and where it keeps its events.
+#[derive(Debug, Clone)]
+pub struct VisionInput {
+    /// Pipeline source: `udp` (a recorder's relay), `v4l2` or `csi`.
+    pub source: String,
+    /// Local UDP port of the relay when `source` is `udp`.
+    pub udp_port: u16,
+    /// Folder of this camera's `cat-events.json`; each instance owns its
+    /// own, so two cameras never overwrite each other's catalogue.
+    pub event_root: PathBuf,
+    /// Camera name for alerts, when several cameras are configured.
+    pub label: Option<Arc<str>>,
+    /// Camera id ([`crate::cameras::MAIN_ID`], `cam2`…) for links in alerts.
+    pub camera_id: Arc<str>,
+}
+
+impl VisionInput {
+    /// The main camera: `BMO_CAMERA_SOURCE` (default `csi`), relay on 5600.
+    pub fn main(camera: &crate::cameras::Camera, label: bool) -> Self {
+        Self {
+            source: std::env::var("BMO_CAMERA_SOURCE").unwrap_or_else(|_| "csi".to_string()),
+            udp_port: camera.udp_port,
+            event_root: camera.event_root.clone(),
+            label: label.then(|| Arc::from(camera.name.as_str())),
+            camera_id: Arc::from(camera.id.as_str()),
+        }
     }
 
-    fn next_frame(&self) -> Result<Vec<u8>, VisionRuntimeError> {
+    /// A camera recorded by its own RTSP recorder, read from its relay.
+    pub fn relay(camera: &crate::cameras::Camera) -> Self {
+        Self {
+            source: "udp".to_string(),
+            udp_port: camera.udp_port,
+            event_root: camera.event_root.clone(),
+            label: Some(Arc::from(camera.name.as_str())),
+            camera_id: Arc::from(camera.id.as_str()),
+        }
+    }
+}
+
+impl CameraCapture {
+    fn new(input: &VisionInput, fps: u32, camera_device: &str) -> Result<Self, VisionRuntimeError> {
+        let description = pipeline_description(&input.source, input.udp_port, fps, camera_device);
+        let pipeline = pipeline_from_description(&description)?;
+        let sink = app_sink(&pipeline, "camera_sink")?;
+        let preview = app_sink(&pipeline, "preview_sink")?;
+        pipeline.set_state(gst::State::Playing)?;
+        Ok(Self {
+            pipeline,
+            sink,
+            preview,
+        })
+    }
+
+    fn next_frame(&self) -> Result<Frame, VisionRuntimeError> {
         let sample = self
             .sink
             .try_pull_sample(FRAME_TIMEOUT)
             .ok_or(VisionRuntimeError::CameraTimeout)?;
-        let buffer = sample
-            .buffer()
-            .ok_or(VisionRuntimeError::InvalidCameraSample)?;
-        let mapping = buffer
-            .map_readable()
-            .map_err(|_| VisionRuntimeError::InvalidCameraSample)?;
-        Ok(mapping.as_slice().to_vec())
+        let (rgb, pts) = sample_bytes(&sample)?;
+        // Both branches see every frame; take the preview of the same one
+        // (or the next), so alert boxes land where the detector saw them.
+        let mut preview = None;
+        for _ in 0..3 {
+            let sample = self
+                .preview
+                .try_pull_sample(FRAME_TIMEOUT)
+                .ok_or(VisionRuntimeError::CameraTimeout)?;
+            let (bytes, preview_pts) = sample_bytes(&sample)?;
+            let size = sample_size(&sample)?;
+            let behind = matches!((preview_pts, pts), (Some(p), Some(f)) if p < f);
+            preview = Some((bytes, size));
+            if !behind {
+                break;
+            }
+        }
+        let (preview, preview_size) = preview.ok_or(VisionRuntimeError::InvalidCameraSample)?;
+        if preview.len() != (preview_size.0 * preview_size.1 * 3) as usize {
+            return Err(VisionRuntimeError::InvalidCameraSample);
+        }
+        Ok(Frame {
+            rgb,
+            preview,
+            preview_size,
+        })
+    }
+}
+
+/// The bytes and timestamp of a sample's buffer.
+fn sample_bytes(sample: &gst::Sample) -> Result<(Vec<u8>, Option<gst::ClockTime>), VisionRuntimeError> {
+    let buffer = sample
+        .buffer()
+        .ok_or(VisionRuntimeError::InvalidCameraSample)?;
+    let mapping = buffer
+        .map_readable()
+        .map_err(|_| VisionRuntimeError::InvalidCameraSample)?;
+    Ok((mapping.as_slice().to_vec(), buffer.pts()))
+}
+
+/// Width and height from a raw video sample's caps.
+fn sample_size(sample: &gst::Sample) -> Result<(u32, u32), VisionRuntimeError> {
+    let structure = sample
+        .caps()
+        .and_then(|caps| caps.structure(0))
+        .ok_or(VisionRuntimeError::InvalidCameraSample)?;
+    let width = structure
+        .get::<i32>("width")
+        .map_err(|_| VisionRuntimeError::InvalidCameraSample)?;
+    let height = structure
+        .get::<i32>("height")
+        .map_err(|_| VisionRuntimeError::InvalidCameraSample)?;
+    match (u32::try_from(width), u32::try_from(height)) {
+        (Ok(w), Ok(h)) if w > 0 && h > 0 => Ok((w, h)),
+        _ => Err(VisionRuntimeError::InvalidCameraSample),
     }
 }
 
@@ -131,13 +249,34 @@ struct JpegEncoder {
     pipeline: gst::Pipeline,
     source: gst_app::AppSrc,
     sink: gst_app::AppSink,
+    size: (u32, u32),
+}
+
+/// A JPEG encoder for whatever size the preview frames have, rebuilt only
+/// if that size changes (e.g. the camera restarts with another mode).
+#[derive(Default)]
+struct Jpegs {
+    encoder: Option<JpegEncoder>,
+}
+
+impl Jpegs {
+    fn encode(&mut self, rgb: &[u8], size: (u32, u32)) -> Result<Arc<[u8]>, VisionRuntimeError> {
+        if self.encoder.as_ref().is_none_or(|encoder| encoder.size != size) {
+            self.encoder = None;
+            self.encoder = Some(JpegEncoder::new(size)?);
+        }
+        self.encoder
+            .as_ref()
+            .ok_or(VisionRuntimeError::MissingElement("jpeg encoder"))?
+            .encode(rgb)
+    }
 }
 
 impl JpegEncoder {
-    fn new() -> Result<Self, VisionRuntimeError> {
+    fn new((width, height): (u32, u32)) -> Result<Self, VisionRuntimeError> {
         let description = format!(
             "appsrc name=jpeg_source format=time is-live=false \
-             caps=video/x-raw,format=RGB,width={FRAME_WIDTH},height={FRAME_HEIGHT},framerate=1/1 ! \
+             caps=video/x-raw,format=RGB,width={width},height={height},framerate=1/1 ! \
              jpegenc quality=80 ! appsink name=jpeg_sink sync=false max-buffers=1 drop=true"
         );
         let pipeline = pipeline_from_description(&description)?;
@@ -148,6 +287,7 @@ impl JpegEncoder {
             pipeline,
             source,
             sink,
+            size: (width, height),
         })
     }
 
@@ -277,17 +417,23 @@ impl PresenceGate {
 /// Run camera capture and inference until the process shuts down.
 pub fn run(
     config: VisionConfig,
+    input: VisionInput,
     frame_tx: watch::Sender<Option<Arc<[u8]>>>,
     alert_tx: mpsc::Sender<CatAlert>,
     settings: watch::Receiver<RuntimeSettings>,
 ) -> Result<(), VisionRuntimeError> {
     gst::init()?;
+    let _span = tracing::info_span!(
+        "vision",
+        camera = input.label.as_deref().unwrap_or(crate::cameras::MAIN_ID)
+    )
+    .entered();
     let hef_path = config.model_dir.join(&config.object_model);
-    let mut camera = CameraCapture::new(config.camera_fps, &config.camera_device)?;
-    let jpeg_encoder = JpegEncoder::new()?;
+    let mut camera = CameraCapture::new(&input, config.camera_fps, &config.camera_device)?;
+    let mut jpegs = Jpegs::default();
     let mut detector = HailoYoloDetector::new(hef_path)?;
     let mut gate = PresenceGate::new(config.cat_enter_frames, config.cat_exit_frames);
-    let event_root = crate::recording::event_root();
+    let event_root = input.event_root.clone();
     let retention_hours = crate::recording::retention_hours();
     let mut events =
         crate::recording::list_retained_cat_events(&event_root, Utc::now(), retention_hours)
@@ -306,8 +452,8 @@ pub fn run(
     }
 
     loop {
-        let rgb = match camera.next_frame() {
-            Ok(rgb) => rgb,
+        let frame = match camera.next_frame() {
+            Ok(frame) => frame,
             Err(VisionRuntimeError::CameraTimeout) => {
                 tracing::warn!(
                     retry_delay_seconds = RECONNECT_DELAY.as_secs(),
@@ -315,13 +461,14 @@ pub fn run(
                 );
                 drop(camera);
                 std::thread::sleep(RECONNECT_DELAY);
-                camera = CameraCapture::new(config.camera_fps, &config.camera_device)?;
+                camera = CameraCapture::new(&input, config.camera_fps, &config.camera_device)?;
                 tracing::info!("camera stream reconnected");
                 continue;
             }
             Err(error) => return Err(error),
         };
-        let jpeg = jpeg_encoder.encode(&rgb)?;
+        let rgb = &frame.rgb;
+        let jpeg = jpegs.encode(&frame.preview, frame.preview_size)?;
         frame_tx.send_replace(Some(jpeg.clone()));
 
         let wants_detection = settings.borrow().cat_detection;
@@ -348,7 +495,7 @@ pub fn run(
             continue;
         }
 
-        let detections = detector.detect(&rgb)?;
+        let detections = detector.detect(rgb)?;
         let (min_confidence, ignore_on_person) = {
             let current = settings.borrow();
             (current.cat_min_confidence(), current.ignore_cats_on_person)
@@ -387,14 +534,15 @@ pub fn run(
                     active_event_id = Some(id);
                     // Mark what the detector took for a cat, so false
                     // positives are obvious from the Telegram photo.
-                    let mut annotated = rgb.clone();
+                    // Boxes are normalised, so they fit the preview too.
+                    let mut annotated = frame.preview.clone();
                     draw_boxes(
                         &mut annotated,
-                        FRAME_WIDTH as usize,
-                        FRAME_HEIGHT as usize,
+                        frame.preview_size.0 as usize,
+                        frame.preview_size.1 as usize,
                         &selection.accepted,
                     );
-                    let photo = match jpeg_encoder.encode(&annotated) {
+                    let photo = match jpegs.encode(&annotated, frame.preview_size) {
                         Ok(photo) => photo,
                         Err(error) => {
                             tracing::warn!(%error, "failed to encode annotated alert photo; sending plain frame");
@@ -404,6 +552,8 @@ pub fn run(
                     let alert = CatAlert {
                         confidence,
                         jpeg: photo,
+                        camera: input.label.clone(),
+                        camera_id: input.camera_id.clone(),
                     };
                     match alert_tx.try_send(alert) {
                         Ok(()) => tracing::info!(
@@ -662,7 +812,7 @@ mod tests {
     #[test]
     fn pipeline_drops_frames_before_conversion_and_scaling() {
         for source in ["udp", "v4l2", "csi"] {
-            let description = pipeline_description(source, 2, "/dev/video0");
+            let description = pipeline_description(source, 5600, 2, "/dev/video0");
             let rate = description.find("videorate").expect("videorate present");
             let convert = description
                 .find("videoconvert")
@@ -678,8 +828,30 @@ mod tests {
 
     #[test]
     fn udp_pipeline_requests_a_large_receive_buffer() {
-        let description = pipeline_description("udp", 2, "/dev/video0");
+        let description = pipeline_description("udp", 5600, 2, "/dev/video0");
         assert!(description.contains(&format!("buffer-size={UDP_RECEIVE_BUFFER_BYTES}")));
+    }
+
+    #[test]
+    fn pipeline_has_a_square_detector_branch_and_a_true_aspect_preview() {
+        for source in ["udp", "v4l2", "csi"] {
+            let description = pipeline_description(source, 5600, 2, "/dev/video0");
+            assert!(description.contains(&format!("width={FRAME_WIDTH},height={FRAME_HEIGHT}")));
+            assert!(description.contains(&format!(
+                "width={PREVIEW_WIDTH},pixel-aspect-ratio=1/1 ! appsink name=preview_sink"
+            )));
+            let tee = description.find("tee name=split").expect("tee present");
+            assert!(description.find("videorate").expect("videorate") < tee);
+        }
+        // The CSI flip happens once, before the split.
+        let csi = pipeline_description("csi", 5600, 2, "/dev/video0");
+        assert!(csi.find("videoflip").expect("flip") < csi.find("tee").expect("tee"));
+    }
+
+    #[test]
+    fn udp_pipeline_reads_the_camera_port() {
+        assert!(pipeline_description("udp", 5600, 2, "/dev/video0").contains("udpsrc port=5600 "));
+        assert!(pipeline_description("udp", 5601, 2, "/dev/video0").contains("udpsrc port=5601 "));
     }
 
     #[test]

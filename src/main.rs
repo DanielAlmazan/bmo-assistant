@@ -1,4 +1,5 @@
 mod audio;
+mod cameras;
 mod config;
 mod domotics;
 mod lipsync;
@@ -233,22 +234,52 @@ async fn main() -> anyhow::Result<()> {
     #[cfg(feature = "hailo-vision")]
     let (vision_task, cat_alert_task) = if config.vision.enabled {
         let (alert_tx, alert_rx) = tokio::sync::mpsc::channel(8);
-        let vision_config = config.vision.clone();
-        let frame_tx = app_state.camera_frame_tx.clone();
-        let vision_settings = settings_store.subscribe();
+        let cameras = app_state.cameras.clone();
         app_state
             .vision_available
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        let vision_state = app_state.clone();
-        let vision_task = tokio::task::spawn_blocking(move || {
-            if let Err(error) =
-                vision::runtime::run(vision_config, frame_tx, alert_tx, vision_settings)
-            {
-                tracing::error!(%error, "vision runtime stopped");
+        // One detector per camera, each on its own blocking thread with its
+        // own event catalogue; they share the alert channel. The main
+        // camera's task owns `vision_available`.
+        let main_input = vision::runtime::VisionInput::main(&cameras.main, cameras.several());
+        let mut inputs = vec![(cameras.main.id.clone(), main_input)];
+        for camera in cameras.extra.iter().filter(|camera| camera.vision) {
+            tracing::info!(
+                camera = camera.name,
+                udp_port = camera.udp_port,
+                "cat detection also runs on this camera"
+            );
+            inputs.push((camera.id.clone(), vision::runtime::VisionInput::relay(camera)));
+        }
+        let mut vision_tasks = Vec::new();
+        for (id, input) in inputs {
+            let vision_config = config.vision.clone();
+            let Some(frame_tx) = app_state.frame_tx(&id).cloned() else {
+                continue;
+            };
+            let vision_settings = settings_store.subscribe();
+            let alert_tx = alert_tx.clone();
+            let vision_state = app_state.clone();
+            vision_tasks.push(tokio::task::spawn_blocking(move || {
+                if let Err(error) =
+                    vision::runtime::run(vision_config, input, frame_tx, alert_tx, vision_settings)
+                {
+                    tracing::error!(camera = id, %error, "vision runtime stopped");
+                }
+                if id == crate::cameras::MAIN_ID {
+                    vision_state
+                        .vision_available
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                }
+            }));
+        }
+        drop(alert_tx);
+        let vision_task = tokio::spawn(async move {
+            for task in vision_tasks {
+                if let Err(error) = task.await {
+                    tracing::warn!(%error, "vision task panicked");
+                }
             }
-            vision_state
-                .vision_available
-                .store(false, std::sync::atomic::Ordering::Relaxed);
         });
         let telegram_token = config.telegram.bot_token.clone();
         let alert_settings = settings_store.subscribe();

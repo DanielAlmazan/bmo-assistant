@@ -1,6 +1,6 @@
 # Reflexión: usar una cámara YI Home 1080p con BMO
 
-Fecha: 2026-11-13. Estado: **solo investigación, nada implementado**.
+Fecha: 2026-11-13. Estado: **implementada el 2026-11-18** como segunda cámara junto a la CSI (ver «Implementación» al final). Lo de abajo es la investigación original.
 
 ## Contexto
 
@@ -72,3 +72,16 @@ La ruta exacta depende del firmware; `ch0_0.h264` es la habitual de yi-hack para
 1. Decidir: probar yi-hack en la YI o comprar una cámara con RTSP.
 2. Si yi-hack: verificar en el README actual que BFUS + 12.2.0.6 está soportado y seguir sus pasos de instalación.
 3. Con una URL RTSP funcionando, escribir la variante del recorder y probarla de extremo a extremo en la Pi (según CLAUDE.md, no cuenta como hecho hasta entonces).
+
+## Implementación (2026-11-18)
+
+La cámara se flasheó el 2026-11-17 con **yi-hack-Allwinner 0.4.1** (`y20ga_0.4.1.tgz`), así que el hack sí funciona con BFUS + 12.2.0.6. RTSP sin credenciales; alta `ch0_0.h264` = H.264 1920×1080 a 20 fps + AAC, keyframe cada ~2 s. La baja (`ch0_1.h264`) está desactivada en el panel de yi-hack (404). La IP está reservada por DHCP y solo vive fuera del repo.
+
+Se eligió la **opción 1** (variante del recorder) y que **convivan** las dos cámaras:
+
+- `scripts/bmo_camera_recorder_rtsp.sh` + `bmo-camera-yi.service` (`scripts/install-units.sh --with camera-yi`): un ffmpeg copia el H.264 sin recodificar a `data/live_yi/` (HLS), `data/recordings_yi/` (MP4 por horas, 72 h) y el relay UDP `127.0.0.1:5601`. El audio es el AAC de la cámara (`BMO_CAMERA_AUDIO_MODE=rtsp`, copiado).
+- `bmo-ai` (`src/cameras.rs`): con `BMO_CAMERA2_ENABLED=1` la Yi aparece en `/live` y `/review` (selector de cámara), en `/api/cameras/cam2/...` y, si `BMO_CAMERA2_VISION` no está apagado, con su propio detector de gatos. Cada cámara tiene su catálogo de eventos (`data/recordings_yi/cat-events.json` para la Yi) y las alertas de Telegram dicen en qué cámara se vio el gato.
+- La cara de la Pi (deslizar a la izquierda) lista todas las cámaras con botones abajo; tocar uno cambia de cámara. Caben más cámaras: `BMO_CAMERA3_ENABLED=1`, etc. (cada una con su propio recorder; puertos y carpetas por defecto en `src/cameras.rs`).
+- Proporción: el detector necesita 640×640, y antes ese mismo cuadrado iba al MJPEG y a las fotos de alerta, que salían aplastadas (4:3 o 16:9 metidos en un cuadrado). Ahora el pipeline se divide: 640×640 para el detector y 640 de ancho con la proporción real (640×480 la CSI, 640×360 la Yi) para la vista y las fotos.
+- Coste: decodificar la Yi a 2 fps de análisis cuesta ~23 % de un núcleo (medido con `gst-launch`, 15 s).
+- Pendiente: medir si el cooldown de alertas compartido entre cámaras es lo que se quiere (hoy, un gato que pasa de una cámara a otra solo avisa una vez por periodo de cooldown).

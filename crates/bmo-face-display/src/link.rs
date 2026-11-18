@@ -57,10 +57,12 @@ pub enum Event {
     PanelResult(String),
     /// The photo of the last cat, decoded.
     CatPhoto(std::sync::Arc<tiny_skia::Pixmap>),
-    /// One decoded frame of the live camera.
-    CameraFrame(std::sync::Arc<tiny_skia::Pixmap>),
-    /// The live camera could not be read.
-    CameraFailed,
+    /// One decoded frame of the live camera, with that camera's id.
+    CameraFrame(String, std::sync::Arc<tiny_skia::Pixmap>),
+    /// The live camera with this id could not be read.
+    CameraFailed(String),
+    /// The cameras BMO knows (`/api/cameras`).
+    CamerasLoaded(Vec<crate::camera::CameraInfo>),
     /// BMO changed state.
     State(State),
     /// The Pi speaker just started a sentence (with its text, if sent).

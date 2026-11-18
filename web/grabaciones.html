@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BMO · Grabaciones</title>
   <link rel="stylesheet" href="/theme.css">
+  <script src="/cameras.js"></script>
   <style>
     .tv{padding:10px;background:var(--bmo-teal-strong);border-radius:24px;box-shadow:var(--bmo-shadow)}
     #player{display:block;width:100%;max-height:65vh;background:#050807;border-radius:16px}
@@ -19,6 +20,7 @@
 <body>
 <main class="wide">
   <h1>Grabaciones</h1>
+  <nav id="cams" class="cams" aria-label="Cámara" hidden></nav>
   <p class="lead">El archivo y sus eventos comparten el periodo de conservación configurado. Los bloques son de una hora.</p>
   <div class="tv"><video id="player" controls playsinline></video></div>
   <section>
@@ -47,7 +49,7 @@ const player=document.querySelector('#player');
 let blocks=[];
 let eventPage=1;
 let recordingPage=1;
-function url(path){const [date,file]=path.split('/');return '/api/recordings/'+encodeURIComponent(date)+'/'+encodeURIComponent(file)}
+function url(path){const [date,file]=path.split('/');return '/api/recordings/'+encodeURIComponent(date)+'/'+encodeURIComponent(file)+bmoCamera.query()}
 function attr(value){return String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll("'",'&#39;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
 // «Ir al vídeo» starts this many seconds before the cat appears.
 const LEAD_SECONDS=2;
@@ -66,7 +68,7 @@ function play(path,offset){
 }
 function bindPlayButtons(){document.querySelectorAll('[data-path]').forEach(button=>button.onclick=()=>play(button.dataset.path,button.dataset.offset))}
 async function loadEvents(page=1){
-  const response=await fetch('/api/cat-events?page='+page);
+  const response=await fetch('/api/cat-events?page='+page+bmoCamera.query('&'));
   if(!response.ok)throw new Error();
   const result=await response.json();
   eventPage=result.page;
@@ -84,7 +86,7 @@ async function loadEvents(page=1){
   bindPlayButtons();
 }
 async function fetchRecordingPage(page){
-  const response=await fetch('/api/recordings?page='+page);
+  const response=await fetch('/api/recordings?page='+page+bmoCamera.query('&'));
   if(!response.ok)throw new Error();
   return response.json();
 }
@@ -113,6 +115,7 @@ document.querySelector('#events-previous').onclick=()=>loadEvents(eventPage-1).c
 document.querySelector('#events-next').onclick=()=>loadEvents(eventPage+1).catch(()=>document.querySelector('#events').textContent='No se pudo cargar el catálogo.');
 document.querySelector('#recordings-previous').onclick=()=>loadRecordings(recordingPage-1).catch(()=>document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.');
 document.querySelector('#recordings-next').onclick=()=>loadRecordings(recordingPage+1).catch(()=>document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.');
+bmoCamera.drawSwitcher();
 load();
 </script>
 <script src="/nav.js" defer></script>

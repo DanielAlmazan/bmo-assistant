@@ -138,6 +138,10 @@ button.danger { color: var(--bmo-red); }
 button.small, .button.small { padding: .3rem .7rem; font-size: .9rem; }
 :focus-visible { outline: 2px solid var(--bmo-teal); outline-offset: 2px; }
 
+/* Camera switcher (/live, /review), shown only with a second camera */
+.cams { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .8rem; }
+.cams .button[aria-current="page"] { background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; font-weight: 600; }
+
 input[type=text], input[type=time], input[type=search], select, textarea {
   font: inherit;
   color: var(--bmo-text);

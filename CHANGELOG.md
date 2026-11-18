@@ -1,5 +1,41 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-18 — Segunda cámara (YI Home por RTSP) y vista de cámara sin deformar
+
+- `bmo-camera-yi.service` + `scripts/bmo_camera_recorder_rtsp.sh`: graba la
+  YI Home (yi-hack, `ch0_0.h264`, 1080p a 20 fps + AAC) en `data/live_yi/`,
+  `data/recordings_yi/` (72 h) y el relay UDP 5601, sin recodificar el
+  vídeo. Se instala con `install-units.sh --with camera-yi`;
+  `bmo-services.sh` lo incluye si está instalado.
+- El audio de la Yi se recodifica (AAC 48k): algún paquete AAC malformado de
+  la cámara tumbaba en silencio la salida HLS del `tee` y el directo se
+  quedaba congelado mientras seguían los MP4. Además, un vigilante reinicia
+  ffmpeg si `index.m3u8` no cambia en 30 s (`BMO_LIVE_STALL_SECONDS`).
+- Los avisos de gato por Telegram terminan con el enlace al directo de la
+  cámara que lo vio («📺 Verla en directo: …/live?camera=cam2»), si
+  `BMO_PUBLIC_URL` tiene la dirección pública de la web (Tailscale Serve).
+- `src/cameras.rs`: cámaras extra numeradas del 2 al 9 por variables de
+  entorno (`BMO_CAMERA<N>_ENABLED`, `_NAME`, `_UDP_PORT`, carpetas,
+  `_VISION`). Sin ellas, todo queda como antes.
+- Visión: un detector por cámara, cada una con su catálogo de eventos; con
+  varias cámaras, la alerta de Telegram dice en cuál se vio el gato.
+- La vista previa ya no sale aplastada: el detector sigue recibiendo
+  640×640, pero el MJPEG y las fotos de alerta usan una rama aparte con la
+  proporción real (CSI 640×480, Yi 640×360).
+- Web: `/live` y `/review` con selector de cámara (`web/cameras.js`,
+  `?camera=cam2`); `/directo-yi` lleva al directo de la Yi. API nueva:
+  `/api/cameras`, `/api/cameras/{id}/live/…`, `/api/cameras/{id}/camera.mjpeg`
+  y `?camera=` en grabaciones y eventos.
+- Cara de la Pi: al deslizar a la izquierda, botones abajo con todas las
+  cámaras; tocar uno cambia de cámara y la última elegida se recuerda.
+
+Probado en la Pi: la Yi graba (HLS de 2 s, MP4 por horas), el relay 5601
+llega a la visión, arrancan los dos detectores, `/api/cameras` lista
+«Principal» y «Yi», los MJPEG salen a 640×480 y 640×360 y la imagen de la Yi
+se ve sin deformar. La CSI sigue igual. Decodificar la Yi cuesta ~23 % de un
+núcleo. Sin probar todavía: una alerta real de gato en la Yi (la detección
+está en pausa en los ajustes) y el selector de cámaras tocando la pantalla.
+
 ## 2026-11-17 — La carpeta del proyecto pasa a ser /home/bmo/bmo-assistant
 
 - Movida `/home/bmo/bmo-ai` → `/home/bmo/bmo-assistant`, sin enlace.

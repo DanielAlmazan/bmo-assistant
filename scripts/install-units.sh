@@ -8,13 +8,15 @@
 #
 # Usage:
 #   scripts/install-units.sh                         # bmo-ai + bmo-tts
-#   scripts/install-units.sh --with camera,face,hdmi-sink,zigbee
+#   scripts/install-units.sh --with camera,camera-yi,face,hdmi-sink,zigbee
 #   scripts/install-units.sh --dry-run               # only report what would change
 #   scripts/install-units.sh --dest DIR              # render into another folder
 #   scripts/install-units.sh --with face --enable    # also daemon-reload + enable --now
 #
 # Optional parts:
 #   camera     bmo-camera.service + the bmo-ai drop-in that reads its UDP relay
+#   camera-yi  bmo-camera-yi.service, a second RTSP camera (set BMO_RTSP_* and
+#              BMO_CAMERA2_ENABLED=1 in .env)
 #   face       bmo-face.service (full-screen face on a Wayland display) + desktop launcher
 #   hdmi-sink  hdmi-audio-sink.service (Raspberry Pi HDMI as PipeWire sink `hdmi_stereo`)
 #   zigbee     bmo-zigbee2mqtt.service (needs Zigbee2MQTT installed, see Z2M_DIR)
@@ -45,11 +47,12 @@ done
 
 has() { [[ ",${with}," == *",$1,"* ]]; }
 for part in ${with//,/ }; do
-    case "${part}" in camera|face|hdmi-sink|zigbee) ;; *) echo "unknown part: ${part}" >&2; exit 64 ;; esac
+    case "${part}" in camera|camera-yi|face|hdmi-sink|zigbee) ;; *) echo "unknown part: ${part}" >&2; exit 64 ;; esac
 done
 
 units=(bmo-ai.service bmo-tts.service)
 has camera && units+=(bmo-camera.service bmo-ai.service.d/camera-source.conf)
+has camera-yi && units+=(bmo-camera-yi.service)
 has face && units+=(bmo-face.service)
 has hdmi-sink && units+=(hdmi-audio-sink.service)
 has zigbee && units+=(bmo-zigbee2mqtt.service)

@@ -446,7 +446,7 @@ fn draw_slider(painter: &mut Painter, y: f64, level: f64) {
 }
 
 /// `label`, shortened with «…» until it fits `max` pixels.
-fn fit(text: &mut Text, label: &str, px: f32, max: f32) -> String {
+pub(crate) fn fit(text: &mut Text, label: &str, px: f32, max: f32) -> String {
     if text.width(label, px) <= max {
         return label.to_string();
     }
@@ -461,7 +461,8 @@ fn fit(text: &mut Text, label: &str, px: f32, max: f32) -> String {
     "…".to_string()
 }
 
-fn rounded(x: f64, y: f64, w: f64, h: f64, r: f64) -> Option<tiny_skia::Path> {
+/// A rounded rectangle path in view units.
+pub(crate) fn rounded(x: f64, y: f64, w: f64, h: f64, r: f64) -> Option<tiny_skia::Path> {
     let (x0, y0, x1, y1, r) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32, r as f32);
     let mut b = PathBuilder::new();
     b.move_to(x0 + r, y0);

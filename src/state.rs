@@ -15,6 +15,11 @@ pub struct AppState {
     pub face_tx: broadcast::Sender<Arc<str>>,
     /// Latest JPEG camera frame for local/Tailscale viewers.
     pub camera_frame_tx: watch::Sender<Option<Arc<[u8]>>>,
+    /// Latest JPEG frame of each extra camera, by camera id
+    /// (`/api/cameras/<id>/camera.mjpeg`).
+    pub extra_frame_tx: std::collections::HashMap<String, watch::Sender<Option<Arc<[u8]>>>>,
+    /// The cameras configured for this process (`BMO_CAMERA<N>_*`).
+    pub cameras: Arc<crate::cameras::Cameras>,
 
     /// Optional LLM engine + conversation manager for chat via Web UI.
     pub llm: RwLock<Option<LlmHandle>>,
@@ -148,11 +153,19 @@ impl AppState {
         let (state_tx, _) = broadcast::channel(32);
         let (face_tx, _) = broadcast::channel(16);
         let (camera_frame_tx, _) = watch::channel(None);
+        let cameras = Arc::new(crate::cameras::Cameras::from_env());
+        let extra_frame_tx = cameras
+            .extra
+            .iter()
+            .map(|camera| (camera.id.clone(), watch::channel(None).0))
+            .collect();
         Self {
             bmo_state: RwLock::new(BmoState::Idle),
             state_tx,
             face_tx,
             camera_frame_tx,
+            extra_frame_tx,
+            cameras,
             llm: RwLock::new(None),
             tts: RwLock::new(None),
             domotics,
@@ -179,6 +192,15 @@ impl AppState {
         *self.last_cat_photo.write().await = Some(jpeg);
         if self.settings.current().cat_alerts {
             self.publish_face_event(r#"{"type":"cat"}"#.to_string());
+        }
+    }
+
+    /// The frame channel of camera `id`, if that camera exists.
+    pub fn frame_tx(&self, id: &str) -> Option<&watch::Sender<Option<Arc<[u8]>>>> {
+        if id == crate::cameras::MAIN_ID {
+            Some(&self.camera_frame_tx)
+        } else {
+            self.extra_frame_tx.get(id)
         }
     }
 

@@ -15,6 +15,44 @@ pub struct CatAlert {
     pub confidence: f32,
     /// JPEG snapshot captured at detection time.
     pub jpeg: Arc<[u8]>,
+    /// Name of the camera that saw the cat, when several are configured.
+    pub camera: Option<Arc<str>>,
+    /// Id of that camera ([`crate::cameras::MAIN_ID`], `cam2`…), for the link.
+    pub camera_id: Arc<str>,
+}
+
+/// Environment variable with the address BMO's web is reached at from
+/// outside (the Tailscale Serve URL), e.g. `https://bmo.example.ts.net`.
+pub const PUBLIC_URL_ENV: &str = "BMO_PUBLIC_URL";
+
+/// Link to the live view of `camera_id` under `public_url`, if one is set.
+pub fn live_link(public_url: Option<&str>, camera_id: &str) -> Option<String> {
+    let base = public_url?.trim().trim_end_matches('/');
+    if !(base.starts_with("https://") || base.starts_with("http://")) {
+        return None;
+    }
+    Some(if camera_id == crate::cameras::MAIN_ID {
+        format!("{base}/live")
+    } else {
+        format!("{base}/live?camera={camera_id}")
+    })
+}
+
+/// Telegram caption for a cat alert, naming the camera when known and
+/// ending with a link to its live view when `public_url` is set.
+pub fn alert_caption(alert: &CatAlert, public_url: Option<&str>) -> String {
+    let confidence = alert.confidence * 100.0;
+    let mut caption = match alert.camera.as_deref() {
+        Some(camera) => format!(
+            "🐈 He detectado un gato en la cámara «{camera}» (confianza: {confidence:.0} %)."
+        ),
+        None => format!("🐈 He detectado un gato (confianza: {confidence:.0} %)."),
+    };
+    if let Some(link) = live_link(public_url, &alert.camera_id) {
+        caption.push_str("\n📺 Verla en directo: ");
+        caption.push_str(&link);
+    }
+    caption
 }
 
 /// Deliver cat alerts only to the shared group, honouring the alert toggle,
@@ -41,6 +79,10 @@ pub async fn run_cat_alert_notifier(
         }
     };
     let bot = Bot::with_client(token, client);
+    let public_url = std::env::var(PUBLIC_URL_ENV).ok();
+    if public_url.as_deref().and_then(|url| live_link(Some(url), crate::cameras::MAIN_ID)).is_none() {
+        tracing::warn!("{PUBLIC_URL_ENV} unset or not an http(s) URL; cat alerts go without a camera link");
+    }
     let mut last_sent: Option<Instant> = None;
 
     while let Some(alert) = alerts.recv().await {
@@ -56,10 +98,7 @@ pub async fn run_cat_alert_notifier(
             tracing::info!(?decision, "cat alert suppressed by runtime settings");
             continue;
         }
-        let caption = format!(
-            "🐈 He detectado un gato (confianza: {:.0} %).",
-            alert.confidence * 100.0
-        );
+        let caption = alert_caption(&alert, public_url.as_deref());
         let mut delivered = false;
         for &chat_id in alert_chat_ids() {
             let photo = InputFile::memory(alert.jpeg.to_vec()).file_name("cat-detection.jpg");
@@ -80,5 +119,51 @@ pub async fn run_cat_alert_notifier(
         if delivered {
             last_sent = Some(Instant::now());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alert(camera: Option<&str>, id: &str) -> CatAlert {
+        CatAlert {
+            confidence: 0.834,
+            jpeg: Arc::from(&[][..]),
+            camera: camera.map(Arc::from),
+            camera_id: Arc::from(id),
+        }
+    }
+
+    #[test]
+    fn caption_names_the_camera_only_when_known() {
+        assert_eq!(
+            alert_caption(&alert(None, "main"), None),
+            "🐈 He detectado un gato (confianza: 83 %)."
+        );
+        assert_eq!(
+            alert_caption(&alert(Some("Yi"), "cam2"), None),
+            "🐈 He detectado un gato en la cámara «Yi» (confianza: 83 %)."
+        );
+    }
+
+    #[test]
+    fn caption_links_to_the_camera_live_view() {
+        let url = Some("https://bmo.example.ts.net/");
+        assert_eq!(
+            alert_caption(&alert(None, "main"), url),
+            "🐈 He detectado un gato (confianza: 83 %).\n📺 Verla en directo: https://bmo.example.ts.net/live"
+        );
+        assert_eq!(
+            alert_caption(&alert(Some("Yi"), "cam2"), url),
+            "🐈 He detectado un gato en la cámara «Yi» (confianza: 83 %).\n📺 Verla en directo: https://bmo.example.ts.net/live?camera=cam2"
+        );
+    }
+
+    #[test]
+    fn no_link_without_a_usable_public_url() {
+        assert_eq!(live_link(None, "main"), None);
+        assert_eq!(live_link(Some("  "), "main"), None);
+        assert_eq!(live_link(Some("bmo.example.ts.net"), "main"), None);
     }
 }

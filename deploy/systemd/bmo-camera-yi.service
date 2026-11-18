@@ -1,0 +1,38 @@
+# Second camera recorder: pulls an RTSP camera (a YI Home with yi-hack here)
+# and writes its own HLS, hourly MP4s and UDP relay, next to the CSI recorder
+# (scripts/bmo_camera_recorder_rtsp.sh). bmo-ai shows and watches it when
+# BMO_CAMERA2_ENABLED=1 (src/cameras.rs).
+# Template: scripts/install-units.sh --with camera-yi.
+# The camera's address goes in .env, never here (this file is versioned):
+#   BMO_RTSP_HOST  or  BMO_RTSP_URL  (plus BMO_RTSP_USER / BMO_RTSP_PASS if any)
+# The folders and port below must match the BMO_CAMERA2_* defaults in bmo-ai.
+[Unit]
+Description=BMO second camera (RTSP) recorder and HLS publisher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@BMO_DIR@
+Environment=BMO_PROJECT_DIR=@BMO_DIR@
+Environment=BMO_RECORDING_RETENTION_HOURS=72
+Environment=BMO_RTSP_PATH=ch0_0.h264
+Environment=BMO_RTSP_TRANSPORT=tcp
+Environment=BMO_CAMERA_AUDIO_MODE=rtsp
+EnvironmentFile=-@BMO_DIR@/.env
+# Folders and relay port are set on the command line, after .env: .env is
+# shared with bmo-ai and the CSI recorder, and a BMO_LIVE_DIR meant for the
+# CSI must not win here.
+ExecStart=/usr/bin/env BMO_RECORDINGS_DIR=@BMO_DIR@/data/recordings_yi BMO_LIVE_DIR=@BMO_DIR@/data/live_yi BMO_VISION_UDP_PORT=5601 bash @BMO_DIR@/scripts/bmo_camera_recorder_rtsp.sh
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=20
+StandardOutput=append:@BMO_DIR@/data/logs/bmo-camera-yi.log
+StandardError=append:@BMO_DIR@/data/logs/bmo-camera-yi.log
+NoNewPrivileges=yes
+ProtectHome=read-only
+ReadWritePaths=@BMO_DIR@/data
+
+[Install]
+WantedBy=default.target

@@ -40,6 +40,31 @@ const PAGE_SIZE: usize = 5;
 struct PageQuery {
     #[serde(default = "first_page")]
     page: usize,
+    /// Camera id (`main`, `cam2`); absent means the main camera.
+    camera: Option<String>,
+}
+
+/// `?camera=` for endpoints that are not paginated.
+#[derive(Debug, Deserialize)]
+struct CameraQuery {
+    camera: Option<String>,
+}
+
+/// The camera a request names, or 404 for an unknown or disabled one.
+fn camera_for(
+    state: &AppState,
+    id: Option<&str>,
+) -> Result<crate::cameras::Camera, StatusCode> {
+    state.cameras.get(id).cloned().ok_or(StatusCode::NOT_FOUND)
+}
+
+/// One camera as listed by `/api/cameras`.
+#[derive(Debug, Serialize)]
+struct CameraInfo {
+    id: String,
+    name: String,
+    /// Whether cat detection is configured for this camera.
+    vision: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,6 +147,10 @@ impl AppServer {
             .route("/camera", get(camera_page))
             .route("/api/live/index.m3u8", get(live_playlist))
             .route("/api/camera.mjpeg", get(camera_stream))
+            .route("/api/cameras", get(list_cameras))
+            .route("/api/cameras/{id}/live/{file}", get(camera_live_file))
+            .route("/api/cameras/{id}/camera.mjpeg", get(camera_id_stream))
+            .route("/directo-yi", get(second_camera_page))
             .route(
                 "/api/walkie-talkie",
                 post(play_walkie_talkie).layer(DefaultBodyLimit::max(1024 * 1024)),
@@ -179,9 +208,62 @@ async fn camera_page() -> Redirect {
     Redirect::to("/live")
 }
 
+/// Shortcut to the live page of the second camera.
+async fn second_camera_page() -> Redirect {
+    Redirect::to("/live?camera=cam2")
+}
+
+async fn list_cameras(State(state): State<Arc<AppState>>) -> Json<Vec<CameraInfo>> {
+    Json(
+        state
+            .cameras
+            .all()
+            .map(|camera| CameraInfo {
+                id: camera.id.clone(),
+                name: camera.name.clone(),
+                vision: camera.vision,
+            })
+            .collect(),
+    )
+}
+
+/// Live HLS of any camera: its playlist (never cached) or one of its
+/// `segment-N.ts` files, which the playlist names relative to itself.
+async fn camera_live_file(
+    State(state): State<Arc<AppState>>,
+    Path((id, file)): Path<(String, String)>,
+) -> Result<Response, StatusCode> {
+    let camera = camera_for(&state, Some(&id))?;
+    if file == "index.m3u8" {
+        return read_playlist(&camera.live_dir.join("index.m3u8")).await;
+    }
+    if !is_live_segment(&file) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let request = axum::http::Request::builder()
+        .uri("/segment.ts")
+        .body(Body::empty())
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let response = ServeFile::new(camera.live_dir.join(file))
+        .oneshot(request)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok(response.map(Body::new))
+}
+
+/// `segment-<digits>.ts`, the only names the recorders give HLS segments.
+fn is_live_segment(file: &str) -> bool {
+    file.strip_prefix("segment-")
+        .and_then(|rest| rest.strip_suffix(".ts"))
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+}
+
 async fn live_playlist() -> Result<Response, StatusCode> {
+    read_playlist(std::path::Path::new("data/live/index.m3u8")).await
+}
+
+async fn read_playlist(path: &std::path::Path) -> Result<Response, StatusCode> {
     const MAX_PLAYLIST_BYTES: u64 = 256 * 1024;
-    let path = "data/live/index.m3u8";
     let file = tokio::fs::File::open(path).await.map_err(|error| {
         tracing::warn!(%error, "failed to open live playlist");
         StatusCode::NOT_FOUND
@@ -328,7 +410,19 @@ async fn play_walkie_talkie(
 }
 
 async fn camera_stream(State(state): State<Arc<AppState>>) -> Response {
-    let receiver = state.camera_frame_tx.subscribe();
+    mjpeg_response(state.camera_frame_tx.subscribe())
+}
+
+/// MJPEG of any camera whose detector is running.
+async fn camera_id_stream(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    let frames = state.frame_tx(&id).ok_or(StatusCode::NOT_FOUND)?;
+    Ok(mjpeg_response(frames.subscribe()))
+}
+
+fn mjpeg_response(receiver: tokio::sync::watch::Receiver<Option<Arc<[u8]>>>) -> Response {
     let stream = futures::stream::unfold(receiver, |mut receiver| async move {
         loop {
             if receiver.changed().await.is_err() {
@@ -501,9 +595,10 @@ async fn get_state(State(s): State<Arc<AppState>>) -> impl IntoResponse {
 }
 
 async fn list_recordings(
+    State(state): State<Arc<AppState>>,
     Query(query): Query<PageQuery>,
 ) -> Result<Json<RecordingPage>, StatusCode> {
-    let root = recording::archive_root();
+    let root = camera_for(&state, query.camera.as_deref())?.archive_root;
     let recordings = tokio::task::spawn_blocking(move || recording::list_blocks(&root))
         .await
         .map_err(|error| {
@@ -517,9 +612,13 @@ async fn list_recordings(
     Ok(Json(paginate_recordings(recordings, query.page)))
 }
 
-async fn list_cat_events(Query(query): Query<PageQuery>) -> Result<Json<EventPage>, StatusCode> {
-    let root = recording::event_root();
-    let archive_root = recording::archive_root();
+async fn list_cat_events(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<PageQuery>,
+) -> Result<Json<EventPage>, StatusCode> {
+    let camera = camera_for(&state, query.camera.as_deref())?;
+    let root = camera.event_root;
+    let archive_root = camera.archive_root;
     let (events, blocks) = tokio::task::spawn_blocking(move || {
         let events = recording::list_retained_cat_events(
             &root,
@@ -575,13 +674,16 @@ fn find_recording_for_event(
 }
 
 async fn recording_file(
+    State(state): State<Arc<AppState>>,
     Path((date, filename)): Path<(String, String)>,
+    Query(query): Query<CameraQuery>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     if !is_archive_component(&date, true) || !is_archive_component(&filename, false) {
         return Err(StatusCode::NOT_FOUND);
     }
-    let path = recording::archive_root().join(date).join(filename);
+    let root = camera_for(&state, query.camera.as_deref())?.archive_root;
+    let path = root.join(date).join(filename);
     let mut request = axum::http::Request::builder()
         .uri("/recording.mp4")
         .body(Body::empty())
@@ -917,6 +1019,54 @@ async fn answer_chat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_segments_are_the_only_files_served() {
+        assert!(is_live_segment("segment-1794957285.ts"));
+        assert!(!is_live_segment("segment-.ts"));
+        assert!(!is_live_segment("segment-12.ts.tmp"));
+        assert!(!is_live_segment("../index.m3u8"));
+        assert!(!is_live_segment("segment-1/../../x.ts"));
+    }
+
+    fn get_request(uri: &str) -> axum::http::Request<Body> {
+        axum::http::Request::builder()
+            .uri(uri)
+            .body(Body::empty())
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn unknown_or_disabled_cameras_are_not_found() {
+        use tower::ServiceExt;
+        let config = ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            web_dir: std::path::PathBuf::from("web"),
+        };
+        let server = AppServer::new(config, Arc::new(AppState::new()));
+        for uri in [
+            "/api/recordings?camera=garaje",
+            "/api/cat-events?camera=garaje",
+            "/api/cameras/garaje/live/index.m3u8",
+            "/api/cameras/garaje/camera.mjpeg",
+            "/api/recordings/2026-11-18/00-00-00.mp4?camera=garaje",
+        ] {
+            let response = server.router().oneshot(get_request(uri)).await.expect("response");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+        let response = server
+            .router()
+            .oneshot(get_request("/api/cameras"))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .expect("body");
+        let cameras: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(cameras[0]["id"], "main");
+    }
 
     #[tokio::test]
     async fn pages_are_served_from_the_web_dir() {

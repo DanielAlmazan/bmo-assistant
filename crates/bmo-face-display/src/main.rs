@@ -125,8 +125,12 @@ enum Overlay {
     },
     Panel(Panel),
     Camera {
-        _live: camera::Live,
+        live: camera::Live,
         frame: Option<Arc<Pixmap>>,
+        /// The cameras to choose from and which one is showing.
+        switcher: camera::Switcher,
+        /// The camera showing could not be read.
+        failed: bool,
     },
 }
 
@@ -165,6 +169,9 @@ struct App {
     slider_drag: Option<(u64, Slider)>,
     /// Switches the HDMI output off while the screen is dark.
     power: Power,
+    /// The camera the live view shows next time it opens (the last one
+    /// chosen on the screen).
+    camera_choice: String,
     last_draw: f64,
     /// Set when the window could not be opened, so the process exits with
     /// an error and systemd retries (a clean exit means "go to desktop").
@@ -248,6 +255,34 @@ impl App {
                 }
             }
         });
+    }
+
+    fn load_cameras(&self) {
+        self.api.spawn(&self.proxy, |api| match api.get_json("/api/cameras") {
+            Ok(list) => Some(Event::CamerasLoaded(camera::parse_cameras(&list))),
+            Err(error) => {
+                // An older BMO without the list: the main camera only.
+                tracing::warn!(%error, "could not list the cameras");
+                None
+            }
+        });
+    }
+
+    /// Show camera `id` in the open live view.
+    fn switch_camera(&mut self, id: &str) {
+        if let Overlay::Camera {
+            live,
+            frame,
+            switcher,
+            failed,
+        } = &mut self.overlay
+        {
+            switcher.select(id);
+            *live = camera::Live::start(&self.api, &self.proxy, id);
+            *frame = None;
+            *failed = false;
+            self.camera_choice = id.to_string();
+        }
     }
 
     fn load_cat_photo(&self) {
@@ -383,10 +418,15 @@ impl App {
                 self.load_panel();
                 Overlay::Panel(Panel::open(now))
             }
-            Sheet::Camera => Overlay::Camera {
-                _live: camera::Live::start(&self.api, &self.proxy),
-                frame: None,
-            },
+            Sheet::Camera => {
+                self.load_cameras();
+                Overlay::Camera {
+                    live: camera::Live::start(&self.api, &self.proxy, &self.camera_choice),
+                    frame: None,
+                    switcher: camera::Switcher::new(&self.camera_choice),
+                    failed: false,
+                }
+            }
         };
     }
 
@@ -510,7 +550,17 @@ impl App {
                     }
                 }
             }
-            Overlay::Clock { .. } | Overlay::Camera { .. } => {
+            Overlay::Camera { switcher, .. } => {
+                if let Gesture::Tap { x, y } = gesture {
+                    // A camera button switches; anywhere else closes.
+                    match switcher.hit(x, y).map(|camera| camera.id.clone()) {
+                        Some(id) if id != switcher.current() => self.switch_camera(&id),
+                        Some(_) => {}
+                        None => self.close_sheet(),
+                    }
+                }
+            }
+            Overlay::Clock { .. } => {
                 if matches!(gesture, Gesture::Tap { .. }) {
                     self.close_sheet();
                 }
@@ -798,28 +848,21 @@ fn draw_sheet(
             layer.pixmap_mut().fill(tiny_skia::Color::BLACK);
             panel.draw(layer, text);
         }
-        Overlay::Camera { frame, .. } => {
+        Overlay::Camera {
+            frame,
+            switcher,
+            failed,
+            ..
+        } => {
             layer.pixmap_mut().fill(tiny_skia::Color::BLACK);
-            match frame {
-                Some(frame) => {
-                    camera::draw_fit(layer, frame, 0.0, 0.0, bmo_face::VIEW_W, bmo_face::VIEW_H)
+            if let Some(frame) = frame {
+                camera::draw_fit(layer, frame, 0.0, 0.0, bmo_face::VIEW_W, bmo_face::VIEW_H);
+            }
+            if let Some(text) = text {
+                if frame.is_none() {
+                    switcher.draw_notice(layer, text, *failed);
                 }
-                None => {
-                    if let Some(text) = text {
-                        let view = layer.view();
-                        let (cx, y) = view.to_px(640.0, 370.0);
-                        let size = (40.0 * view.scale) as f32;
-                        let soft = bmo_face::Color::hex(0xC9E4C3);
-                        text.draw_centered(
-                            layer.pixmap_mut(),
-                            "Conectando con la cámara…",
-                            size,
-                            cx,
-                            y,
-                            soft,
-                        );
-                    }
-                }
+                switcher.draw(layer, text);
             }
         }
         Overlay::None | Overlay::Menu(_) => {}
@@ -905,14 +948,42 @@ impl ApplicationHandler<Event> for App {
                     self.face.react(Reaction::Surprised, now);
                 }
             }
-            Event::CameraFrame(next) => {
-                if let Overlay::Camera { frame, .. } = &mut self.overlay {
+            Event::CameraFrame(id, next) => {
+                if let Overlay::Camera {
+                    frame,
+                    switcher,
+                    failed,
+                    ..
+                } = &mut self.overlay
+                    && switcher.current() == id
+                {
                     *frame = Some(next);
+                    *failed = false;
                 }
             }
-            Event::CameraFailed => {
-                if matches!(self.overlay, Overlay::Camera { .. }) {
-                    self.close_sheet();
+            Event::CameraFailed(id) => {
+                if let Overlay::Camera {
+                    frame,
+                    switcher,
+                    failed,
+                    ..
+                } = &mut self.overlay
+                    && switcher.current() == id
+                {
+                    if switcher.several() {
+                        // Stay, so another camera can be picked.
+                        *frame = None;
+                        *failed = true;
+                    } else {
+                        self.close_sheet();
+                    }
+                }
+            }
+            Event::CamerasLoaded(list) => {
+                if let Overlay::Camera { switcher, .. } = &mut self.overlay
+                    && let Some(fallback) = switcher.set_cameras(list)
+                {
+                    self.switch_camera(&fallback);
                 }
             }
         }
@@ -1054,6 +1125,7 @@ fn main() -> anyhow::Result<()> {
         pending_tap: None,
         slider_drag: None,
         power,
+        camera_choice: camera::MAIN_ID.to_string(),
         last_draw: 0.0,
         failed: None,
     };
