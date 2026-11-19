@@ -39,11 +39,22 @@ const MAX_PHRASES: usize = 2_500;
 /// without duplicates (compared like the cache key: case-insensitively).
 pub fn phrases(catalog: &Catalog) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let mut push = |text: String| {
-        let text = as_sentence(&text);
+    let mut push_one = |text: String| {
         let key = text.to_lowercase();
         if !text.is_empty() && !out.iter().any(|p| p.to_lowercase() == key) {
             out.push(text);
+        }
+    };
+    // Whole (Telegram voice replies) and sentence by sentence (the Pi
+    // speaker and the web client speak each sentence as its own clip).
+    let mut push = |text: String| {
+        let text = as_sentence(&text);
+        let sentences = super::sentences::split_all(&text);
+        push_one(text);
+        if sentences.len() > 1 {
+            for sentence in sentences {
+                push_one(sentence);
+            }
         }
     };
 
@@ -166,12 +177,17 @@ mod tests {
             ..Catalog::default()
         };
         let list = phrases(&catalog);
-        assert_eq!(
-            list.len(),
-            GREETING_REPLIES.len() + oops::INTERJECTIONS.len() + 2,
-            "{list:?}"
-        );
+        for reply in GREETING_REPLIES {
+            assert!(list.iter().any(|p| p == reply), "{reply} whole");
+            for sentence in super::super::sentences::split_all(reply) {
+                assert!(list.iter().any(|p| *p == sentence), "{sentence} alone");
+            }
+        }
+        assert!(list.iter().any(|p| p == "No he hecho nada."));
         assert_eq!(list.last().map(String::as_str), Some("¡buenas noches!"));
+        let unique: std::collections::HashSet<_> =
+            list.iter().map(|p| p.to_lowercase()).collect();
+        assert_eq!(unique.len(), list.len(), "no duplicates");
     }
 
     #[test]

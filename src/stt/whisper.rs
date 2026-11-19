@@ -81,7 +81,9 @@ impl SpeechToTextEngine for WhisperStt {
             }
         }
 
-        Ok(super::strip_non_speech(text.trim()))
+        let text = super::strip_non_speech(text.trim());
+        // «Bimo» as heard → «BMO» as written (see `pronunciation`).
+        Ok(crate::pronunciation::from_speech(&text).into_owned())
     }
 }
 

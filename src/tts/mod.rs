@@ -134,6 +134,8 @@ impl TtsClient {
 
     /// Whether `text` is already cached for the current voice.
     pub async fn is_cached(&self, text: &str) -> bool {
+        let text = crate::pronunciation::for_speech(text);
+        let text = text.as_ref();
         match (&self.cache, self.voice_id().await) {
             (Some(cache), Some(voice)) => cache.contains(&voice, text),
             _ => false,
@@ -146,8 +148,12 @@ impl TtsClient {
     }
 
     /// WAV audio of `text`: from the cache when this voice already said
-    /// it, otherwise from the sidecar (and then cached).
+    /// it, otherwise from the sidecar (and then cached). The name is sent
+    /// in its spoken spelling ([`crate::pronunciation::for_speech`]), which
+    /// is also the cache key.
     pub async fn synthesize(&self, text: &str) -> anyhow::Result<Vec<u8>> {
+        let text = crate::pronunciation::for_speech(text);
+        let text = text.as_ref();
         let voice = self.voice_id().await;
         if let (Some(cache), Some(voice)) = (&self.cache, &voice) {
             if let Some(wav) = cache.get(voice, text).await {

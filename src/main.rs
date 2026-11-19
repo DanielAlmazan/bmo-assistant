@@ -6,6 +6,7 @@ mod lipsync;
 mod llm;
 mod orchestrator;
 mod paths;
+mod pronunciation;
 mod recording;
 mod routines;
 mod server;

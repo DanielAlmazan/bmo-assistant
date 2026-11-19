@@ -145,12 +145,14 @@ pub fn is_greeting(message: &str) -> bool {
 
 /// In-character replies to a bare greeting. Short on purpose: TTS time
 /// grows with the length of the text. Public so the TTS cache can be
-/// pre-warmed with them.
+/// pre-warmed with them. The «hola» opens a longer sentence instead of
+/// being a lone «¡Hola!»: replies are synthesized sentence by sentence, and
+/// the trained voice says a one-word exclamation oddly.
 pub const GREETING_REPLIES: &[&str] = &[
-    "¡Hola! Soy BMO. ¡Qué bien que vengas a jugar conmigo!",
-    "¡Hola, amigo! BMO está muy contento de verte.",
-    "¡Hola! Aquí BMO, listo para la aventura. ¿Qué hacemos?",
-    "¡Hey! BMO está genial. ¿Y tú qué tal?",
+    "Hola, soy BMO. ¡Qué bien que vengas a jugar conmigo!",
+    "Hola, amigo, BMO está muy contento de verte.",
+    "Hola, aquí BMO, listo para la aventura. ¿Qué hacemos?",
+    "Hey, BMO está genial. ¿Y tú qué tal?",
 ];
 
 /// Reply for a bare greeting, or `None` if `message` is not one.

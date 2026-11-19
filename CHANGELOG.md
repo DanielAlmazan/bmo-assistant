@@ -1,5 +1,23 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-19 — BMO is said «Bimo»
+
+- New `src/pronunciation.rs`: right before synthesis a whole-word «BMO»
+  becomes «Bimo» (Piper used to spell it out, «Be-eme-o»), and that spoken
+  form is also the phrase cache key, so cached phrases with the name are
+  regenerated. Chat text and subtitles keep «BMO».
+- The other way round, Whisper transcripts (local voice and Telegram voice
+  notes) turn «Bimo», «Bímo», «Vimo»… back into «BMO». Real words such as
+  «vimos» and identifiers such as `bmo-ai` are left alone.
+- Greetings no longer open with a lone «¡Hola!»: replies are synthesized
+  sentence by sentence and the trained voice says a one-word exclamation
+  oddly. Now «Hola, soy BMO. ¡Qué bien que vengas a jugar conmigo!» and
+  so on.
+- The pre-warm also caches each sentence of a multi-sentence reply on its
+  own: the Pi speaker and the web client speak sentence by sentence, so
+  caching only the whole greeting left them synthesizing it live the first
+  time.
+
 ## 2026-11-19 — Trained voice and the pre-warmed time
 
 - The Pi now uses the trained voice (a fine-tuned Piper medium): the model

@@ -142,5 +142,5 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
 - Code and comments in **English**.
 - READMEs, config comments, templates and other code-facing docs in **English**.
 - `CHANGELOG.md` in **English**; the other project docs (`docs/`) in **Spanish**.
-- Git commits in **Spanish**.
+- Git commits in **English** (since 2026-11-19; older ones are in Spanish).
 - Rust modules: snake_case. Types: CamelCase. Follow standard Rust conventions.
