@@ -81,3 +81,7 @@ node_modules/
 
 # Python bytecode
 __pycache__/
+
+# Local agent notes and task inventory (kept out of the repo)
+/CLAUDE.md
+/TODO.md

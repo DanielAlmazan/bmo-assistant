@@ -13,7 +13,7 @@ for anything that matters:
 - **Telegram**: the same assistant by text and voice notes.
 
 It is a single Rust binary (`bmo-ai`) plus a few helper processes. The
-architecture is described in [CLAUDE.md](CLAUDE.md).
+architecture is described in [docs/architecture.md](docs/architecture.md).
 
 > **Status:** it runs every day in one home, but today it is built for that
 > home: it only speaks **Spanish**, the wake word is «Bimo», and some of the
@@ -73,7 +73,7 @@ deploy/cross/build.sh face --deploy user@raspberrypi:~/bmo-assistant     # the f
 
 It builds with `llama,hailo-vision,hailo-llm` by default. Without a Hailo:
 `BMO_FEATURES=llama deploy/cross/build.sh …`. The features are described in
-[CLAUDE.md](CLAUDE.md#build-test-deploy).
+[docs/architecture.md](docs/architecture.md#build-test-deploy).
 
 ### 4. Models and external binaries
 
@@ -180,7 +180,7 @@ It does not cover what isn't this project's:
 
 ## Documentation
 
-- [CLAUDE.md](CLAUDE.md): architecture and code rules.
+- [docs/architecture.md](docs/architecture.md): architecture and code rules.
 - [AGENTS.md](AGENTS.md): hardware and constraints (partly out of date).
-- [CHANGELOG.md](CHANGELOG.md): change history (in Spanish).
+- [CHANGELOG.md](CHANGELOG.md): change history.
 - [docs/](docs/): design and session notes (in Spanish).

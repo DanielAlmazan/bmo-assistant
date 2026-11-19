@@ -1,2026 +1,2031 @@
 # CHANGELOG — BMO Home AI Assistant
 
-## 2026-11-19 — Voz entrenada y la hora precalentada
+## 2026-11-19 — Trained voice and the pre-warmed time
 
-- La Pi usa ya la voz entrenada (afinado de Piper medium): el modelo va en
-  `models/piper/` y se elige con `PIPER_MODEL` en `.env`. Para volver a
-  `es_MX-ald-medium` basta con quitar esa línea y reiniciar `bmo-tts`. En la
-  Pi tarda ~0,5–0,75 s por segundo de audio (ald: ~0,4–0,55).
-- La síntesis al vuelo queda para casos contados: `tts/prewarm.rs` precalienta
-  también las 1.440 respuestas a «¿qué hora es?» (`time_phrases`, tal como las
-  dice `get_time`), detrás de saludos, interjecciones y respuestas de rutinas.
-  Si el catálogo cambia a mitad, la pasada se corta y vuelve a empezar, para
-  que las respuestas nuevas no esperen detrás de las horas.
-- `[tts] cache_max_mb` pasa de 300 a 600 MB por defecto (las horas ocupan
+- The Pi now uses the trained voice (a fine-tuned Piper medium): the model
+  lives in `models/piper/` and is selected with `PIPER_MODEL` in `.env`. To go
+  back to `es_MX-ald-medium`, just remove that line and restart `bmo-tts`. On
+  the Pi it takes ~0.5–0.75 s per second of audio (ald: ~0.4–0.55).
+- On-the-fly synthesis is now left for a few cases only: `tts/prewarm.rs`
+  also pre-warms the 1,440 answers to «¿qué hora es?» (`time_phrases`, as
+  `get_time` says them), after greetings, interjections and routine replies.
+  If the catalogue changes midway, the pass is cut short and restarted, so
+  that the new replies do not wait behind the times.
+- `[tts] cache_max_mb` goes from 300 to 600 MB by default (the times take up
   ~150 MB).
 
-## 2026-11-18 — Segunda cámara (YI Home por RTSP) y vista de cámara sin deformar
+## 2026-11-18 — Second camera (YI Home over RTSP) and undistorted camera view
 
-- `bmo-camera-yi.service` + `scripts/bmo_camera_recorder_rtsp.sh`: graba la
-  YI Home (yi-hack, `ch0_0.h264`, 1080p a 20 fps + AAC) en `data/live_yi/`,
-  `data/recordings_yi/` (72 h) y el relay UDP 5601, sin recodificar el
-  vídeo. Se instala con `install-units.sh --with camera-yi`;
-  `bmo-services.sh` lo incluye si está instalado.
-- El audio de la Yi se recodifica (AAC 48k): algún paquete AAC malformado de
-  la cámara tumbaba en silencio la salida HLS del `tee` y el directo se
-  quedaba congelado mientras seguían los MP4. Además, un vigilante reinicia
-  ffmpeg si `index.m3u8` no cambia en 30 s (`BMO_LIVE_STALL_SECONDS`).
-- Los avisos de gato por Telegram terminan con el enlace al directo de la
-  cámara que lo vio («📺 Verla en directo: …/live?camera=cam2»), si
-  `BMO_PUBLIC_URL` tiene la dirección pública de la web (Tailscale Serve).
-- `src/cameras.rs`: cámaras extra numeradas del 2 al 9 por variables de
-  entorno (`BMO_CAMERA<N>_ENABLED`, `_NAME`, `_UDP_PORT`, carpetas,
-  `_VISION`). Sin ellas, todo queda como antes.
-- Visión: un detector por cámara, cada una con su catálogo de eventos; con
-  varias cámaras, la alerta de Telegram dice en cuál se vio el gato.
-- La vista previa ya no sale aplastada: el detector sigue recibiendo
-  640×640, pero el MJPEG y las fotos de alerta usan una rama aparte con la
-  proporción real (CSI 640×480, Yi 640×360).
-- Web: `/live` y `/review` con selector de cámara (`web/cameras.js`,
-  `?camera=cam2`); `/directo-yi` lleva al directo de la Yi. API nueva:
+- `bmo-camera-yi.service` + `scripts/bmo_camera_recorder_rtsp.sh`: records
+  the YI Home (yi-hack, `ch0_0.h264`, 1080p at 20 fps + AAC) into
+  `data/live_yi/`, `data/recordings_yi/` (72 h) and the UDP relay 5601,
+  without re-encoding the video. It is installed with
+  `install-units.sh --with camera-yi`; `bmo-services.sh` includes it if it is
+  installed.
+- The Yi's audio is re-encoded (AAC 48k): some malformed AAC packet from the
+  camera was silently bringing down the HLS output of the `tee`, and the live
+  view froze while the MP4s kept going. In addition, a watchdog restarts
+  ffmpeg if `index.m3u8` does not change in 30 s (`BMO_LIVE_STALL_SECONDS`).
+- Telegram cat alerts end with the link to the live view of the camera that
+  saw it («📺 Verla en directo: …/live?camera=cam2»), if `BMO_PUBLIC_URL`
+  holds the public address of the web (Tailscale Serve).
+- `src/cameras.rs`: extra cameras numbered 2 to 9 through environment
+  variables (`BMO_CAMERA<N>_ENABLED`, `_NAME`, `_UDP_PORT`, folders,
+  `_VISION`). Without them, everything stays as before.
+- Vision: one detector per camera, each with its own event catalogue; with
+  several cameras, the Telegram alert says which one saw the cat.
+- The preview no longer comes out squashed: the detector still receives
+  640×640, but the MJPEG and the alert photos use a separate branch with the
+  real aspect ratio (CSI 640×480, Yi 640×360).
+- Web: `/live` and `/review` with a camera selector (`web/cameras.js`,
+  `?camera=cam2`); `/directo-yi` leads to the Yi's live view. New API:
   `/api/cameras`, `/api/cameras/{id}/live/…`, `/api/cameras/{id}/camera.mjpeg`
-  y `?camera=` en grabaciones y eventos.
-- Cara de la Pi: al deslizar a la izquierda, botones abajo con todas las
-  cámaras; tocar uno cambia de cámara y la última elegida se recuerda.
+  and `?camera=` on recordings and events.
+- Pi face: when swiping left, buttons along the bottom with all the cameras;
+  tapping one switches camera and the last one chosen is remembered.
 
-Probado en la Pi: la Yi graba (HLS de 2 s, MP4 por horas), el relay 5601
-llega a la visión, arrancan los dos detectores, `/api/cameras` lista
-«Principal» y «Yi», los MJPEG salen a 640×480 y 640×360 y la imagen de la Yi
-se ve sin deformar. La CSI sigue igual. Decodificar la Yi cuesta ~23 % de un
-núcleo. Sin probar todavía: una alerta real de gato en la Yi (la detección
-está en pausa en los ajustes) y el selector de cámaras tocando la pantalla.
+Tested on the Pi: the Yi records (2 s HLS, hourly MP4s), the 5601 relay
+reaches vision, both detectors start, `/api/cameras` lists «Principal» and
+«Yi», the MJPEGs come out at 640×480 and 640×360 and the Yi image looks
+undistorted. The CSI stays the same. Decoding the Yi costs ~23 % of one
+core. Not yet tested: a real cat alert on the Yi (detection is paused in the
+settings) and the camera selector by touching the screen.
 
-## 2026-11-17 — La carpeta del proyecto pasa a ser /home/bmo/bmo-assistant
+## 2026-11-17 — The project folder becomes /home/bmo/bmo-assistant
 
-- Movida `/home/bmo/bmo-ai` → `/home/bmo/bmo-assistant`, sin enlace.
-- `.env`: las 4 rutas absolutas (Whisper, LLM, `llama-cli`, HEF) pasan a
-  ser relativas al proyecto. Además se añaden `HAILO_BMO_BRIDGE`,
-  `FUNCTIONGEMMA_BIN` y `FUNCTIONGEMMA_MODEL`, porque el binario desplegado es
-  anterior a `src/paths.rs` y aún tiene compiladas las rutas viejas.
-- Corregidas las rutas guardadas en los entornos de Python (31 archivos de
-  `bin/`), las unidades (regeneradas con `install-units.sh`) y los tres
-  lanzadores del escritorio.
-- `CLAUDE.md` ya no menciona la ruta vieja.
+- Moved `/home/bmo/bmo-ai` → `/home/bmo/bmo-assistant`, without a link.
+- `.env`: the 4 absolute paths (Whisper, LLM, `llama-cli`, HEF) become
+  relative to the project. In addition, `HAILO_BMO_BRIDGE`,
+  `FUNCTIONGEMMA_BIN` and `FUNCTIONGEMMA_MODEL` are added, because the
+  deployed binary predates `src/paths.rs` and still has the old paths
+  compiled in.
+- Fixed the paths stored in the Python environments (31 files in `bin/`),
+  the units (regenerated with `install-units.sh`) and the three desktop
+  launchers.
+- `CLAUDE.md` no longer mentions the old path.
 
-Probado en la Pi: arrancan los cinco servicios, el TTS sintetiza, la web y
-la API responden y la cámara vuelve a generar el directo. En el log, el
-arranque ya usa las rutas relativas (`Loading Whisper model from
-models/ggml-small.bin`) y salen las marcas habituales (Hailo «ready»,
-Telegram, Vosk «ready»), sin errores. No queda ninguna referencia a
-`/home/bmo/bmo-ai` en unidades, `.env`, entornos ni lanzadores.
+Tested on the Pi: the five services start, TTS synthesizes, the web and the
+API respond and the camera generates the live view again. In the log, startup
+already uses the relative paths (`Loading Whisper model from
+models/ggml-small.bin`) and the usual markers appear (Hailo «ready»,
+Telegram, Vosk «ready»), with no errors. No reference to `/home/bmo/bmo-ai`
+is left in units, `.env`, environments or launchers.
 
-## 2026-11-17 — Documentación del código en inglés; el proyecto se llama bmo-assistant
+## 2026-11-17 — Code documentation in English; the project is called bmo-assistant
 
-- En inglés: `README.md`, `build-deps/README.md`, el README de las fuentes,
-  `scripts/train_bmo_voice/README.md` (antes `LEEME.md`), la plantilla de
-  Zigbee2MQTT, los comentarios de `config.toml` y la sección de `/tmp` de
-  `AGENTS.md`. Siguen en español el CHANGELOG, el TODO, `docs/`, los commits
-  y todo lo que BMO dice o enseña. La regla está en CLAUDE.md y AGENTS.md.
-- El README usa el nombre del repositorio, `bmo-assistant`, y lo clona en
-  `~/bmo-assistant`. El binario y los servicios siguen siendo `bmo-ai`.
-- `tts_server.py`: un `PIPER_MODEL`/`PIPER_BIN` relativo se resuelve desde la
-  carpeta del proyecto, como dice `.env.example` (antes, desde `scripts/`).
-  Con rutas absolutas, como la unidad de esta casa, no cambia nada: reiniciado
-  `bmo-tts`, mismo `voice_id` y sintetiza.
-- Al traducir el README del entrenamiento de voz: la voz desplegada es
-  `es_MX-ald-medium`, y un modelo nuevo se activa con `PIPER_MODEL` en `.env`.
+- In English: `README.md`, `build-deps/README.md`, the sources README,
+  `scripts/train_bmo_voice/README.md` (formerly `LEEME.md`), the Zigbee2MQTT
+  template, the comments in `config.toml` and the `/tmp` section of
+  `AGENTS.md`. The CHANGELOG, the TODO, `docs/`, the commits and everything
+  BMO says or shows stay in Spanish. The rule is in CLAUDE.md and AGENTS.md.
+- The README uses the repository name, `bmo-assistant`, and clones it into
+  `~/bmo-assistant`. The binary and the services are still `bmo-ai`.
+- `tts_server.py`: a relative `PIPER_MODEL`/`PIPER_BIN` is resolved from the
+  project folder, as `.env.example` says (before, from `scripts/`). With
+  absolute paths, like this house's unit, nothing changes: restarted
+  `bmo-tts`, same `voice_id` and it synthesizes.
+- While translating the voice-training README: the deployed voice is
+  `es_MX-ald-medium`, and a new model is activated with `PIPER_MODEL` in
+  `.env`.
 
-## 2026-11-17 — Licencia: MIT OR Apache-2.0
+## 2026-11-17 — License: MIT OR Apache-2.0
 
-- `LICENSE-MIT` y `LICENSE-APACHE` (texto oficial de apache.org); los cuatro
-  crates declaran `license = "MIT OR Apache-2.0"`.
-- README: sección «Licencia», con lo que no cubre (BMO es de Cartoon Network,
-  los modelos tienen sus propias licencias, la fuente Doto va con la OFL).
-- `crates/bmo-face-display/fonts/OFL.txt`: texto de la SIL Open Font License
-  1.1 de Doto, que la licencia exige distribuir junto a la fuente.
+- `LICENSE-MIT` and `LICENSE-APACHE` (official text from apache.org); the
+  four crates declare `license = "MIT OR Apache-2.0"`.
+- README: «Licencia» section, with what it does not cover (BMO belongs to
+  Cartoon Network, the models have their own licenses, the Doto font comes
+  with the OFL).
+- `crates/bmo-face-display/fonts/OFL.txt`: text of the SIL Open Font License
+  1.1 for Doto, which the license requires distributing along with the font.
 
-## 2026-11-17 — Instalable por otra persona
+## 2026-11-17 — Installable by someone else
 
-Primera fase para que el proyecto sirva en otra casa.
+First phase to make the project usable in another home.
 
-- **README.md** nuevo: qué es, hardware necesario y opcional, instalación
-  paso a paso y limitaciones actuales.
-- **Unidades systemd en el repo** (`deploy/systemd/`): `bmo-ai`, `bmo-tts`,
-  `bmo-camera` (+ drop-in de la cámara), `bmo-face`, `bmo-zigbee2mqtt` y
-  `hdmi-audio-sink`, como plantillas con `@BMO_DIR@`.
+- New **README.md**: what it is, required and optional hardware,
+  step-by-step installation and current limitations.
+- **systemd units in the repo** (`deploy/systemd/`): `bmo-ai`, `bmo-tts`,
+  `bmo-camera` (+ camera drop-in), `bmo-face`, `bmo-zigbee2mqtt` and
+  `hdmi-audio-sink`, as templates with `@BMO_DIR@`.
   `scripts/install-units.sh [--with camera,face,hdmi-sink,zigbee] [--dry-run]`
-  las instala en `~/.config/systemd/user/` y guarda las que cambia como
-  `.bak-<fecha>`. Respecto a las instaladas aquí solo cambian: `bmo-tts` y
-  `bmo-camera` leen `.env`, el micrófono de la cámara pasa a
-  `BMO_CAMERA_AUDIO_DEVICE` en `.env` (en la unidad, `default`) y `bmo-face`
-  usa `%t` en lugar de `/run/user/1000`.
-- **Rutas relativas a la carpeta del proyecto**: las rutas por defecto de
-  Whisper, llama-cli, el puente y el HEF de Hailo y FunctionGemma están en
-  `src/paths.rs`, y ya no hay `/home/bmo/bmo-ai` compilado. El HEF por
-  defecto pasa a ser el FC-v1, el de producción. También `tts_server.py`,
-  el grabador de la cámara (giro por defecto 0; aquí se mantiene 180 por
-  `.env`), `[llm] model_path` y el lanzador de la cara.
-- **Compilación cruzada en el repo**: `deploy/cross/build.sh [bmo-ai|face|wasm]
-  [--deploy usuario@host:dir]` (Podman o Docker) sustituye a los `.xbuild*.sh`
-  del arch y a `cross-compile.sh`.
-- **`.env.example`** con todas las variables (sustituye a `secrets.env.example`,
-  que nadie cargaba), **`scripts/requirements-tts.txt`** y
-  **`scripts/download-models.sh`** (Whisper, Piper y su voz, Qwen 3B,
-  FunctionGemma, Vosk). La voz `es_MX-ald` va fijada a la versión `v1.0.0` de
-  `rhasspy/piper-voices`: la actual de `main` no funciona con Piper 1.2.0.
-- Fuera de git (siguen en disco): `data/comandos.json.bak-*` y
-  `data/config.*-test.toml`. La configuración de Zigbee2MQTT pasa a ser una
-  plantilla en `deploy/zigbee2mqtt/`. Retirado `scripts/start-services.sh`
-  (arranque sin systemd, duplicaba las unidades).
+  installs them in `~/.config/systemd/user/` and keeps the ones it changes as
+  `.bak-<date>`. Compared with the ones installed here, only these change:
+  `bmo-tts` and `bmo-camera` read `.env`, the camera's microphone becomes
+  `BMO_CAMERA_AUDIO_DEVICE` in `.env` (in the unit, `default`) and `bmo-face`
+  uses `%t` instead of `/run/user/1000`.
+- **Paths relative to the project folder**: the default paths of Whisper,
+  llama-cli, the bridge and the Hailo HEF, and FunctionGemma are in
+  `src/paths.rs`, and there is no longer a compiled-in `/home/bmo/bmo-ai`.
+  The default HEF becomes FC-v1, the production one. Also `tts_server.py`,
+  the camera recorder (default rotation 0; here 180 is kept through `.env`),
+  `[llm] model_path` and the face launcher.
+- **Cross-compilation in the repo**: `deploy/cross/build.sh [bmo-ai|face|wasm]
+  [--deploy user@host:dir]` (Podman or Docker) replaces the `.xbuild*.sh`
+  scripts on the arch machine and `cross-compile.sh`.
+- **`.env.example`** with all the variables (replaces `secrets.env.example`,
+  which nobody loaded), **`scripts/requirements-tts.txt`** and
+  **`scripts/download-models.sh`** (Whisper, Piper and its voice, Qwen 3B,
+  FunctionGemma, Vosk). The `es_MX-ald` voice is pinned to version `v1.0.0`
+  of `rhasspy/piper-voices`: the current one on `main` does not work with
+  Piper 1.2.0.
+- Out of git (still on disk): `data/comandos.json.bak-*` and
+  `data/config.*-test.toml`. The Zigbee2MQTT configuration becomes a template
+  in `deploy/zigbee2mqtt/`. Removed `scripts/start-services.sh` (start
+  without systemd, it duplicated the units).
 
-Probado: las unidades generadas solo difieren de las instaladas en lo
-previsto (comparando directivas); `download-models.sh` en una carpeta vacía
-descarga Piper, la voz y Vosk, y `tts_server.py` arrancado desde ahí sin
-variables de entorno sintetiza (200, 81 KB); `deploy/cross/build.sh` compila
-`bmo-ai` con `llama,hailo-vision,hailo-llm` en el arch.
+Tested: the generated units differ from the installed ones only in what was
+expected (comparing directives); `download-models.sh` in an empty folder
+downloads Piper, the voice and Vosk, and `tts_server.py` started from there
+without environment variables synthesizes (200, 81 KB);
+`deploy/cross/build.sh` builds `bmo-ai` with `llama,hailo-vision,hailo-llm`
+on the arch machine.
 
-Instalado en la Pi con `install-units.sh --with camera,face,hdmi-sink,zigbee`
-(copias `.bak-2026-11-17-231950`). El micrófono de la cámara de esta casa va
-en un drop-in local fuera del repo (`bmo-camera.service.d/local.conf`).
-Comparando lo que systemd ve antes y después (`systemctl show`), la
-configuración efectiva de todas las unidades es idéntica salvo que `bmo-tts`
-lee `.env`, que no tiene ninguna de sus variables. Solo se reinició
-`bmo-tts`: mismo `voice_id` (la caché de frases sigue valiendo) y sintetiza
-igual; el resto sigue en marcha sin reiniciar.
+Installed on the Pi with
+`install-units.sh --with camera,face,hdmi-sink,zigbee` (copies
+`.bak-2026-11-17-231950`). The camera microphone for this house goes in a
+local drop-in outside the repo (`bmo-camera.service.d/local.conf`). Comparing
+what systemd sees before and after (`systemctl show`), the effective
+configuration of all the units is identical except that `bmo-tts` reads
+`.env`, which has none of its variables. Only `bmo-tts` was restarted: same
+`voice_id` (the phrase cache is still valid) and it synthesizes the same; the
+rest keep running without a restart.
 
-## 2026-11-17 — IDs de Telegram fuera del código
+## 2026-11-17 — Telegram IDs out of the code
 
-Preparación para subir el repositorio a GitHub.
+Preparation for pushing the repository to GitHub.
 
-- **Telegram:** los IDs de usuario permitidos y los chats que reciben los
-  avisos de gatos ya no están en `src/telegram/access.rs`. Se leen de
-  `.env`: `BMO_TELEGRAM_ALLOWED_USERS` y `BMO_TELEGRAM_ALERT_CHATS` (listas
-  separadas por comas). Si faltan, el bot no deja pasar a nadie, no manda
-  avisos y lo dice en el log al arrancar.
-- **Historial:** reescrito con `git filter-repo` para quitar el token del
-  bot, los IDs de Telegram, la IP de la Pi, el nombre del tailnet, las
-  direcciones IEEE de Zigbee y el código postal. El autor de los commits
-  pasa a ser el correo noreply de GitHub.
+- **Telegram:** the allowed user IDs and the chats that receive cat alerts
+  are no longer in `src/telegram/access.rs`. They are read from `.env`:
+  `BMO_TELEGRAM_ALLOWED_USERS` and `BMO_TELEGRAM_ALERT_CHATS`
+  (comma-separated lists). If they are missing, the bot lets nobody in, sends
+  no alerts and says so in the log at startup.
+- **History:** rewritten with `git filter-repo` to remove the bot token, the
+  Telegram IDs, the Pi's IP, the tailnet name, the Zigbee IEEE addresses and
+  the postal code. The commit author becomes the GitHub noreply email.
 
-## 2026-11-17 — Rutinas: «Volumen de BMO»
+## 2026-11-17 — Routines: «Volumen de BMO»
 
-Como la acción «Regular el volumen» de Alexa.
+Like Alexa's «Regular el volumen» action.
 
-- **/rutinas:** en «Añadir» hay una opción nueva, «Volumen de BMO». Abre una
-  pantalla con un deslizador (de 0 a 100 %, empieza en el volumen actual) y
-  «Siguiente». En la rutina se ve como «Volumen de BMO · Al 20 %». Solo
-  puede haber una por rutina.
-- **Datos:** la acción se guarda como `{"volume": 20}` en `comandos.json`
-  (`SceneAction.volume`); los catálogos antiguos se leen igual.
-- **Al ejecutarse** (por voz, por horario, por un dispositivo o con
-  «Ejecutar ahora») cambia el volumen del altavoz de la Pi antes que las
-  luces y enchufes, así que lo que diga la rutina ya suena con el volumen
-  nuevo. Si falla, BMO dice «No he podido cambiar el volumen» y el resto de
-  la rutina se hace igual.
+- **/rutinas:** under «Añadir» there is a new option, «Volumen de BMO». It
+  opens a screen with a slider (from 0 to 100 %, starting at the current
+  volume) and «Siguiente». In the routine it shows as «Volumen de BMO · Al
+  20 %». There can be only one per routine.
+- **Data:** the action is stored as `{"volume": 20}` in `comandos.json`
+  (`SceneAction.volume`); old catalogues are read the same way.
+- **When it runs** (by voice, by schedule, by a device or with «Ejecutar
+  ahora») it changes the volume of the Pi's speaker before the lights and
+  plugs, so whatever the routine says already sounds at the new volume. If it
+  fails, BMO says «No he podido cambiar el volumen» and the rest of the
+  routine is done anyway.
 
-Probado en la Pi: una rutina temporal con volumen 37 % lo cambió de 18 % a
-37 % con «Ejecutar» (después se dejó en 18 % y se borró la rutina). Falta
-probar la pantalla nueva desde el móvil.
+Tested on the Pi: a temporary routine with volume 37 % changed it from 18 %
+to 37 % with «Ejecutar» (afterwards it was left at 18 % and the routine was
+deleted). The new screen still needs testing from the phone.
 
-## 2026-11-17 — Doble toque en la cara para apagar la pantalla
+## 2026-11-17 — Double tap on the face to turn the screen off
 
-- Un **doble toque** en la cara de BMO apaga la pantalla (la salida HDMI,
-  igual que el modo noche) a cualquier hora. Un toque la vuelve a encender,
-  y también se enciende cuando BMO empieza a hacer algo (le hablan, habla).
-- Para distinguirlo, un toque simple sigue haciendo parpadear a BMO al
-  momento, pero espera 400 ms antes de ponerle a escuchar. El doble toque
-  también vale en los ojos o la boca: el primer toque hace su gesto al
-  instante (guiño, boca apretada) y el segundo apaga la pantalla.
-- Si el primer toque ya le había puesto a escuchar, la pantalla se queda
-  apagada igualmente: solo la enciende algo nuevo de BMO, no lo que ya
-  estaba haciendo.
+- A **double tap** on BMO's face turns the screen off (the HDMI output, same
+  as night mode) at any time. One tap turns it back on, and it also turns on
+  when BMO starts doing something (it is spoken to, it speaks).
+- To tell them apart, a single tap still makes BMO blink right away, but
+  waits 400 ms before making it listen. The double tap also works on the eyes
+  or the mouth: the first tap does its gesture instantly (wink, pressed
+  mouth) and the second turns the screen off.
+- If the first tap had already made it listen, the screen stays off anyway:
+  only something new from BMO turns it on, not what it was already doing.
 
-Probado en la Pi: el doble toque apaga la pantalla (también con BMO
-escuchando) y un toque la enciende.
+Tested on the Pi: the double tap turns the screen off (also with BMO
+listening) and one tap turns it on.
 
-## 2026-11-17 — Reloj con fuente de matriz de puntos y animación de encendido
+## 2026-11-17 — Clock with dot-matrix font and power-on animation
 
-- El reloj y el tiempo (deslizar hacia arriba) usan ahora **Doto**, una
-  fuente de matriz de puntos (OFL 1.1) que va incrustada en el binario
-  (`crates/bmo-face-display/fonts/`), así que no depende de ninguna ruta en
-  la Pi. Se dibuja con los puntos redondos (`ROND` 100).
-- **Animación de encendido**, como un panel de LEDs: mientras la hoja se
-  desliza, todo se ve como puntos apagados, muy tenues. Al abrirse, los
-  dígitos de la hora se encienden uno a uno (45 ms entre uno y otro) y sus
-  puntos crecen con un pequeño rebote (el eje de grosor de Doto es el
-  tamaño del punto). Después se encienden la fecha y el tiempo, letra a
-  letra. Todo tarda algo más de medio segundo. Si el tiempo llega tarde, se enciende
-  cuando llega.
-- El reloj se queda 10 s abierto (antes 6), o hasta que lo bajas o lo
-  tocas.
-- Los dos puntos de la hora parpadean cada segundo mientras el reloj está
-  abierto. Solo se repinta en cada parpadeo, no en cada fotograma.
-- `Text` admite fuentes variables (`draw_char` con grosor). La caché de
-  glifos guarda el grosor redondeado de 10 en 10.
+- The clock and the weather (swipe up) now use **Doto**, a dot-matrix font
+  (OFL 1.1) embedded in the binary (`crates/bmo-face-display/fonts/`), so it
+  does not depend on any path on the Pi. It is drawn with round dots (`ROND`
+  100).
+- **Power-on animation**, like an LED panel: while the sheet slides in,
+  everything looks like switched-off dots, very dim. When it opens, the
+  digits of the time light up one by one (45 ms apart) and their dots grow
+  with a small bounce (Doto's weight axis is the dot size). Then the date and
+  the weather light up, letter by letter. It all takes a little over half a
+  second. If the weather arrives late, it lights up when it arrives.
+- The clock stays open for 10 s (before, 6), or until you swipe it down or
+  touch it.
+- The colon of the time blinks every second while the clock is open. It is
+  only repainted on each blink, not on every frame.
+- `Text` supports variable fonts (`draw_char` with weight). The glyph cache
+  stores the weight rounded to steps of 10.
 
-Probado: tests y un GIF de la animación generado con el código real.
-Desplegado en la Pi; falta verlo con el dedo.
+Tested: tests and a GIF of the animation generated with the real code.
+Deployed on the Pi; still to be seen with a finger.
 
-## 2026-11-17 — Brillo de la pantalla de BMO y apagado real por la noche
+## 2026-11-17 — BMO screen brightness and a real night-time power-off
 
-La pantalla HDMI de la Pi (Mediatrix MPI7002, 7") no deja regular su
-brillo: no aparece en `/sys/class/backlight` y no responde a DDC/CI (el bus
-DDC funciona, porque se lee el EDID, pero las peticiones de brillo vuelven
-vacías). Lo que sí funciona es apagar la salida desde el compositor:
-`wlopm --off HDMI-A-1` (hace falta `WAYLAND_DISPLAY=wayland-0`; por SSH no
-está puesta, por eso antes no salía).
+The Pi's HDMI screen (Mediatrix MPI7002, 7") does not allow its brightness
+to be adjusted: it does not appear in `/sys/class/backlight` and does not
+respond to DDC/CI (the DDC bus works, since the EDID is read, but brightness
+requests come back empty). What does work is turning the output off from the
+compositor: `wlopm --off HDMI-A-1` (it needs `WAYLAND_DISPLAY=wayland-0`; it
+is not set over SSH, which is why it did not work before).
 
-- **Brillo:** ajuste nuevo `face_brightness_percent` (10–100 %, por
-  defecto 100). La cara oscurece sus propios píxeles al copiarlos a la
-  pantalla. La luz de fondo sigue igual, así que el negro no queda más
-  negro, pero baja la luz que da la pantalla. Se cambia con el deslizador
-  «Brillo» del panel rápido (bajo «Volumen»: se ve el cambio mientras se
-  mueve y se guarda al soltar) o en `/ajustes` → «Pantalla de BMO».
-- **Apagado de verdad:** en el modo noche, «Apagar la pantalla» ya no
-  pinta la pantalla de negro: apaga la salida HDMI con `wlopm`
-  (`crates/bmo-face-display/src/power.rs`, en su propio hilo y en orden).
-  Un toque, o BMO hablando, la vuelve a encender. Al arrancar la cara la
-  enciende siempre, por si el proceso murió con ella apagada. Variables:
-  `BMO_FACE_WLOPM` y `BMO_FACE_OUTPUT` (por defecto `*`).
+- **Brightness:** new setting `face_brightness_percent` (10–100 %, default
+  100). The face dims its own pixels when copying them to the screen. The
+  backlight stays the same, so black does not get any blacker, but the light
+  the screen gives off goes down. It is changed with the «Brillo» slider of
+  the quick panel (under «Volumen»: the change is visible while moving it and
+  is saved on release) or in `/ajustes` → «Pantalla de BMO».
+- **Real power-off:** in night mode, «Apagar la pantalla» no longer paints
+  the screen black: it turns off the HDMI output with `wlopm`
+  (`crates/bmo-face-display/src/power.rs`, in its own thread and in order).
+  A tap, or BMO speaking, turns it back on. At startup the face always turns
+  it on, in case the process died while it was off. Variables:
+  `BMO_FACE_WLOPM` and `BMO_FACE_OUTPUT` (default `*`).
 
-## 2026-11-15 — Volumen del sistema desde la pantalla de BMO (rama `feature/cara-rust`)
+## 2026-11-15 — System volume from BMO's screen (branch `feature/cara-rust`)
 
-Hasta ahora no había forma de cambiar el volumen desde la pantalla de BMO.
+Until now there was no way to change the volume from BMO's screen.
 
-- **Panel rápido** (deslizar hacia abajo): deslizador «Volumen» bajo los
-  interruptores de «Ajustes». Sigue al dedo, o se puede tocar en un punto
-  concreto, y se aplica al levantarlo. Si no se puede leer el volumen, el
-  deslizador no aparece.
-- **Web:** en `/ajustes`, sección «Voz», el mismo deslizador a todo el
-  ancho (con el porcentaje encima), para cambiarlo desde el móvil.
-- **Servidor:** `GET`/`PUT /api/volume` (`src/volume.rs`). Lee y cambia
-  con `wpctl` la salida por defecto de PipeWire (el HDMI, por donde habla
-  BMO), entre 0 y 100 %. Al subirlo quita el silencio.
-- Al soltar el deslizador (en la pantalla o en la web) suena el «tilín» de
-  confirmación con el volumen nuevo (`PUT /api/volume` con
-  `"preview": true`). Suena siempre, aunque el ajuste «Sonido de
-  confirmación» esté apagado. Se salta si BMO está hablando, y la cara no
-  se mueve.
+- **Quick panel** (swipe down): «Volumen» slider under the «Ajustes»
+  switches. It follows the finger, or you can tap a specific point, and it is
+  applied on release. If the volume cannot be read, the slider does not
+  appear.
+- **Web:** in `/ajustes`, «Voz» section, the same slider at full width (with
+  the percentage above it), to change it from the phone.
+- **Server:** `GET`/`PUT /api/volume` (`src/volume.rs`). It reads and changes
+  with `wpctl` the PipeWire default output (the HDMI, which BMO speaks
+  through), between 0 and 100 %. Raising it unmutes.
+- When the slider is released (on the screen or on the web) the «tilín»
+  confirmation chime sounds at the new volume (`PUT /api/volume` with
+  `"preview": true`). It always sounds, even if the «Sonido de confirmación»
+  setting is off. It is skipped if BMO is speaking, and the face does not
+  move.
 
-Probado: tests del deslizador y de cómo se lee `wpctl`, imagen renderizada
-del panel y de `/ajustes` en el móvil, y la API en la Pi sin cambiar el
-volumen. Falta probarlo con el dedo y oír el «tilín» (no se probó de noche).
+Tested: tests of the slider and of how `wpctl` is read, a rendered image of
+the panel and of `/ajustes` on the phone, and the API on the Pi without
+changing the volume. Still to test with a finger and hearing the «tilín» (it
+was not tested at night).
 
-## 2026-11-14 — Toques en los ojos y en la boca de BMO (rama `feature/cara-rust`)
+## 2026-11-14 — Taps on BMO's eyes and mouth (branch `feature/cara-rust`)
 
-Con el estilo de Hora de Aventuras y en la biblioteca compartida
-(`Face::poke`), así que funciona igual en la pantalla de la Pi y en la web:
+In the Adventure Time style and in the shared library (`Face::poke`), so it
+works the same on the Pi's screen and on the web:
 
-- **Tocar un ojo:** guiña solo ese ojo («>» el izquierdo, «<» el derecho)
-  y pone cara molesta: cejas cruzadas, el otro ojo entornado, boca torcida
-  y la cabeza un poco ladeada. Dura 1,1 s.
-- **Tocar la boca:** aprieta la boca con fuerza. Cierra los dos ojos
-  («> <»), cruza las cejas y deja los labios en una línea ondulada. Dura
-  1,3 s.
-- No hace caso de los toques mientras habla, duerme o está sin conexión.
-- En la Pi, tocar el resto de la cara sigue sirviendo para hablarle. En la
-  web, el doble toque sigue abriendo el chat.
-- `web/bmo-face.wasm` recompilado (función nueva `bmo_poke`).
+- **Tap an eye:** winks only that eye («>» the left, «<» the right) and puts
+  on an annoyed face: crossed eyebrows, the other eye half-closed, a crooked
+  mouth and the head slightly tilted. It lasts 1.1 s.
+- **Tap the mouth:** squeezes the mouth tight. It closes both eyes («> <»),
+  crosses the eyebrows and leaves the lips in a wavy line. It lasts 1.3 s.
+- It ignores taps while it speaks, sleeps or is offline.
+- On the Pi, tapping the rest of the face still works to talk to it. On the
+  web, the double tap still opens the chat.
+- `web/bmo-face.wasm` recompiled (new function `bmo_poke`).
 
-Probado: tests del modelo (solo se cierra el ojo tocado; con la boca, dos
-ojos cerrados y labios apretados; nada mientras habla), imágenes renderizadas
-de la Pi y la página web de prueba. Falta probarlo con el dedo.
+Tested: model tests (only the tapped eye closes; with the mouth, two closed
+eyes and pressed lips; nothing while it speaks), rendered images of the Pi
+and of the test web page. Still to test with a finger.
 
-## 2026-11-14 — «Ir al vídeo» salta al momento del gato (rama `feature/cara-rust`)
+## 2026-11-14 — «Ir al vídeo» jumps to the moment of the cat (branch `feature/cara-rust`)
 
-Antes «Ir al vídeo» abría el bloque de una hora desde el principio. Ahora
-empieza unos 2 s antes de que aparezca el gato.
+Before, «Ir al vídeo» opened the one-hour block from the start. Now it
+starts about 2 s before the cat appears.
 
-- **Servidor:** `/api/cat-events` devuelve `recording_offsets`, los
-  segundos dentro del bloque en los que aparece cada evento
-  (`seconds_into`).
-- **Página `/review`:** el botón lleva `data-offset`. Al cargar los
-  metadatos del vídeo, el reproductor salta a ese punto menos 2 s
-  (`LEAD_SECONDS`). El servidor ya admitía saltos (`Range`, respuesta 206).
-- **Calibrado (`ARCHIVE_LAG_SECONDS = 4`):**
-  - La grabadora pone nombre a cada MP4 al abrirlo, con fotogramas ya en
-    cola en ffmpeg, así que el vídeo va unos segundos por detrás del
-    nombre. Además, el detector confirma al gato cuando ya está en el
-    plano.
-  - Medido con fotogramas de cinco eventos: el gato aparecía 2–6,5 s
-    después del cálculo directo (mediana 4,5 s).
-  - Con la corrección, la reproducción empieza 0–4,5 s antes del gato,
-    unos 2,5 s lo normal.
+- **Server:** `/api/cat-events` returns `recording_offsets`, the seconds
+  within the block at which each event appears (`seconds_into`).
+- **`/review` page:** the button carries `data-offset`. When the video
+  metadata loads, the player jumps to that point minus 2 s (`LEAD_SECONDS`).
+  The server already supported seeking (`Range`, 206 response).
+- **Calibration (`ARCHIVE_LAG_SECONDS = 4`):**
+  - The recorder names each MP4 when it opens it, with frames already queued
+    in ffmpeg, so the video runs a few seconds behind the name. In addition,
+    the detector confirms the cat once it is already in the shot.
+  - Measured with frames from five events: the cat appeared 2–6.5 s after the
+    direct calculation (median 4.5 s).
+  - With the correction, playback starts 0–4.5 s before the cat, about 2.5 s
+    typically.
 
-**Probado en la Pi:** Firefox contra el servidor real. Pulsando «Ir al
-vídeo» el reproductor se coloca en el segundo 3488,3 de un bloque de
-3599,5 s, 2 s antes del punto calibrado (3490,3).
+**Tested on the Pi:** Firefox against the real server. Pressing «Ir al
+vídeo», the player is placed at second 3488.3 of a 3599.5 s block, 2 s before
+the calibrated point (3490.3).
 
-Si un día se cambia la grabadora (`scripts/bmo_camera_recorder.sh`), hay que
-volver a medir el desfase.
+If the recorder (`scripts/bmo_camera_recorder.sh`) is ever changed, the lag
+must be measured again.
 
-## 2026-11-14 — La web usa la misma cara en Rust (WebAssembly) y el menú cambia de icono (rama `feature/cara-rust`)
+## 2026-11-14 — The web uses the same face in Rust (WebAssembly) and the menu changes icon (branch `feature/cara-rust`)
 
-### Cara en la web
-La página principal ya no calcula la cara en JavaScript. Usa la misma
-biblioteca `bmo-face` que la pantalla de la Pi, compilada a WebAssembly.
-Cambias la cara en un sitio y cambia en los dos.
+### Face on the web
+The main page no longer computes the face in JavaScript. It uses the same
+`bmo-face` library as the Pi's screen, compiled to WebAssembly. You change
+the face in one place and it changes in both.
 
-- **`crates/bmo-face-wasm`:** interfaz mínima hecha a mano, sin
-  wasm-bindgen ni herramientas extra. Entran números y sale la escena en
-  JSON por la memoria lineal. Ocupa ~80 KB y se sirve como
+- **`crates/bmo-face-wasm`:** minimal hand-written interface, with no
+  wasm-bindgen or extra tools. Numbers go in and the scene comes out as JSON
+  through linear memory. It takes ~80 KB and is served as
   `web/bmo-face.wasm`.
-- **`web/face.js`:** solo carga el WASM, le pasa los eventos y pinta cada
-  escena en el SVG reutilizando los elementos. La API es la misma
-  (`setState`, `speak`, `demo`) y añade `react`, `setSleeping` y
+- **`web/face.js`:** it only loads the WASM, passes it the events and paints
+  each scene into the SVG, reusing the elements. The API is the same
+  (`setState`, `speak`, `demo`) and adds `react`, `setSleeping` and
   `subtitle`.
-- **La web gana:**
-  - Subtítulos: los eventos `speak_audio` del móvil llevan ahora el texto
-    de cada frase, y también se muestran los `heard`.
-  - Reacciones: tocar un ojo para que se queje y arrastrar a la derecha
-    para que se ponga contento.
-- **El primer fotograma** se pinta en cuanto carga el WASM, sin esperar al
-  siguiente refresco de pantalla.
-- **Paridad:** la cara JS original queda congelada en
-  `crates/bmo-face/tests/golden/face-legacy.js` y los tests siguen
-  comparando contra ella.
+- **The web gains:**
+  - Subtitles: the phone's `speak_audio` events now carry the text of each
+    sentence, and `heard` events are also shown.
+  - Reactions: tap an eye to make it complain and drag right to make it
+    happy.
+- **The first frame** is painted as soon as the WASM loads, without waiting
+  for the next screen refresh.
+- **Parity:** the original JS face stays frozen in
+  `crates/bmo-face/tests/golden/face-legacy.js` and the tests still compare
+  against it.
 
-### Menú
-- El botón del menú pasa a ser una hamburguesa (☰).
-- La cara de BMO es ahora el icono de «Chat» en el menú y sigue siendo el
-  logo de la cabecera.
-- «Ajustes» se describe como «Gatos, avisos y pantalla».
+### Menu
+- The menu button becomes a hamburger (☰).
+- BMO's face is now the «Chat» icon in the menu and is still the header
+  logo.
+- «Ajustes» is described as «Gatos, avisos y pantalla».
 
-### Probado
-- Node: exportaciones del WASM, escena válida y memoria alineada.
-- Firefox en la Pi:
-  - La página real pinta la cara sin errores.
-  - Una página de prueba muestra reposo, hablando con subtítulo, contento
-    y pensando, en tamaño escritorio y móvil.
-  - El menú abierto con la cara en «Chat».
-- Un cliente web recibe el texto de cada frase en `speak_audio`.
+### Tested
+- Node: WASM exports, valid scene and aligned memory.
+- Firefox on the Pi:
+  - The real page paints the face without errors.
+  - A test page shows idle, speaking with a subtitle, happy and thinking, at
+    desktop and phone size.
+  - The open menu with the face on «Chat».
+- A web client receives the text of each sentence in `speak_audio`.
 
-Falta probarlo en tu móvil. El modo captura de Firefox no ejecuta
-`requestAnimationFrame`, así que la animación continua solo se ha visto en
-la página de prueba, que la simula con temporizadores.
+Still to test on your phone. Firefox's capture mode does not run
+`requestAnimationFrame`, so continuous animation has only been seen on the
+test page, which simulates it with timers.
 
-## 2026-11-14 — Pantallas que siguen al dedo y cámara arreglada (rama `feature/cara-rust`)
+## 2026-11-14 — Screens that follow the finger and camera fixed (branch `feature/cara-rust`)
 
-### Cámara
-Al deslizar a la izquierda se quedaba en «Conectando con la cámara…». Los
-fotogramas de la cámara son JPEG codificados en RGB (marcador Adobe), no
-en el YCbCr habitual, y zune-jpeg no sabe pasarlos directamente a RGBA.
-Fallaba cada fotograma y el error solo salía en modo debug.
+### Camera
+When swiping left it got stuck on «Conectando con la cámara…». The camera
+frames are JPEGs encoded in RGB (Adobe marker), not in the usual YCbCr, and
+zune-jpeg does not know how to convert them directly to RGBA. It failed on
+every frame and the error only appeared in debug mode.
 
-Ahora se decodifica a RGB y se añade el alfa a mano, y el fallo sale en el
-log como aviso. Comprobado con un fotograma real de la Pi (640×640). La
-foto de las alertas de gato usa la misma cámara, así que tenía el mismo
-problema.
+Now it decodes to RGB and adds the alpha by hand, and the failure shows up in
+the log as a warning. Checked with a real frame from the Pi (640×640). The
+cat alert photo uses the same camera, so it had the same problem.
 
-### Transiciones progresivas (`slide.rs`)
-El reloj, el panel y la cámara entran desde su borde siguiendo el dedo:
+### Progressive transitions (`slide.rs`)
+The clock, the panel and the camera enter from their edge following the
+finger:
 
-| Pantalla | Entra por | Se abre | Se cierra |
+| Screen | Enters from | Opens | Closes |
 |---|---|---|---|
-| Cámara | la derecha | arrastrando a la izquierda | arrastrando a la derecha |
-| Reloj | abajo | arrastrando hacia arriba | arrastrando hacia abajo |
-| Panel | arriba | arrastrando hacia abajo | arrastrando hacia arriba |
+| Camera | the right | dragging left | dragging right |
+| Clock | the bottom | dragging up | dragging down |
+| Panel | the top | dragging down | dragging up |
 
-- El eje del arrastre se fija al salir del círculo de tolerancia (30
-  unidades), así que un arrastre diagonal no cambia de pantalla a mitad.
-- Al soltar:
-  - Si se ve el **35 %** o más, termina de abrirse.
-  - Un gesto rápido (menos de 350 ms) basta con un **8 %**.
-  - Si no, vuelve atrás con una animación corta. Al cerrar, lo mismo a
-    la inversa.
-- Un toque o el tiempo de espera también la cierran deslizándola.
-- La caricia pasa a ser arrastrar **hacia la derecha** sobre la cara,
-  porque hacia la izquierda ahora sale la cámara.
-- El contenido de la pantalla se prepara en cuanto empieza el arrastre
-  (tiempo, panel, conexión a la cámara). Si se suelta antes de tiempo, se
-  descarta.
+- The drag axis is locked when leaving the tolerance circle (30 units), so a
+  diagonal drag does not switch screen midway.
+- On release:
+  - If **35 %** or more is shown, it finishes opening.
+  - A fast gesture (under 350 ms) needs only **8 %**.
+  - Otherwise it goes back with a short animation. When closing, the same in
+    reverse.
+- A tap or the timeout also closes it by sliding it away.
+- The pat becomes dragging **to the right** over the face, because to the
+  left now brings out the camera.
+- The screen's content is prepared as soon as the drag starts (time, panel,
+  camera connection). If it is released too early, it is discarded.
 
-Probado: tests del eje, el seguimiento, los umbrales y el gesto rápido, más
-imágenes a medio camino. Falta probarlo con el dedo.
+Tested: tests of the axis, the tracking, the thresholds and the fast
+gesture, plus mid-way images. Still to test with a finger.
 
-## 2026-11-14 — La pantalla de BMO: subtítulos, reacciones, reloj, panel, cámara, gatos y modo noche (rama `feature/cara-rust`)
+## 2026-11-14 — BMO's screen: subtitles, reactions, clock, panel, camera, cats and night mode (branch `feature/cara-rust`)
 
-Todo funciona en la cara nativa de la Pi (`bmo-face-display`).
+Everything works on the Pi's native face (`bmo-face-display`).
 
-| Gesto | Qué hace |
+| Gesture | What it does |
 |---|---|
-| Tocar | Escucha («tocar para hablar») |
-| Tocar un ojo | Se queja |
-| Caricia (trazo lento) | Se pone contento |
-| Deslizar arriba | Reloj y tiempo |
-| Deslizar abajo | Panel rápido |
-| Deslizar a la izquierda | Cámara en directo |
-| Mantener pulsado | Menú para ir al escritorio |
+| Tap | Listens («tocar para hablar») |
+| Tap an eye | Complains |
+| Pat (slow stroke) | Gets happy |
+| Swipe up | Clock and weather |
+| Swipe down | Quick panel |
+| Swipe left | Live camera |
+| Long press | Menu to go to the desktop |
 
-Un toque, o deslizar a la derecha, cierra lo que esté abierto.
+A tap, or swiping right, closes whatever is open.
 
-### Subtítulos
-- Mientras BMO habla, la frase sale abajo, en dos líneas como máximo, con
-  «…» si no cabe.
-- Al escucharte, muestra un momento lo que ha entendido Whisper.
-- El servidor añade `text` al evento `speak`
-  (`SpeechTimeline::to_spoken_event_json`) y publica `heard` tras la
-  transcripción.
+### Subtitles
+- While BMO speaks, the sentence appears at the bottom, in two lines at most,
+  with «…» if it does not fit.
+- When listening to you, it briefly shows what Whisper understood.
+- The server adds `text` to the `speak` event
+  (`SpeechTimeline::to_spoken_event_json`) and publishes `heard` after the
+  transcription.
 
-### Reacciones y modo dormido (`bmo-face`)
-- `Face::react`: molesto (1,2 s), contento (2,2 s) y sorprendido (4 s).
-- `Face::set_sleeping`: ojos cerrados y «z Z Z», sin parpadeos ni
-  miradas.
-- Viven en la biblioteca compartida, así que la web las tendrá en la fase 2.
+### Reactions and sleep mode (`bmo-face`)
+- `Face::react`: annoyed (1.2 s), happy (2.2 s) and surprised (4 s).
+- `Face::set_sleeping`: closed eyes and «z Z Z», no blinks or glances.
+- They live in the shared library, so the web will get them in phase 2.
 
-### Reloj y tiempo (deslizar arriba)
-- Hora grande, fecha en español y el tiempo de `[weather]`, durante 6 s.
-- Usa el nuevo `GET /api/weather` (`GetWeather::glance`), con la misma
-  caché de 10 min que la herramienta.
+### Clock and weather (swipe up)
+- Big time, date in Spanish and the weather from `[weather]`, for 6 s.
+- It uses the new `GET /api/weather` (`GetWeather::glance`), with the same
+  10-minute cache as the tool.
 
-### Panel rápido (deslizar abajo)
-- **Rutinas activas** del catálogo.
-- **Luces:** «Todas» y cada estancia con luces, con botones «Encender» y
-  «Apagar».
-- **Interruptores:** detectar gatos, avisos de gatos, «tilín» y subtítulos.
-- Rutinas y luces se mandan a BMO como órdenes de chat («Activa Buenas
-  noches», «Enciende las luces del pasillo»). Pasan por el mismo resolvedor
-  y se oyen por el altavoz, con el «tilín» o el aviso de problema. La
-  respuesta aparece abajo.
-- Los interruptores usan `PATCH /api/settings`.
-- Se cierra solo a los 15 s sin tocarlo.
+### Quick panel (swipe down)
+- **Active routines** from the catalogue.
+- **Lights:** «Todas» and each room with lights, with «Encender» and
+  «Apagar» buttons.
+- **Switches:** cat detection, cat alerts, «tilín» and subtitles.
+- Routines and lights are sent to BMO as chat orders («Activa Buenas
+  noches», «Enciende las luces del pasillo»). They go through the same
+  resolver and are heard through the speaker, with the «tilín» or the problem
+  notice. The reply appears at the bottom.
+- The switches use `PATCH /api/settings`.
+- It closes by itself after 15 s without being touched.
 
-### Gatos
-- Cuando la cámara detecta un gato (y los avisos están activos), BMO pone
-  cara de sorpresa y enseña la foto 6 s.
-- La foto se guarda en `AppState.last_cat_photo` y se sirve en
-  `GET /api/cat-photo`. La cara la recibe con un evento `cat`.
-- Deslizando a la izquierda, la cámara en directo (`/api/camera.mjpeg`,
-  decodificada con zune-jpeg a 8 fps como máximo). Al salir se corta.
+### Cats
+- When the camera detects a cat (and alerts are on), BMO puts on a surprised
+  face and shows the photo for 6 s.
+- The photo is stored in `AppState.last_cat_photo` and served at
+  `GET /api/cat-photo`. The face receives it with a `cat` event.
+- Swiping left, the live camera (`/api/camera.mjpeg`, decoded with zune-jpeg
+  at 8 fps at most). It is cut when leaving.
 
-### Modo noche
-Ajustes nuevos en `/ajustes` → «Pantalla de BMO», guardados en
+### Night mode
+New settings in `/ajustes` → «Pantalla de BMO», stored in
 `data/settings.json`:
-- `face_sleep`: por defecto de 23:30 a 7:30.
-- `face_screen_off_minutes`: por defecto 10.
+- `face_sleep`: by default from 23:30 to 7:30.
+- `face_screen_off_minutes`: by default 10.
 - `face_subtitles`.
 
-Comportamiento:
-- En esa franja BMO duerme y, pasados esos minutos, la pantalla se queda
-  en negro.
-- Un toque solo lo despierta 3 minutos, igual que si habla.
-- Los gatos no lo despiertan.
-- Cada cambio en los ajustes se avisa a la cara al momento (evento
-  `settings`).
+Behavior:
+- In that time window BMO sleeps and, after those minutes, the screen goes
+  black.
+- A tap wakes it only for 3 minutes, same as if it speaks.
+- Cats do not wake it.
+- Every change in the settings is notified to the face immediately
+  (`settings` event).
 
-### Memoria
-- Antes de este cambio la cara ocupaba unos 9 MB.
-- Con `fontdue` subía a 29 MB, porque procesaba de golpe los ~6 000 glifos
-  de DejaVu.
-- Con `ab_glyph`, que lee cada letra al usarla, más una caché: **~11 MB**.
+### Memory
+- Before this change the face took about 9 MB.
+- With `fontdue` it rose to 29 MB, because it processed the ~6,000 glyphs of
+  DejaVu all at once.
+- With `ab_glyph`, which reads each letter when it is used, plus a cache:
+  **~11 MB**.
 
-### Probado en la Pi
+### Tested on the Pi
 - `/api/weather` → «23° · Está parcialmente nuboso · máx 25° · mín 14°».
-- Subtítulos con «¿Qué tiempo hace hoy?» y «¿Qué hora es?».
-- Modo noche, con una franja que incluía la hora actual y apagado a 1 min:
-  dormido con «z», pantalla negra al minuto y despierto al restaurar la
-  franja de 23:30 a 7:30.
-- Las órdenes del panel las resuelve bien la prueba en seco.
-- Panel, reloj y reacciones se han comprobado con imágenes renderizadas
-  (test ignorado `preview_screens`).
+- Subtitles with «¿Qué tiempo hace hoy?» and «¿Qué hora es?».
+- Night mode, with a window that included the current time and power-off at
+  1 min: asleep with «z», black screen after a minute and awake when the
+  23:30 to 7:30 window was restored.
+- The panel's orders are resolved correctly by the dry run.
+- Panel, clock and reactions were checked with rendered images (ignored test
+  `preview_screens`).
 
-Falta: todo lo que requiere el dedo (gestos, panel, cámara) y un gato
-real. El menú de Telegram `/ajustes` aún no tiene los ajustes de la
-pantalla.
+Missing: everything that needs a finger (gestures, panel, camera) and a real
+cat. Telegram's `/ajustes` menu does not yet have the screen settings.
 
-## 2026-11-14 — Tocar la cara para hablar, Whisper 6× más rápido y mejor canal del micrófono (rama `feature/cara-rust`)
+## 2026-11-14 — Touch the face to talk, 6× faster Whisper and better microphone channel (branch `feature/cara-rust`)
 
-### Tocar para hablar
+### Touch to talk
 
-Con BMO en reposo, tocar su cara en la pantalla de la Pi hace que escuche por
-el ReSpeaker, como si hubiera oído «Bimo». Mientras no haya palabra de
-activación, es la única forma de hablarle por el micrófono de la Pi.
+With BMO idle, touching its face on the Pi's screen makes it listen through
+the ReSpeaker, as if it had heard «Bimo». While there is no wake word, this
+is the only way to talk to it through the Pi's microphone.
 
-Recorrido:
-1. La pantalla envía `{"action":"listen"}` por `/ws`.
-2. El servidor solo lo acepta si BMO está en reposo.
-3. `AppState.listen` (`ListenTrigger`) lo pasa al hilo de audio por un
-   canal de std.
-4. `AudioPipeline::listen_now` usa su propia detección
-   (`src/audio/touch.rs`), porque al tocar ya sabemos que vas a hablar:
-   - Mide el ruido de la sala en los primeros 200 ms. Si ya estás
-     hablando, el valor se limita para no tomar tu voz por ruido.
-   - Empieza a grabar cuando la voz supera claramente ese ruido (×3,
-     mínimo 0,015) durante 30 ms, y guarda los 500 ms anteriores.
-   - Termina tras 700 ms de silencio, o a los 8 s como máximo.
-   - Si en 6 s nadie habla, vuelve a reposo
+Flow:
+1. The screen sends `{"action":"listen"}` over `/ws`.
+2. The server only accepts it if BMO is idle.
+3. `AppState.listen` (`ListenTrigger`) passes it to the audio thread over a
+   std channel.
+4. `AudioPipeline::listen_now` uses its own detection
+   (`src/audio/touch.rs`), because on a touch we already know you are going
+   to speak:
+   - It measures the room noise during the first 200 ms. If you are already
+     talking, the value is capped so your voice is not mistaken for noise.
+   - It starts recording when the voice clearly exceeds that noise (×3,
+     minimum 0.015) for 30 ms, and keeps the previous 500 ms.
+   - It ends after 700 ms of silence, or at 8 s at most.
+   - If nobody speaks within 6 s, it goes back to idle
      (`AudioEvent::ListenCancelled`).
 
-El detector de voz general (umbral fijo 0,05 durante 100 ms) cortaba el
-principio de la frase o no la detectaba.
+The general voice detector (fixed threshold 0.05 for 100 ms) cut off the
+start of the sentence or did not detect it.
 
 ### Whisper
 
-La transcripción tardaba **15–17 s** en la Pi para cualquier frase corta,
-porque Whisper siempre procesa una ventana de 30 s. Para clips de menos de
-~28 s, ahora el codificador se ajusta a la duración real (`audio_ctx`).
+Transcription took **15–17 s** on the Pi for any short sentence, because
+Whisper always processes a 30 s window. For clips under ~28 s, the encoder
+is now sized to the real duration (`audio_ctx`).
 
-Medido con `ggml-small` en la Pi (`examples/stt_bench.rs`):
+Measured with `ggml-small` on the Pi (`examples/stt_bench.rs`):
 
-| Frase (voz de Piper) | Antes | Ahora | Texto |
+| Sentence (Piper voice) | Before | Now | Text |
 |---|---|---|---|
-| «Enciende la luz del salón, por favor» (3,4 s) | 15,3 s | 2,2–2,9 s | igual |
-| «¿Qué tiempo va a hacer mañana en Madrid?» (2,5 s) | 16,3 s | 2,0–2,7 s | igual |
+| «Enciende la luz del salón, por favor» (3.4 s) | 15.3 s | 2.2–2.9 s | same |
+| «¿Qué tiempo va a hacer mañana en Madrid?» (2.5 s) | 16.3 s | 2.0–2.7 s | same |
 
-Además:
-- Whisper se ejecuta en `spawn_blocking` y ya no bloquea un hilo de tokio.
-- Las transcripciones que solo son ruido («[música]», «[RISA]») cuentan como
-  «nada dicho» (`stt::strip_non_speech`). Antes BMO respondía a «[música]».
-- Las notas de voz cortas de Telegram también van más rápido.
+Also:
+- Whisper runs in `spawn_blocking` and no longer blocks a tokio thread.
+- Transcriptions that are only noise («[música]», «[RISA]») count as
+  "nothing said" (`stt::strip_non_speech`). Before, BMO answered «[música]».
+- Short Telegram voice notes are also faster.
 
-### Canal del micrófono
+### Microphone channel
 
-El ReSpeaker XVF3800 manda dos señales procesadas distintas, no izquierda y
-derecha, y antes se promediaban. Con tres frases reproducidas en la
-habitación:
+The ReSpeaker XVF3800 sends two different processed signals, not left and
+right, and they used to be averaged. With three sentences played in the
+room:
 
-| Señal | Resultado |
+| Signal | Result |
 |---|---|
-| Canal 1 (haz para reconocimiento) | «Enciende la luz del salón, por favor.» / «para todas las luces de la casa.» |
-| Canal 0 | «¿Qué siente la nuce del salón?» / «…las procesas de la casa.» |
-| Media | «¿Qué siente la luz del salón?» / «…las noces de la casa.» |
+| Channel 1 (ASR beam) | «Enciende la luz del salón, por favor.» / «para todas las luces de la casa.» |
+| Channel 0 | «¿Qué siente la nuce del salón?» / «…las procesas de la casa.» |
+| Average | «¿Qué siente la luz del salón?» / «…las noces de la casa.» |
 
-El canal 1 llega unas 3 veces más bajo y a tirones, así que la captura
-separa ahora dos señales (`capture::downmix`):
-- La **media** detecta la voz.
-- El **canal elegido** va a la palabra de activación y a Whisper.
+Channel 1 arrives about 3 times quieter and in bursts, so capture now
+separates two signals (`capture::downmix`):
+- The **average** detects voice.
+- The **chosen channel** goes to the wake word and to Whisper.
 
-Se configura con `[audio] capture_channel = 1`; sin esa línea todo usa la
-media, como antes.
+It is configured with `[audio] capture_channel = 1`; without that line
+everything uses the average, as before.
 
-### Probado en la Pi
+### Tested on the Pi
 
-Sin tocar la pantalla: envié la misma orden que manda la cara y reproduje
-frases sintetizadas por el altavoz HDMI.
-- La cara pasa por escucha → pensando → hablando.
+Without touching the screen: I sent the same command the face sends and
+played synthesized sentences through the HDMI speaker.
+- The face goes through listening → thinking → speaking.
 - «Apaga todas las luces de la casa» → «para todas las luces de la casa».
 - «Enciende la luz del salón, por favor» → «Siente la luz del salón, por
   favor».
-- Whisper tarda 2,5–5 s, según la carga de la Pi.
+- Whisper takes 2.5–5 s, depending on the Pi's load.
 
-Falta probarlo con voz humana real y el dedo en la pantalla. La voz de
-Piper a través del altavoz no es una buena referencia: limpia, también
-falla en frases cortas como «¿Qué hora es?».
+Still to test with a real human voice and a finger on the screen. Piper's
+voice through the speaker is not a good reference: even clean, it also
+fails on short sentences like «¿Qué hora es?».
 
-## 2026-11-14 — Cara de la Pi: responde al tacto y deja salir al escritorio (rama `feature/cara-rust`)
+## 2026-11-14 — Pi face: responds to touch and lets you exit to the desktop (branch `feature/cara-rust`)
 
-- **Tocar la cara:** BMO parpadea, como señal de que nota el toque.
-- **Mantener pulsado 2,5 s:** aparece un anillo de progreso y después un menú
-  con «Ir al escritorio» y «Cancelar». Se cierra solo a los 10 s.
-- **«Ir al escritorio»** cierra la cara limpiamente. El servicio pasa a
-  `Restart=on-failure`: tras una salida limpia se queda parado, pero si el
-  programa falla, o no puede abrir la ventana porque el escritorio aún no ha
-  arrancado, se reinicia como antes.
-- **Para volver:** icono «BMO · Cara» en el escritorio y en el menú de
-  aplicaciones (`deploy/desktop/`). Arranca `bmo-face.service`.
+- **Tap the face:** BMO blinks, as a sign that it notices the touch.
+- **Hold for 2.5 s:** a progress ring appears and then a menu with «Ir al
+  escritorio» and «Cancelar». It closes by itself after 10 s.
+- **«Ir al escritorio»** closes the face cleanly. The service switches to
+  `Restart=on-failure`: after a clean exit it stays stopped, but if the
+  program crashes, or cannot open the window because the desktop has not
+  started yet, it restarts as before.
+- **To get back:** the «BMO · Cara» icon on the desktop and in the
+  applications menu (`deploy/desktop/`). It starts `bmo-face.service`.
 
-Detalles:
-- labwc convierte los toques de esta pantalla en eventos de ratón
-  (`mouseEmulation` en `rc.xml`), así que el programa escucha ratón y toques.
-- El reconocedor de gestos (`gesture.rs`) es lógica pura con tests y ya
-  distingue toque, pulsación larga, deslizar y caricia, para las siguientes
-  tarjetas.
-- Los textos se dibujan con fontdue y DejaVu Sans Bold (cambiable con
+Details:
+- labwc turns this screen's touches into mouse events (`mouseEmulation` in
+  `rc.xml`), so the program listens to both mouse and touch.
+- The gesture recognizer (`gesture.rs`) is pure logic with tests and already
+  tells tap, long press, swipe and pat apart, for the next cards.
+- Text is drawn with fontdue and DejaVu Sans Bold (changeable with
   `BMO_FACE_FONT`).
 
-Probado en la Pi:
-- Tras `kill -9`, systemd la reinicia.
-- Parada, el icono del escritorio la vuelve a abrir.
-- El menú se ha comprobado con una imagen renderizada.
+Tested on the Pi:
+- After `kill -9`, systemd restarts it.
+- When stopped, the desktop icon opens it again.
+- The menu was checked with a rendered image.
 
-Falta que el dueño lo pruebe con el dedo en la pantalla.
+Still to be tested by the owner with a finger on the screen.
 
-## 2026-11-14 — Cara de BMO en Rust en la pantalla de la Pi (rama `feature/cara-rust`)
+## 2026-11-14 — BMO's face in Rust on the Pi's screen (branch `feature/cara-rust`)
 
-La pantalla HDMI de la Pi (7", 800×450) ya muestra la cara de BMO a pantalla
-completa. Lo hace un programa nativo en Rust, sin navegador: ocupa **~9 MB de
-RAM**, frente a los 200–300 MB que gastaría un navegador en kiosko. El
-escritorio sigue debajo, sin cambios.
+The Pi's HDMI screen (7", 800×450) now shows BMO's face full screen. It is
+done by a native Rust program, with no browser: it uses **~9 MB of RAM**,
+versus the 200–300 MB a kiosk browser would use. The desktop stays
+underneath, unchanged.
 
-La lógica de la cara es ahora una biblioteca compartida, para que la web
-pueda usar la misma más adelante (WebAssembly):
-- **`crates/bmo-face`** (Rust puro, sin dependencias): poses por estado, las
-  12 bocas por visema, parpadeos, mirada, suavizado, humor, puntos de
-  «pensando» y el muestreo del lip-sync. Es una copia exacta de
-  `web/face.js` y devuelve una «escena» de formas en 1280×720 que cada
-  pantalla pinta a su manera.
-- **Tests de paridad**: `tests/golden/golden.js` ejecuta en Node las
-  funciones reales de `face.js` y guarda los resultados en
-  `tests/fixtures/face_js.json`. Rust debe sacar exactamente los mismos
-  trazos SVG para cada boca, pose, ojo y ceja. Si cambias `face.js`, hay
-  que regenerar el fichero (el comando está en `tests/parity.rs`).
-- **`crates/bmo-face-display`**: ventana Wayland a pantalla completa
-  (winit + softbuffer) pintada por CPU con tiny-skia.
-  - Escucha `/ws` como un cliente web más y sigue los eventos `state` y
-    `speak`; ignora `speak_audio`, que es audio de otro cliente.
-  - Solo dibuja cuando algo se mueve.
-  - Sin conexión cierra los ojos y se reconecta sola cada 3 s.
-- **Servicio de usuario `bmo-face.service`** (`deploy/systemd/`), activado
-  al arrancar y añadido a `scripts/bmo-services.sh`. Para quitar la cara:
+The face logic is now a shared library, so the web can use the same one
+later (WebAssembly):
+- **`crates/bmo-face`** (pure Rust, no dependencies): poses per state, the
+  12 viseme mouths, blinks, gaze, smoothing, mood, «thinking» dots and
+  lip-sync sampling. It is an exact copy of `web/face.js` and returns a
+  «scene» of shapes in 1280×720 that each screen paints in its own way.
+- **Parity tests**: `tests/golden/golden.js` runs the real `face.js`
+  functions in Node and saves the results in `tests/fixtures/face_js.json`.
+  Rust must produce exactly the same SVG paths for every mouth, pose, eye and
+  eyebrow. If you change `face.js`, the file has to be regenerated (the
+  command is in `tests/parity.rs`).
+- **`crates/bmo-face-display`**: full-screen Wayland window (winit +
+  softbuffer) painted on the CPU with tiny-skia.
+  - It listens to `/ws` like one more web client and follows the `state` and
+    `speak` events; it ignores `speak_audio`, which is audio for another
+    client.
+  - It only draws when something moves.
+  - Without a connection it closes its eyes and reconnects by itself every
+    3 s.
+- **User service `bmo-face.service`** (`deploy/systemd/`), enabled at boot
+  and added to `scripts/bmo-services.sh`. To remove the face:
   `systemctl --user disable --now bmo-face`.
 
-Probado en la Pi:
-- **Reposo**: cara con parpadeos y miradas; ~0,7 % de un núcleo de media.
-- **«¿Qué hora es?» por el altavoz**: pasa por «pensando» (con los puntos) y
-  «hablando», con la boca, los dientes y la lengua siguiendo los visemas.
-- **Reinicio de `bmo-ai`**: ojos cerrados mientras está caído; se reconectó
-  sola a los 12 s.
+Tested on the Pi:
+- **Idle**: face with blinks and glances; ~0.7 % of one core on average.
+- **«¿Qué hora es?» through the speaker**: it goes through «thinking» (with
+  the dots) and «speaking», with the mouth, teeth and tongue following the
+  visemes.
+- **`bmo-ai` restart**: eyes closed while it is down; it reconnected by
+  itself after 12 s.
 
-Pendiente:
-- La web todavía usa `face.js` (fase 2: WebAssembly).
-- Si un móvil escucha la respuesta en el propio móvil, la Pi pone cara de
-  «hablando» con una boca genérica, porque el estado es global.
-- No se ha probado tras un reinicio completo de la Pi. El servicio reintenta
-  cada 5 s hasta que haya escritorio.
+Pending:
+- The web still uses `face.js` (phase 2: WebAssembly).
+- If a phone plays the reply on the phone itself, the Pi shows a «speaking»
+  face with a generic mouth, because the state is global.
+- Not tested after a full Pi reboot. The service retries every 5 s until
+  the desktop is up.
 
-## 2026-11-14 — Rutinas: «todas menos…» y «Escucha a BMO desde»
+## 2026-11-14 — Routines: «all except…» and «Escucha a BMO desde»
 
-### «Todas las luces» menos algunas
+### «Todas las luces» except some
 
-Con «Todas las luces» (o «Todos los enchufes») marcado, ahora se puede
-desmarcar cualquier luz de la lista. La rutina guarda las que quedan fuera
-(`SceneAction.except`), no las que entran. Al ejecutarse sigue calculando el
-grupo, así que una luz nueva entra sola y solo se quedan fuera las
-desmarcadas. En la lista de la rutina sale como «Todas las luces menos
+With «Todas las luces» (or «Todos los enchufes») checked, any light in the
+list can now be unchecked. The routine stores the ones left out
+(`SceneAction.except`), not the ones included. When it runs it still
+computes the group, so a new light joins by itself and only the unchecked
+ones stay out. In the routine's list it shows as «Todas las luces menos
 lámpara».
 
-En pantalla:
-- la casilla «Todas» queda a medias mientras haya alguna desmarcada;
-- tocar «Todas» vuelve a meterlas todas;
-- quitar «Todas» deja elegir luces sueltas, que forman una lista fija (una
-  nota lo avisa).
+On screen:
+- the «Todas» checkbox is left half-checked while any is unchecked;
+- tapping «Todas» puts them all back;
+- removing «Todas» lets you pick individual lights, which form a fixed list
+  (a note says so).
 
-De paso se ha arreglado un fallo: «activa <rutina>» no sabía ejecutar
-«Todas las luces». Ahora usa la misma expansión que los disparadores
+While at it, a bug was fixed: «activa <rutina>» could not run «Todas las
+luces». It now uses the same expansion as the triggers
 (`commands::scene_steps`).
 
 ### «Escucha a BMO desde»
 
-Una rutina con «BMO dice» elige dónde se oye la respuesta, como en Alexa
+A routine with «BMO dice» chooses where the reply is heard, as in Alexa
 (`Scene.speak_on`):
-- **El dispositivo al que le hablas** (por defecto): la web, Telegram o el
-  micrófono de la Pi, por donde llegó la orden.
-- **Raspberry Pi**: siempre por el altavoz de la Pi, aunque la orden llegue
-  desde el móvil.
+- **The device you talk to** (default): the web, Telegram or the Pi's
+  microphone, wherever the command came from.
+- **Raspberry Pi**: always through the Pi's speaker, even if the command
+  comes from the phone.
 
-Cómo funciona por dentro:
-- `control_device` deja la frase en una cola de voz de la Pi
-  (`routines::spawn_pi_voice`) cuando terminan las órdenes. El canal que
-  dio la orden recibe «✓», o los problemas si los hubo.
-- Las rutinas que se lanzan solas (por hora o por dispositivo) hablan
-  siempre en la Pi y usan la misma cola, así que dos respuestas no se pisan.
-- «Ejecutar ahora» de una rutina en «Raspberry Pi» se oye en la Pi.
+How it works inside:
+- `control_device` leaves the sentence in a Pi voice queue
+  (`routines::spawn_pi_voice`) when the commands finish. The channel that
+  gave the command receives «✓», or the problems if there were any.
+- Routines that launch by themselves (by time or by device) always speak on
+  the Pi and use the same queue, so two replies do not overlap.
+- «Ejecutar ahora» on a routine set to «Raspberry Pi» is heard on the Pi.
 
-En la web, la sección sale debajo de las acciones cuando la rutina dice
-algo. Al tocarla se abre la hoja «BMO responderá desde», como en Alexa.
+On the web, the section appears below the actions when the routine says
+something. Tapping it opens the «BMO responderá desde» sheet, as in Alexa.
 
-## 2026-11-14 — Rutinas con el mismo flujo que la app de Alexa
+## 2026-11-14 — Routines with the same flow as the Alexa app
 
-El dueño mandó capturas de la app de Alexa: la primera versión «se parecía, pero
-no lo suficiente». `/rutinas` va ahora por pantallas, como Alexa.
+The owner sent screenshots of the Alexa app: the first version "looked
+similar, but not enough". `/rutinas` now works by screens, like Alexa.
 
-### Pantallas
+### Screens
 
 1. **Rutinas:**
-   - buscador y botón de filtro (tipo de evento y estancia);
-   - cada rutina con su icono, un resumen y un botón ▶ para ejecutarla;
-   - botón «+».
+   - search box and filter button (event type and room);
+   - each routine with its icon, a summary and a ▶ button to run it;
+   - «+» button.
 2. **Nueva rutina:**
-   - nombre con «Cambiar nombre»;
-   - bloque **CUANDO** con «Añade un evento»;
-   - bloque **BMO HARÁ LO SIGUIENTE** con «Añade una acción»;
-   - botón Guardar abajo.
-   - Si la rutina ya existe, también lleva el interruptor «Activada»,
-     «Ejecutar ahora» y «Borrar rutina».
+   - name with «Cambiar nombre»;
+   - **CUANDO** block with «Añade un evento»;
+   - **BMO HARÁ LO SIGUIENTE** block with «Añade una acción»;
+   - Guardar button at the bottom.
+   - If the routine already exists, it also has the «Activada» switch,
+     «Ejecutar ahora» and «Borrar rutina».
 3. **Cuando:** Voz · Horario · Hogar digital.
-   - **Cuando digo…:** «BMO, …» con «Añadir otra frase», la vista previa de
-     las variantes y ejemplos. Como en Alexa, la primera frase da nombre a
-     la rutina si no le has puesto uno.
-   - **Horario:** repetir (todos los días, de lunes a viernes, fines de
-     semana o días concretos) y la hora.
-   - **Hogar digital:** «Se encienda» o «Se apague» y el dispositivo,
-     agrupados en luces y enchufes.
+   - **Cuando digo…:** «BMO, …» with «Añadir otra frase», the preview of the
+     variants and examples. As in Alexa, the first phrase names the routine
+     if you have not given it a name.
+   - **Horario:** repeat (every day, Monday to Friday, weekends or specific
+     days) and the time.
+   - **Hogar digital:** «Se encienda» or «Se apague» and the device, grouped
+     into lights and plugs.
 4. **Añadir:** Hogar digital · BMO dice.
-   - **Dispositivos:** Luces y Enchufes, con el número de cada uno.
-   - **Luces:** «Todas las luces» o «Elegir luces específicas», marcando
-     casillas.
-   - **Encendido:** Encender o Apagar.
-5. Los pasos se pueden tocar para editarlos y quitar con ⊖. El botón
-   «atrás» del navegador vuelve a la pantalla anterior.
+   - **Dispositivos:** Luces and Enchufes, with the count of each.
+   - **Luces:** «Todas las luces» or «Elegir luces específicas», ticking
+     checkboxes.
+   - **Encendido:** Encender or Apagar.
+5. Steps can be tapped to edit and removed with ⊖. The browser's "back"
+   button returns to the previous screen.
 
 ### Backend
 
-- `SceneAction.all` (`light` | `plug`) guarda «Todas las luces» y «Todos los
-  enchufes». Se resuelve al ejecutar (`commands::routine_plan`), así que
-  incluye los dispositivos añadidos después.
-  - Las luces son las mismas que en «apaga las luces»: luces, interruptores
-    y dispositivos sin tipo.
-  - Si un dispositivo aparece dos veces, manda su última orden.
-- `SceneAction::device(nombre, on)` para las acciones de un dispositivo
-  concreto.
+- `SceneAction.all` (`light` | `plug`) stores «Todas las luces» and «Todos
+  los enchufes». It is resolved at run time (`commands::routine_plan`), so
+  it includes devices added later.
+  - The lights are the same as in «apaga las luces»: lights, switches and
+    devices without a kind.
+  - If a device appears twice, its last order wins.
+- `SceneAction::device(name, on)` for the actions of a specific device.
 
-### Prueba
+### Test
 
-- En la Pi, una rutina temporal con «todas las luces» y «todos los
-  enchufes» apagó `luz pasillo` (el único que hay) y después se borró. El
-  `comandos.json` quedó como estaba.
-- Capturas de cada pantalla en móvil, en tema oscuro, con un catálogo de
-  ejemplo.
+- On the Pi, a temporary routine with «todas las luces» and «todos los
+  enchufes» turned off `luz pasillo` (the only one there is) and was then
+  deleted. `comandos.json` was left as it was.
+- Screenshots of each screen on mobile, in dark theme, with a sample
+  catalogue.
 
-## 2026-11-14 — Rutinas al estilo Alexa
+## 2026-11-14 — Alexa-style routines
 
-`/rutinas` se rehace siguiendo el flujo de Alexa, con disparadores por hora
-y por dispositivo que se ejecutan solos.
+`/rutinas` is redone following the Alexa flow, with time-based and
+device-based triggers that run by themselves.
 
-### Interfaz
+### Interface
 
-- **Lista:**
-  - buscador por nombre (y alias);
-  - filtros por tipo de disparador (Voz, Hora, Dispositivo, Sin disparador)
-    y por estancia (la de sus dispositivos);
-  - cada rutina con su icono, un resumen («A las 07:30, de lunes a
-    viernes») y un interruptor para activarla o desactivarla;
-  - botón «+» para crear una.
+- **List:**
+  - search by name (and alias);
+  - filters by trigger type (Voz, Hora, Dispositivo, Sin disparador) and by
+    room (that of its devices);
+  - each routine with its icon, a summary («A las 07:30, de lunes a
+    viernes») and a switch to enable or disable it;
+  - «+» button to create one.
 - **Editor (`#/nueva`, `#/editar/<nombre>`):**
-  - empieza vacío;
-  - «Cuando ocurra esto» → «Añadir disparador»: Voz (frases con vista
-    previa), Hora (hora y días L–D) o Dispositivo (se enciende o se apaga).
-    Se pueden poner varios y basta con que ocurra uno;
-  - «BMO hará» → «Añadir acción»: Dispositivo (encender o apagar) o «BMO
+  - starts empty;
+  - «Cuando ocurra esto» → «Añadir disparador»: Voz (phrases with preview),
+    Hora (time and days Mon–Sun) or Dispositivo (turns on or turns off).
+    Several can be set and any one happening is enough;
+  - «BMO hará» → «Añadir acción»: Dispositivo (turn on or off) or «BMO
     dirá»;
-  - «Más opciones» con los alias, y botones Guardar, ▶ Ejecutar ahora y
-    Borrar.
-- Iconos en SVG, porque al Firefox de la Pi le faltan los emoji.
-- **Nueva página `/dispositivos`:** estancias, dispositivos y «Probar una
-  frase», que antes estaban en `/rutinas`. Tiene su entrada en el menú
-  lateral.
+  - «Más opciones» with the aliases, and buttons Guardar, ▶ Ejecutar ahora
+    and Borrar.
+- Icons in SVG, because the Pi's Firefox lacks emoji.
+- **New page `/dispositivos`:** rooms, devices and «Probar una frase», which
+  used to be in `/rutinas`. It has its own entry in the side menu.
 
-### Motor
+### Engine
 
-- `Scene` gana tres campos:
-  - `enabled` (solo se guarda si es `false`, así que los ficheros viejos no
-    cambian);
-  - `schedules` (`HH:MM` y días ISO; sin días, todos los días);
+- `Scene` gains three fields:
+  - `enabled` (only saved if it is `false`, so old files do not change);
+  - `schedules` (`HH:MM` and ISO days; no days means every day);
   - `device_triggers`.
-  - Se validan las horas, los días y que los dispositivos existan.
-- Nuevo `src/routines.rs`:
-  - un bucle que se despierta al empezar cada minuto;
-  - un oyente de `ZigbeeClient::subscribe_changes`, que solo avisa de
-    cambios reales (ni el primer estado ni las repeticiones);
-  - una rutina disparada por un dispositivo no se repite en 5 s, para que
-    dos rutinas no se lancen una a otra en bucle;
-  - las dos vías usan `commands::routine_plan`, igual que las frases.
-- Una rutina que se lanza sola solo habla si tiene respuesta propia, por el
-  altavoz de la Pi. Si no, va en silencio y sus fallos quedan en el log.
-- Una rutina desactivada ignora sus frases, horas y dispositivos, pero
-  «activa <nombre>» la sigue ejecutando.
-- API nueva:
+  - Times, days and the existence of devices are validated.
+- New `src/routines.rs`:
+  - a loop that wakes up at the start of every minute;
+  - a listener on `ZigbeeClient::subscribe_changes`, which only reports real
+    changes (neither the first state nor repeats);
+  - a routine triggered by a device does not repeat within 5 s, so two
+    routines do not launch each other in a loop;
+  - both paths use `commands::routine_plan`, just like phrases.
+- A routine that launches by itself only speaks if it has its own reply,
+  through the Pi's speaker. Otherwise it runs silently and its failures stay
+  in the log.
+- A disabled routine ignores its phrases, times and devices, but «activa
+  <nombre>» still runs it.
+- New API:
   - `PUT /api/catalog/scenes/enabled`;
-  - `POST /api/catalog/scenes/run?name=` (ejecuta la rutina y devuelve la
-    respuesta, sin hablar).
+  - `POST /api/catalog/scenes/run?name=` (runs the routine and returns the
+    reply, without speaking).
 
-### Prueba en la Pi
+### Test on the Pi
 
-Con una rutina temporal, borrada después (el `comandos.json` quedó igual que
-antes):
+With a temporary routine, deleted afterwards (`comandos.json` was left the
+same as before):
 
-- La hora programada se lanzó a las 02:10:00.
-- El dispositivo simulado por MQTT la lanzó, y el segundo cambio, 1 s
-  después, se ignoró por la pausa.
-- «Ejecutar ahora» respondió.
-- Capturas de la lista y del editor en móvil y escritorio, en tema oscuro.
+- The scheduled time fired at 02:10:00.
+- The device simulated over MQTT fired it, and the second change, 1 s
+  later, was ignored because of the pause.
+- «Ejecutar ahora» responded.
+- Screenshots of the list and the editor on mobile and desktop, in dark
+  theme.
 
-## 2026-11-14 — Lo desconocido ya no cancela la orden
+## 2026-11-14 — Unknown things no longer cancel the command
 
-Antes, un nombre desconocido cancelaba la frase entera. Ahora BMO hace lo
-que conoce y después dice lo que no conoce.
+Before, an unknown name cancelled the whole sentence. Now BMO does what it
+knows and then says what it does not know.
 
-### Cambios
+### Changes
 
-- «enciende la entrada y la nevera» → enciende la entrada, suena el tilín y
-  dice «¡Porras! No sé lo que es «nevera».».
-- Con varios nombres: «No sé lo que son «nevera» ni «tostadora».».
-- También dentro de un mismo trozo sin coma: «apaga el pasillo la nevera…».
-  - `ResolveContext::unknown_phrases` busca lo que sobra después de los
-    nombres conocidos.
-  - Solo cuenta lo que empieza por artículo (el, la, un, mi…), así que
-    «enciende otra vez el pasillo» no avisa de «otra vez».
-- Si no queda nada que hacer, se rechaza como antes, con el texto nuevo:
+- «enciende la entrada y la nevera» → turns on the entrance, the chime
+  plays and it says «¡Porras! No sé lo que es «nevera».».
+- With several names: «No sé lo que son «nevera» ni «tostadora».».
+- Also within the same chunk without a comma: «apaga el pasillo la
+  nevera…».
+  - `ResolveContext::unknown_phrases` looks for what is left over after the
+    known names.
+  - It only counts what starts with an article (el, la, un, mi…), so
+    «enciende otra vez el pasillo» does not warn about «otra vez».
+- If nothing is left to do, it is rejected as before, with the new text:
   «¡Porras! No sé lo que son «garaje» ni «trastero». No he hecho nada.».
-- Las ambigüedades («hay 2 enchufes, dime cuál») siguen cancelando la frase
-  entera.
-- Cuando lo conocido se hizo en silencio, la respuesta lleva el `✓` delante
+- Ambiguities («hay 2 enchufes, dime cuál») still cancel the whole
+  sentence.
+- When the known part ran silently, the reply has the `✓` in front
   («✓ ¡Porras! No sé…»):
-  - la voz toca primero el tilín y después la frase;
-  - Telegram muestra el `✓` en el texto pero no lo pasa a la nota de voz
-    (`tts::spoken_text`).
-- `Resolution::Plan` lleva ahora un `Plan { calls, unknown }`, que se
-  ejecuta con `commands::run`.
-- La prueba de frases de `/rutinas` muestra también «Después diría que no
-  sabe lo que es…».
-- Corpus: dos casos que antes eran «rechazada» ahora hacen la parte
-  conocida, y hay cinco frases nuevas.
+  - voice plays the chime first and then the sentence;
+  - Telegram shows the `✓` in the text but does not pass it to the voice
+    note (`tts::spoken_text`).
+- `Resolution::Plan` now carries a `Plan { calls, unknown }`, which is run
+  with `commands::run`.
+- The `/rutinas` phrase test also shows «Después diría que no sabe lo que
+  es…».
+- Corpus: two cases that used to be "rejected" now do the known part, and
+  there are five new phrases.
 
-### Prueba en la Pi
+### Test on the Pi
 
-Por el chat web:
+Through the web chat:
 
-- «enciende el garaje y el trastero» → rechazada, con las dos palabras.
-- Con Zigbee parado, «enciende la entrada y la nevera» → «¡Rayos! No he
+- «enciende el garaje y el trastero» → rejected, with both words.
+- With Zigbee stopped, «enciende la entrada y la nevera» → «¡Rayos! No he
   podido llegar a «luz pasillo»… No sé lo que es «nevera».».
-- Con la bombilla simulada que contesta:
+- With the simulated bulb that answers:
   - «enciende la entrada y la nevera» → `✓ ¡Porras! No sé lo que es
-    «nevera».`, con 3 clips (tilín, exclamación, frase).
+    «nevera».`, with 3 clips (chime, exclamation, sentence).
   - «apaga el pasillo la nevera y la tostadora» → `✓ ¡Córcholis! No sé lo
     que son «nevera» ni «tostadora».`.
-- Después se dejó el `bridge/state` retenido en `offline` y se reinició BMO.
+- Afterwards the retained `bridge/state` was left at `offline` and BMO was
+  restarted.
 
-## 2026-11-14 — Varias órdenes en una frase sin comas
+## 2026-11-14 — Several commands in a sentence without commas
 
-«Enciende el pasillo la luz del despacho y apaga la luz del salón», sin la
-coma que Whisper a veces no pone, encendía todo el despacho, enchufes
-incluidos.
+«Enciende el pasillo la luz del despacho y apaga la luz del salón», without
+the comma that Whisper sometimes leaves out, turned on the whole office,
+plugs included.
 
-### Causa
+### Cause
 
-Para entender «la luz del salón» como «luz salón», BMO aceptaba las palabras
-de un nombre en cualquier orden y en cualquier sitio del trozo. Así,
-«pasillo … luz» encajaba con el dispositivo «luz pasillo» y le quitaba la
-palabra «luz» a «la luz del despacho».
+To understand «la luz del salón» as «luz salón», BMO accepted the words of a
+name in any order and anywhere in the chunk. So «pasillo … luz» matched the
+device «luz pasillo» and took the word «luz» away from «la luz del
+despacho».
 
-### Cambios
+### Changes
 
-- `find_words` solo acepta ahora las palabras de un nombre en su orden, con
-  artículos o «del» entre medias: «luz del salón» sí, «pasillo la luz» no.
-- Cinco frases nuevas en el corpus, con y sin comas, con «luego» y con «la
-  del salón».
+- `find_words` now only accepts the words of a name in their order, with
+  articles or «del» in between: «luz del salón» yes, «pasillo la luz» no.
+- Five new phrases in the corpus, with and without commas, with «luego» and
+  with «la del salón».
 
-### Pendiente
+### Pending
 
-- En la Pi solo se ha probado que las frases de siempre siguen resolviendo,
-  porque el catálogo real solo tiene el pasillo.
-- Si un trozo menciona algo conocido y algo desconocido sin coma entre ellos
-  («enciende el pasillo la lámpara del salón», sin lámpara en el catálogo),
-  lo desconocido se ignora en silencio. Ya pasaba antes.
+- On the Pi, we only tested that the usual phrases still resolve, because
+  the real catalogue only has the hallway.
+- If a chunk mentions something known and something unknown without a comma
+  between them («enciende el pasillo la lámpara del salón», with no lamp in
+  the catalogue), the unknown part is silently ignored. This already
+  happened before.
 
-## 2026-11-14 — «¡Mecachis!» cuando algo falla
+## 2026-11-14 — «¡Mecachis!» when something fails
 
-Las respuestas de error de las órdenes empiezan ahora con una exclamación al
-azar, nunca la misma dos veces seguidas.
+Error replies to commands now start with a random exclamation, never the
+same one twice in a row.
 
-### Cambios
+### Changes
 
-- Nuevo `tools/commands/oops.rs` con 16 exclamaciones:
+- New `tools/commands/oops.rs` with 16 exclamations:
   - ¡Mecachis!, ¡Jopetas!, ¡Puñeta!, ¡Jolines!, ¡Recórcholis!, ¡Córcholis!,
     ¡Caramba!, ¡Ostras!
   - ¡Porras!, ¡Rayos!, ¡Atiza!, ¡Cáspita!, ¡Pardiez!, ¡Vaya por Dios!,
     ¡Santo cielo!
-  - ¡Santabárbara bendita, madre de Sanagustín! (por los Simpson)
-- En `INTERJECTIONS` las palabras van sin signos («Mecachis»).
-  `oops::exclaim` añade los `¡…!` al usarlas, y un test comprueba que
-  ninguna lleva signos que corten la frase.
-- La llevan todos los fallos de las órdenes:
-  - las órdenes rechazadas («No sé qué es…», ambigüedades);
-  - los dispositivos que no contestan, están desconectados o no se pueden
-    alcanzar;
-  - los wifi sin conectar, «No he podido hacer…» y «está tardando
+  - ¡Santabárbara bendita, madre de Sanagustín! (a Simpsons reference)
+- In `INTERJECTIONS` the words go without punctuation marks («Mecachis»).
+  `oops::exclaim` adds the `¡…!` when using them, and a test checks that
+  none carries punctuation that would cut the sentence.
+- All command failures carry one:
+  - rejected commands («No sé qué es…», ambiguities);
+  - devices that do not answer, are disconnected or cannot be reached;
+  - Wi-Fi devices not connected, «No he podido hacer…» and «está tardando
     demasiado»;
   - «No sé cómo está…».
-- Cada herramienta marca dónde empieza un problema y `commands::execute`
-  pone una sola exclamación por respuesta, aunque haya varios problemas.
-- **Rapidez:** la exclamación se dice como frase aparte.
-  - Las exclamaciones y «No he hecho nada.» se precalientan en la caché de
-    voz, así que suenan al instante.
-  - El resto se sintetiza mientras suena la exclamación.
-  - Para ello, las respuestas deterministas se envían a la voz frase a frase
-    (`tts::sentences::split_all`).
-  - `speaker::speak`, que usa el bucle de voz, ahora pasa también por
-    `speak_stream`, así que cualquier respuesta de varias frases empieza a
-    sonar antes.
+- Each tool marks where a problem begins and `commands::execute` puts a
+  single exclamation per reply, even if there are several problems.
+- **Speed:** the exclamation is said as a separate sentence.
+  - The exclamations and «No he hecho nada.» are pre-warmed in the voice
+    cache, so they play instantly.
+  - The rest is synthesized while the exclamation plays.
+  - For this, deterministic replies are sent to the voice sentence by
+    sentence (`tts::sentences::split_all`).
+  - `speaker::speak`, used by the voice loop, now also goes through
+    `speak_stream`, so any multi-sentence reply starts playing sooner.
 
-### Prueba en la Pi
+### Test on the Pi
 
-- Por el chat web, «apaga el garaje» → «¡Rayos! No sé qué es «garaje». No he
-  hecho nada.», con el primer audio en 0,00–0,01 s.
-- «enciende la entrada» (Zigbee parado) → «¡Atiza! / ¡Caramba! No he podido
-  llegar…», con el primer audio en 0,02 s y 0,06 s en total.
+- Through the web chat, «apaga el garaje» → «¡Rayos! No sé qué es «garaje».
+  No he hecho nada.», with the first audio at 0.00–0.01 s.
+- «enciende la entrada» (Zigbee stopped) → «¡Atiza! / ¡Caramba! No he
+  podido llegar…», with the first audio at 0.02 s and 0.06 s in total.
 
-## 2026-11-14 — Las órdenes Zigbee esperan a que el dispositivo conteste
+## 2026-11-14 — Zigbee commands wait for the device to answer
 
-Antes el `✓` salía en cuanto la orden se enviaba por MQTT, aunque no hubiera
-nadie escuchando. Ahora «hecho» quiere decir que el dispositivo ha
-contestado.
+Before, the `✓` came out as soon as the command was sent over MQTT, even if
+nobody was listening. Now "done" means the device has answered.
 
-### Cambios
+### Changes
 
-- Todas las órdenes de una frase o rutina salen de golpe. Después BMO espera
-  a que cada dispositivo publique su nuevo estado en `zigbee2mqtt/<nombre>`,
-  todos a la vez y como mucho 3 s (`domotics::CONFIRM_TIMEOUT`).
-  - Responde en cuanto contesta el último. Diez luces tardan lo mismo que
-    una.
-  - Los wifi también van en paralelo.
-- Mandar las órdenes en paralelo no ahorra nada. Publicar en MQTT tarda
-  menos de un milisegundo por dispositivo, y antes ya se respondía después
-  de enviarlas todas. Lo que se gana es saber si el dispositivo ha cambiado
-  de verdad.
-- Si zigbee2mqtt está parado (`zigbee2mqtt/bridge/state` retenido) o el
-  broker no responde, BMO avisa al momento sin esperar: «No he podido
-  llegar a «luz pasillo»: el Zigbee no está en marcha ahora mismo.».
-- Si algún dispositivo falla, cada problema se dice con una frase propia:
+- All the commands of a sentence or routine go out at once. Then BMO waits
+  for each device to publish its new state on `zigbee2mqtt/<name>`, all at
+  the same time and for at most 3 s (`domotics::CONFIRM_TIMEOUT`).
+  - It replies as soon as the last one answers. Ten lights take the same as
+    one.
+  - Wi-Fi devices also go in parallel.
+- Sending the commands in parallel saves nothing. Publishing to MQTT takes
+  less than a millisecond per device, and it already replied after sending
+  them all. What is gained is knowing whether the device has really
+  changed.
+- If zigbee2mqtt is stopped (`zigbee2mqtt/bridge/state` retained) or the
+  broker does not respond, BMO warns right away without waiting: «No he
+  podido llegar a «luz pasillo»: el Zigbee no está en marcha ahora mismo.».
+- If any device fails, each problem is spoken with its own sentence:
   - «X no me ha contestado.»
-  - «X está desconectado.» (si zigbee2mqtt tiene la disponibilidad
-    activada)
+  - «X está desconectado.» (if zigbee2mqtt has availability enabled)
   - «No he podido cambiar X.»
-  - Si al menos uno funcionó, la respuesta de la rutina se dice igual,
-    antes de los problemas.
-- El bucle MQTT ya no muere si se cae el broker: se reconecta cada 2 s y se
-  vuelve a suscribir. Antes, una caída de mosquitto dejaba a BMO sin
-  estados hasta reiniciarlo.
-- `Domotics::set` pasa a ser `Domotics::set_many`. Con los dos backends,
-  lo que Zigbee no consigue se reintenta por eWeLink, como antes.
+  - If at least one worked, the routine's reply is spoken anyway, before the
+    problems.
+- The MQTT loop no longer dies if the broker goes down: it reconnects every
+  2 s and resubscribes. Before, a mosquitto outage left BMO without states
+  until it was restarted.
+- `Domotics::set` becomes `Domotics::set_many`. With both backends, what
+  Zigbee fails to do is retried through eWeLink, as before.
 
-### Prueba en la Pi
+### Test on the Pi
 
-Por el chat web, con una bombilla simulada por MQTT que contesta a los
+Through the web chat, with a bulb simulated over MQTT that answers after
 300 ms:
 
-- Con zigbee2mqtt parado (lo normal ahora): aviso en 1,2 s, voz incluida.
-- Con la bombilla contestando: `✓` y sonido en 0,31 s.
-- Sin respuesta: ««luz pasillo» no me ha contestado.» a los 3,6 s.
-- Después se dejó el `bridge/state` retenido como estaba (`offline`).
-- Queda probarlo con dispositivos reales cuando vuelvan de Alexa.
+- With zigbee2mqtt stopped (the normal case now): warning in 1.2 s, voice
+  included.
+- With the bulb answering: `✓` and sound in 0.31 s.
+- Without a response: ««luz pasillo» no me ha contestado.» at 3.6 s.
+- Afterwards the retained `bridge/state` was left as it was (`offline`).
+- Still to test with real devices when they come back from Alexa.
 
-## 2026-11-14 — Sonido de confirmación para la domótica
+## 2026-11-14 — Confirmation sound for home automation
 
-Con la domótica en silencio, una orden por voz no daba ninguna señal. Ahora
-el `✓` suena como un «tilín» corto, al estilo del tono de Alexa.
+With home automation silent, a voice command gave no signal at all. Now the
+`✓` sounds like a short «ting», in the style of Alexa's tone.
 
-### Cambios
+### Changes
 
-- Nuevo `tts/chime.rs`. Son dos notas cortas que suben (do6 y sol6) con
-  onda triangular, un guiño a que BMO es una consola. Dura 0,38 s y suena
-  más bajo que la voz.
-  - Se genera en memoria la primera vez. No hay archivo que instalar ni que
-    regenerar al cambiar de voz.
-- Las tres vías de voz tocan el sonido en lugar de saltarse el `✓`:
-  - `speak` (bucle de voz);
-  - `speak_stream` (altavoz de la Pi);
-  - `speak_stream_to_client` (el móvil que chatea).
-- Mientras suena, la cara pone gesto contento con la boca cerrada
+- New `tts/chime.rs`. It is two short rising notes (C6 and G6) with a
+  triangle wave, a nod to BMO being a console. It lasts 0.38 s and sounds
+  quieter than the voice.
+  - It is generated in memory the first time. There is no file to install
+    or to regenerate when the voice changes.
+- The three voice paths play the sound instead of skipping the `✓`:
+  - `speak` (voice loop);
+  - `speak_stream` (Pi speaker);
+  - `speak_stream_to_client` (the phone that is chatting).
+- While it plays, the face shows a happy expression with the mouth closed
   (`SpeechTimeline::silent`).
-- Telegram sigue mostrando solo `✓` en texto, sin nota de voz.
-- Nuevo ajuste `confirm_chime`, activado por defecto. Se cambia desde
-  `/ajustes` en la web (sección «Voz») y desde `/ajustes` en Telegram
-  (botón «🎵 Sonido de confirmación»). Apagado, el silencio es total.
+- Telegram still shows only `✓` in text, with no voice note.
+- New `confirm_chime` setting, enabled by default. It is changed from
+  `/ajustes` on the web («Voz» section) and from `/ajustes` in Telegram
+  («🎵 Sonido de confirmación» button). When off, the silence is total.
 
-### Prueba en la Pi
+### Test on the Pi
 
-- Por el chat web, «enciende la entrada» → `✓` con un WAV de 22 050 Hz
-  mono, en 0,04 s.
-- «apaga todas las luces» → igual, 0,04 s.
-- Con el ajuste apagado, «apaga la entrada» → `✓` sin audio.
-- BMO vuelve a reposo.
-- No he probado el altavoz de la Pi para no hacer ruido de madrugada; usa la
-  misma función `play` que la voz.
+- Through the web chat, «enciende la entrada» → `✓` with a 22,050 Hz mono
+  WAV, in 0.04 s.
+- «apaga todas las luces» → same, 0.04 s.
+- With the setting off, «apaga la entrada» → `✓` without audio.
+- BMO goes back to idle.
+- I did not test the Pi's speaker so as not to make noise in the small
+  hours; it uses the same `play` function as the voice.
 
-## 2026-11-13 — La domótica funciona en silencio
+## 2026-11-13 — Home automation works silently
 
-El dueño no quiere que BMO confirme las órdenes de domótica en voz alta. Solo
-habla una rutina que tenga su propia respuesta.
+The owner does not want BMO to confirm home automation commands out loud.
+Only a routine that has its own reply speaks.
 
-### Cambios
+### Changes
 
-- `control_device` lleva una marca `speak`, que solo se activa cuando la
-  respuesta la escribió el usuario en una rutina. Sin ella, la orden no dice
-  nada.
-- Si en un plan ningún paso tiene nada que decir, la respuesta es `✓`
-  (`commands::SILENT_ACK`): aparece como texto en el chat y en Telegram,
-  pero nunca se sintetiza.
-- `tts::is_speakable`: un texto sin letras ni números no se dice. Vale para
-  el altavoz de la Pi, el audio del cliente web y la nota de voz de
-  Telegram.
-- Lo que sigue hablando:
-  - Los problemas: «No sé qué es…», «hay 2 enchufes, dime cuál», «No he
-    podido…» y los wifi sin backend.
-  - Las preguntas («¿está encendida…?»).
-  - Lo que no es domótica en una frase mixta («apaga el pasillo y dime qué
-    hora es» solo dice la hora).
-- El precalentado ya solo genera los saludos y las respuestas de las
-  rutinas.
-- La prueba de frases de `/rutinas` indica si BMO lo dirá o lo hará en
-  silencio.
+- `control_device` carries a `speak` flag, which is only set when the reply
+  was written by the user in a routine. Without it, the command says
+  nothing.
+- If in a plan no step has anything to say, the reply is `✓`
+  (`commands::SILENT_ACK`): it appears as text in the chat and in Telegram,
+  but is never synthesized.
+- `tts::is_speakable`: a text without letters or numbers is not spoken. It
+  applies to the Pi speaker, the web client audio and the Telegram voice
+  note.
+- What still speaks:
+  - Problems: «No sé qué es…», «hay 2 enchufes, dime cuál», «No he
+    podido…» and Wi-Fi devices without a backend.
+  - Questions («¿está encendida…?»).
+  - What is not home automation in a mixed sentence («apaga el pasillo y
+    dime qué hora es» only says the time).
+- Pre-warm now only generates the greetings and the routines' replies.
+- The `/rutinas` phrase test indicates whether BMO will say it or do it
+  silently.
 
-### Probado en la Pi
+### Tested on the Pi
 
-- «enciende la entrada» → `✓`, sin audio (0,04 s).
-- Una rutina sin respuesta → `✓`. Con respuesta → la dice.
-- «apaga el garaje» sigue avisando de que no lo conoce.
-- BMO vuelve a reposo tras un `✓`.
+- «enciende la entrada» → `✓`, no audio (0.04 s).
+- A routine without a reply → `✓`. With a reply → it says it.
+- «apaga el garaje» still warns that it does not know it.
+- BMO goes back to idle after a `✓`.
 
-## 2026-11-13 — Caché de frases por voz (A1)
+## 2026-11-13 — Per-voice phrase cache (A1)
 
-BMO guarda el WAV de cada frase que sintetiza y las repetidas las sirve
-desde disco. Las respuestas predecibles se generan por adelantado. La caché
-va por voz: cuando llegue la voz entrenada de BMO, todo se regenera solo, sin
-grabar nada a mano.
+BMO stores the WAV of every phrase it synthesizes and serves repeated ones
+from disk. Predictable replies are generated in advance. The cache is kept
+per voice: when BMO's trained voice arrives, everything regenerates by
+itself, with nothing to record by hand.
 
-### Cambios
+### Changes
 
-- `src/tts/cache.rs`: `data/cache/tts/phrases/<voz>/<hash>.wav`.
-  - La clave es el texto, sin distinguir mayúsculas ni espacios repetidos.
-    La puntuación sí cuenta, porque cambia la entonación.
-  - El lip-sync se recalcula del WAV (microsegundos), así que nunca queda
-    desfasado.
-  - Límite de tamaño (`[tts] cache_max_mb`, 300 MB por defecto): se borran
-    primero las frases menos usadas, para que las del LLM no se acumulen.
-  - Escritura atómica. Nunca se guarda una respuesta que no sea un WAV.
-- La voz la identifica el sidecar: `/health` devuelve `voice_id` (modelo,
-  tamaño y fecha del fichero). Si cambia, la caché pasa a la carpeta de la
-  voz nueva y borra las otras. Se vuelve a consultar cada 5 minutos. Si el
-  sidecar no responde, se sintetiza sin caché.
-- `src/tts/prewarm.rs`: un minuto después de arrancar, y otra vez tras cada
-  cambio del catálogo, genera las frases predecibles. Lo hace una a una y
-  solo con BMO en reposo:
-  - Los saludos.
-  - Las respuestas de las rutinas.
-  - «He encendido / He apagado» + «el/la» + cada estancia, dispositivo y
-    alias.
-  - «las luces», «todo» y «los enchufes».
-  - (Ese mismo día la domótica pasó a ser silenciosa: el precalentado se
-    quedó con los saludos y las respuestas de las rutinas.)
-- `main.rs` usa un único `TtsClient` clonado, para que todos compartan la
-  caché.
-- Arreglo: los dos puntos también separan cláusulas. Antes «Dime una cosa:
-  enciende la entrada» respondía «He encendido Dime una cosa la entrada.».
+- `src/tts/cache.rs`: `data/cache/tts/phrases/<voice>/<hash>.wav`.
+  - The key is the text, ignoring case and repeated spaces. Punctuation does
+    count, because it changes the intonation.
+  - Lip-sync is recomputed from the WAV (microseconds), so it never drifts
+    out of sync.
+  - Size limit (`[tts] cache_max_mb`, 300 MB by default): the least used
+    phrases are deleted first, so LLM phrases do not pile up.
+  - Atomic writes. A response that is not a WAV is never stored.
+- The sidecar identifies the voice: `/health` returns `voice_id` (model, size
+  and date of the file). If it changes, the cache moves to the new voice's
+  folder and deletes the others. It is queried again every 5 minutes. If the
+  sidecar does not respond, synthesis happens without the cache.
+- `src/tts/prewarm.rs`: one minute after startup, and again after every
+  catalogue change, it generates the predictable phrases. It does so one at a
+  time and only while BMO is idle:
+  - The greetings.
+  - The routines' replies.
+  - «He encendido / He apagado» + «el/la» + each room, device and alias.
+  - «las luces», «todo» and «los enchufes».
+  - (That same day home automation became silent: the pre-warm was left with
+    the greetings and the routines' replies.)
+- `main.rs` uses a single cloned `TtsClient`, so everyone shares the cache.
+- Fix: the colon also separates clauses. Before, «Dime una cosa: enciende la
+  entrada» answered «He encendido Dime una cosa la entrada.».
 
-### Medido en la Pi
+### Measured on the Pi
 
-- La misma respuesta sintetizada pasa de 0,42–0,76 s a 0,04–0,05 s al
-  repetirse.
-- El primer precalentado hizo 23 frases en 25 s (2,7 MB).
-- Después, «Hola BMO», «apaga las luces» y «Dime una cosa: apaga la
-  entrada» salieron de la caché a la primera: 0,01–0,05 s hasta el audio.
-- La hora no se precalienta (1.440 frases que se piden como mucho una vez al
-  día): la primera vez tarda ~1 s.
+- The same reply synthesized goes from 0.42–0.76 s to 0.04–0.05 s when
+  repeated.
+- The first pre-warm did 23 phrases in 25 s (2.7 MB).
+- Afterwards, «Hola BMO», «apaga las luces» and «Dime una cosa: apaga la
+  entrada» came out of the cache on the first try: 0.01–0.05 s to audio.
+- The time of day is not pre-warmed (1,440 phrases that are requested at most
+  once a day): the first time takes ~1 s.
 
-## 2026-11-13 — Estancias, tipos de dispositivo, rutinas con frase y web nueva
+## 2026-11-13 — Rooms, device types, routines with phrases and new web UI
 
-Prioridades A2–A6 del dueño. Desplegado en la Pi el mismo día con
-compilación cruzada; el anterior se conserva en
+Owner's priorities A2–A6. Deployed on the Pi the same day with a
+cross-compiled build; the previous binary is kept at
 `target/release/bmo-ai.prev-2026-11-13c`.
 
-### Prueba en la Pi
+### Test on the Pi
 
-- Por el chat web (WebSocket, con el audio en el cliente) y por el API, con
-  entradas temporales que se borraron después:
-  - Rutina con frase: «Oye BMO, prueba de rutina» contesta en 0,5 s.
-  - «el monitor y la luz del laboratorio», «los enchufes del lab» y «el
-    enchufe del laboratorio» (que rechaza y pregunta cuál) se resuelven bien.
-  - El saludo y la hora siguen funcionando.
-- El `comandos.json` real se migró al arrancar: la estancia «pasillo» es
-  ahora una entidad.
-- No se ha podido probar con dispositivos de verdad: el Zigbee está en pausa
-  y no hay backend wifi.
+- Through the web chat (WebSocket, with audio on the client) and the API,
+  with temporary entries that were deleted afterwards:
+  - Routine with a phrase: «Oye BMO, prueba de rutina» answers in 0.5 s.
+  - «el monitor y la luz del laboratorio», «los enchufes del lab» and «el
+    enchufe del laboratorio» (which it rejects, asking which one) resolve
+    correctly.
+  - The greeting and the time of day keep working.
+- The real `comandos.json` was migrated at startup: the room «pasillo» is now
+  an entity.
+- It could not be tested with real devices: Zigbee is paused and there is no
+  wifi backend.
 
-### Órdenes (A5, A6)
+### Commands (A5, A6)
 
-- Las estancias son una entidad propia en el catálogo (`rooms`: nombre y
-  alias). Cada dispositivo pertenece a una como mucho. Los catálogos
-  antiguos, con la habitación solo como texto, se migran al cargarlos.
-- Los dispositivos tienen **tipo** (`light`, `switch`, `plug`, `other`) y
-  **backend** (`zigbee` o `wifi`):
-  - «el interruptor del despacho», «los enchufes del despacho» y «la luz de
-    la cocina» eligen por tipo dentro de la estancia. «La luz» también vale
-    para un interruptor si en la estancia no hay ninguna luz.
-  - «apaga las luces» ya no apaga los enchufes ni lo marcado como «otro».
-    «apaga todo» sí lo apaga todo. «apaga todo el despacho» es solo el
-    despacho (antes lo apagaba todo).
-  - «el enchufe del despacho» con dos enchufes se rechaza y pregunta cuál.
-  - Un nombre sin su palabra de tipo es un alias implícito, si no choca con
-    otro: «enchufe monitor» responde a «enciende el monitor».
-  - Los dispositivos wifi solo existen en el catálogo. Se mandan por
-    `Domotics::set_wifi`, que de momento solo sabe usar eWeLink. Si eWeLink
-    no está (hoy su login falla), BMO se salta los wifi, lo dice («Todavía
-    no sé controlar «…»…») y ejecuta el resto de la orden.
+- Rooms are their own entity in the catalogue (`rooms`: name and aliases).
+  Each device belongs to at most one. Old catalogues, with the room only as
+  text, are migrated on load.
+- Devices have a **type** (`light`, `switch`, `plug`, `other`) and a
+  **backend** (`zigbee` or `wifi`):
+  - «el interruptor del despacho», «los enchufes del despacho» and «la luz de
+    la cocina» choose by type within the room. «La luz» also matches a
+    switch if the room has no light.
+  - «apaga las luces» no longer turns off plugs or anything marked «otro».
+    «apaga todo» does turn everything off. «apaga todo el despacho» is just
+    the study (before, it turned everything off).
+  - «el enchufe del despacho» with two plugs is rejected and asks which one.
+  - A name without its type word is an implicit alias, if it does not clash
+    with another: «enchufe monitor» answers to «enciende el monitor».
+  - Wifi devices exist only in the catalogue. They are sent through
+    `Domotics::set_wifi`, which for now only knows how to use eWeLink. If
+    eWeLink is not available (its login fails today), BMO skips the wifi
+    ones, says so («Todavía no sé controlar «…»…») and executes the rest of
+    the order.
 
-### Rutinas con frase exacta (A2)
+### Routines with an exact phrase (A2)
 
-- Las escenas pasan a llamarse «rutinas» en la interfaz y ganan:
-  - `phrases`: frases disparadoras, dichas tal cual y sin verbo, como en
-    Alexa. Admiten patrones: `(a|b)` para alternativas y `[x]` para algo
-    opcional (`src/tools/commands/patterns.rs`, hasta 64 variantes por
-    patrón).
-  - `reply`: lo que dice BMO al lanzarla. Una rutina sin acciones y con
-    respuesta es una contestación fija.
-- Las frases se comprueban antes que el saludo, así que «buenas noches»
-  puede ser una rutina. «Oye BMO» o «por favor» alrededor de la frase no
-  cuentan.
-- Se valida que cada frase lance una sola rutina.
-- El corpus pasa de 46 a 67 frases.
+- Scenes are now called «rutinas» (routines) in the interface and gain:
+  - `phrases`: trigger phrases, said as they are and without a verb, as in
+    Alexa. They accept patterns: `(a|b)` for alternatives and `[x]` for
+    something optional (`src/tools/commands/patterns.rs`, up to 64 variants
+    per pattern).
+  - `reply`: what BMO says when it launches it. A routine with no actions
+    and a reply is a fixed answer.
+- Phrases are checked before the greeting, so «buenas noches» can be a
+  routine. «Oye BMO» or «por favor» around the phrase do not count.
+- It is validated that each phrase launches a single routine.
+- The corpus goes from 46 to 67 phrases.
 
 ### Web (A3, A4)
 
-- Un menú lateral animado (`web/nav.js`) en todas las páginas: Chat,
-  Directo, Grabaciones, Rutinas y Ajustes. En la cara es un solo botón
-  flotante con la cara de BMO, que se esconde solo.
-- Tema compartido `web/theme.css` con un aire a BMO sin pasarse: el verde
-  azulado de su cuerpo, el verde claro de su pantalla y los colores de sus
-  botones como acentos. Oscuro por defecto; claro si el sistema lo pide.
-- Todas las páginas viven en `web/` (`directo.html`, `grabaciones.html`,
-  `rutinas.html`, `ajustes.html`) y se sirven con `no-cache`. Cambiar la
-  interfaz ya no obliga a recompilar.
-- `/rutinas` sustituye a `/comandos`, que redirige allí:
-  - Estancias: nombre, alias y casillas con sus dispositivos.
-  - Dispositivos: tipo, estancia y alias, y también dispositivos wifi.
-  - Rutinas: frases, con vista previa de lo que generan, respuesta y
-    acciones.
-  - Cada elemento es una fila plegable con su resumen.
-- API nueva: `PUT/DELETE /api/catalog/rooms` y `POST /api/catalog/expand`.
-  `/api/catalog/devices` acepta `kind` y `backend`, y `/api/catalog/scenes`
-  acepta `phrases` y `reply`.
-- Se descarta Astro: un tema y un menú compartidos resuelven lo mismo sin
-  añadir un paso de build con Node.
+- An animated side menu (`web/nav.js`) on every page: Chat, Directo (live
+  view), Grabaciones (recordings), Rutinas and Ajustes. On the face it is a
+  single floating button with BMO's face, which hides by itself.
+- Shared theme `web/theme.css` with a BMO feel without overdoing it: the
+  teal of its body, the light green of its screen and the colors of its
+  buttons as accents. Dark by default; light if the system asks for it.
+- All pages live in `web/` (`directo.html`, `grabaciones.html`,
+  `rutinas.html`, `ajustes.html`) and are served with `no-cache`. Changing
+  the interface no longer requires recompiling.
+- `/rutinas` replaces `/comandos`, which redirects there:
+  - Rooms: name, aliases and checkboxes with their devices.
+  - Devices: type, room and aliases, and also wifi devices.
+  - Routines: phrases, with a preview of what they generate, reply and
+    actions.
+  - Each element is a collapsible row with its summary.
+- New API: `PUT/DELETE /api/catalog/rooms` and `POST /api/catalog/expand`.
+  `/api/catalog/devices` accepts `kind` and `backend`, and
+  `/api/catalog/scenes` accepts `phrases` and `reply`.
+- Astro is discarded: a shared theme and menu solve the same thing without
+  adding a Node build step.
 
-## 2026-11-13 — Órdenes sin LLM: dispositivos, ajustes y tiempo, encadenadas
+## 2026-11-13 — Commands without an LLM: devices, settings and weather, chained
 
-BMO entiende órdenes por texto sin usar ningún modelo, sueltas o
-encadenadas: «apaga la cocina y enciende el salón».
+BMO understands text commands without using any model, single or chained:
+«apaga la cocina y enciende el salón».
 
-### Cambios
+### Changes
 
-- Nuevo `src/tools/commands/`:
-  - Divide la frase en cláusulas por puntuación y por «y», «luego»,
-    «después»… Una cláusula corta sin verbo hereda el anterior: «enciende el
-    pasillo y la cocina».
-  - Pregunta a cada herramienta con `Tool::match_clause`.
-  - Es todo o nada: si una parte no se conoce, no ejecuta ninguna
+- New `src/tools/commands/`:
+  - Splits the sentence into clauses by punctuation and by «y», «luego»,
+    «después»… A short clause without a verb inherits the previous one:
+    «enciende el pasillo y la cocina».
+  - Asks each tool with `Tool::match_clause`.
+  - It is all or nothing: if one part is not known, none is executed
     («No sé qué es «garaje». No he hecho nada.»).
-  - Las respuestas encadenadas salen como frases separadas.
-- Catálogo `data/comandos.json` (`CatalogStore`):
-  - Alias y habitación por dispositivo, y escenas.
-  - Se valida que ningún nombre ni alias choque, incluso sin acentos.
-  - «Todo», «todas las luces» y «las luces» están reservados.
-- Herramientas nuevas, todas `intent_only`, así que el LLM no las ve y
-  conserva el habla por frases:
-  - `control_device`: dispositivos, habitaciones, escenas y «todas las
-    luces». Confirma con las palabras del usuario («He encendido la luz del
+  - Chained replies come out as separate sentences.
+- Catalogue `data/comandos.json` (`CatalogStore`):
+  - Aliases and room per device, and scenes.
+  - It is validated that no name or alias clashes, even without accents.
+  - «Todo», «todas las luces» and «las luces» are reserved.
+- New tools, all `intent_only`, so the LLM does not see them and keeps
+  sentence-by-sentence speech:
+  - `control_device`: devices, rooms, scenes and «todas las luces». It
+    confirms with the user's own words («He encendido la luz del
     pasillo.»).
-  - `device_status`: «¿está encendida…?» y «¿qué dispositivos tienes?».
-  - `bmo_settings`: detección y avisos de gatos, «avísame cada 15 minutos»
-    y «¿están activadas las alertas?».
-  - `get_weather`: Open-Meteo para Alicante centro (), configurable
-    en `[weather]`, con caché de 10 minutos. Hoy, mañana, pasado mañana y
-    «¿va a llover?».
-- Página `/comandos` («Órdenes» en el menú):
-  - Edita alias, habitaciones y escenas.
-  - «Probar una frase» enseña qué haría BMO sin ejecutar nada.
-  - API en `/api/catalog`.
-- Telegram pierde su atajo propio «enciende/apaga» (`telegram/commands.rs`):
-  ahora todos los canales usan el mismo resolutor.
-- Corpus de 47 frases en `src/tools/commands/corpus.toml`, comprobado en
-  los tests.
+  - `device_status`: «¿está encendida…?» and «¿qué dispositivos tienes?».
+  - `bmo_settings`: cat detection and alerts, «avísame cada 15 minutos» and
+    «¿están activadas las alertas?».
+  - `get_weather`: Open-Meteo for central Alicante (), configurable in
+    `[weather]`, with a 10-minute cache. Today, tomorrow, the day after
+    tomorrow and «¿va a llover?».
+- Page `/comandos` («Órdenes» in the menu):
+  - Edits aliases, rooms and scenes.
+  - «Probar una frase» shows what BMO would do without executing anything.
+  - API at `/api/catalog`.
+- Telegram loses its own «enciende/apaga» shortcut (`telegram/commands.rs`):
+  now all channels use the same resolver.
+- Corpus of 47 phrases in `src/tools/commands/corpus.toml`, checked in the
+  tests.
 
-### Fallos antiguos corregidos
+### Old bugs fixed
 
-- `build_domotics` solo usaba Zigbee si ya conocía algún dispositivo justo al
-  conectar, y en ese momento la lista siempre está vacía. Así que la
-  domótica quedaba desconectada y el atajo de Telegram tampoco podía
-  funcionar. Ahora basta con que MQTT conecte.
-- El cliente Zigbee buscaba el estado en `zigbee2mqtt/<nombre>/state`, pero
-  Zigbee2MQTT lo publica en `zigbee2mqtt/<nombre>`. Además, el mensaje de
-  `availability` («online») pisaba el encendido/apagado.
+- `build_domotics` only used Zigbee if it already knew some device right at
+  connection time, and at that moment the list is always empty. So home
+  automation stayed disconnected and the Telegram shortcut could not work
+  either. Now it is enough for MQTT to connect.
+- The Zigbee client looked for the state at `zigbee2mqtt/<name>/state`, but
+  Zigbee2MQTT publishes it at `zigbee2mqtt/<name>`. Also, the `availability`
+  message («online») overwrote the on/off state.
 
-### Verificación en la Pi
+### Verification on the Pi
 
-- 254 tests pasan.
-- Por el chat web: «Enciende el pasillo» y «apaga la entrada, por favor»
-  publican `{"state":"ON"}` y `{"state":"OFF"}` en `zigbee2mqtt/luz
+- 254 tests pass.
+- Through the web chat: «Enciende el pasillo» and «apaga la entrada, por
+  favor» publish `{"state":"ON"}` and `{"state":"OFF"}` to `zigbee2mqtt/luz
   pasillo/set`.
-- «¿Qué tiempo hace?»: 0,27 s con red y 0,06 s desde la caché.
-- «¿Qué hora es y qué tiempo hace?» encadena las dos respuestas.
-- «Apaga la cocina y enciende el pasillo» se rechaza entera.
-- La API rechaza un alias repetido.
-- **La luz no se ha encendido de verdad**: el dongle Zigbee no aparece en
-  `lsusb` y `bmo-zigbee2mqtt` reinicia en bucle. Falta reconectarlo.
+- «¿Qué tiempo hace?»: 0.27 s with network and 0.06 s from the cache.
+- «¿Qué hora es y qué tiempo hace?» chains the two replies.
+- «Apaga la cocina y enciende el pasillo» is rejected entirely.
+- The API rejects a repeated alias.
+- **The light did not actually turn on**: the Zigbee dongle does not appear
+  in `lsusb` and `bmo-zigbee2mqtt` restarts in a loop. It still needs to be
+  reconnected.
 
-## 2026-11-13 — La voz del chat web suena en el dispositivo que pregunta
+## 2026-11-13 — Web chat voice plays on the device that asks
 
-Antes, las respuestas del chat web sonaban siempre por el HDMI de la Pi,
-aunque escribieras desde el móvil. Ahora suenan en el navegador que envía el
-mensaje.
+Before, web chat replies always played through the Pi's HDMI, even if you
+typed from your phone. Now they play in the browser that sends the message.
 
-### Cambios
+### Changes
 
-- La página envía `"audio":"client"` en cada mensaje. Para cada frase, el
-  servidor manda un evento `speak_audio` con su sincronización labial y, a
-  continuación, el WAV en un frame binario del WebSocket. Al final manda
-  `speak_end`.
-- El navegador encola las frases sin huecos con Web Audio. La boca arranca
-  cuando suena cada frase y compensa la latencia de salida del propio
-  dispositivo. Al terminar, el navegador responde `{"action":"spoken"}`, y
-  solo entonces el estado global vuelve a Idle; si no responde, vuelve a los
-  10 s de margen.
-- Mientras dura su propia respuesta, la cara de esa pestaña sigue a su cola
-  de audio y no al estado global. Entre frases, si la siguiente aún se está
-  generando, pone cara de pensar.
-- Nada suena en la Pi ni se toma el turno del altavoz, así que un mensaje de
-  walkie-talkie puede sonar a la vez.
-- Los navegadores móviles solo permiten reproducir audio tras un gesto del
-  usuario. Por eso el contexto de audio se desbloquea al pulsar Enviar o
-  Enter.
-- `?audio=bmo` en la URL mantiene el comportamiento anterior (altavoz de la
-  Pi). Los clientes que no envían `audio`, como el benchmark, también siguen
-  sonando por el HDMI.
-- El WebSocket lee los mensajes en un bucle aparte del que contesta, para
-  poder recibir el `spoken` mientras se responde. Las respuestas siguen
-  saliendo de una en una.
-- La voz local (micrófono) y Telegram no cambian.
+- The page sends `"audio":"client"` in every message. For each sentence, the
+  server sends a `speak_audio` event with its lip-sync and then the WAV in a
+  binary WebSocket frame. At the end it sends `speak_end`.
+- The browser queues the sentences without gaps using Web Audio. The mouth
+  starts when each sentence plays and compensates for the device's own
+  output latency. When finished, the browser answers `{"action":"spoken"}`,
+  and only then does the global state return to Idle; if it does not answer,
+  it returns after a 10 s margin.
+- While its own reply lasts, that tab's face follows its audio queue and not
+  the global state. Between sentences, if the next one is still being
+  generated, it shows the thinking face.
+- Nothing plays on the Pi and the speaker's turn is not taken, so a
+  walkie-talkie message can play at the same time.
+- Mobile browsers only allow audio playback after a user gesture. That is why
+  the audio context is unlocked when pressing Send or Enter.
+- `?audio=bmo` in the URL keeps the previous behavior (the Pi's speaker).
+  Clients that do not send `audio`, such as the benchmark, also keep playing
+  through HDMI.
+- The WebSocket reads messages in a loop separate from the one that answers,
+  so it can receive `spoken` while a reply is in progress. Replies still go
+  out one at a time.
+- Local voice (microphone) and Telegram do not change.
 
-### Verificación
+### Verification
 
-- 257 tests pasan, entre ellos los nuevos de `speaker::speak_stream_to_client`
-  (respuesta vacía, cliente que se va, acks antiguos) y de los frames del
-  WebSocket.
-- Probado en la Pi con un cliente WebSocket real. «Hola BMO»: el primer WAV
-  (192 KB) llega a 1,4 s y el Idle tras el ack. El chiste llega en dos frases;
-  la primera, a 4,6 s. No se lanzó ningún `pw-play` en la Pi.
-- Primera prueba en el móvil: no sonó. El primer mensaje usó la página
-  vieja, que el móvil tenía en caché, y sonó por el HDMI de la Pi.
+- 257 tests pass, including the new ones for
+  `speaker::speak_stream_to_client` (empty reply, client that leaves, old
+  acks) and for the WebSocket frames.
+- Tested on the Pi with a real WebSocket client. «Hola BMO»: the first WAV
+  (192 KB) arrives at 1.4 s and Idle after the ack. The joke arrives in two
+  sentences; the first, at 4.6 s. No `pw-play` was launched on the Pi.
+- First test on the phone: no sound. The first message used the old page,
+  which the phone had cached, and played through the Pi's HDMI.
 
-### Corrección: caché y reproducción en el móvil
+### Fix: cache and playback on the phone
 
-- Los ficheros de `web/` se sirven con `Cache-Control: no-cache`. El
-  navegador revalida con `Last-Modified`, así que el móvil ya no se queda con
-  un cliente antiguo.
-- La voz se reproduce con un único elemento `<audio>` en lugar de Web Audio.
-  En iPhone, Web Audio lo silencia el interruptor de silencio y necesita su
-  propio desbloqueo. El `<audio>` se desbloquea con 50 ms de silencio al
-  pulsar Enviar y después reproduce cada frase. Además se pide
-  `navigator.audioSession.type = 'playback'` (Safari 17+).
-- La boca arranca con el evento `playing` del audio. Si el navegador bloquea
-  el sonido, BMO mueve la boca en silencio, la barra de estado explica el
-  motivo y el `spoken` informa al servidor de lo reproducido y del error.
-  Queda en el log como `web client could not play the reply audio`.
-- Cada mensaje del chat web registra en el log su salida (`Client` o
-  `Speaker`).
-- Verificado en el móvil el 2026-11-13: la respuesta suena en el teléfono y
-  el log registra `output=Client` y `played=1`. Solo se ha probado un móvil;
-  falta comprobar la otra plataforma (iOS o Android). El Chromium
-  headless de la Pi no carga hoy ninguna página http, así que no se pudo
-  probar en un navegador.
+- The files in `web/` are served with `Cache-Control: no-cache`. The browser
+  revalidates with `Last-Modified`, so the phone no longer keeps an old
+  client.
+- Voice plays through a single `<audio>` element instead of Web Audio. On
+  iPhone, Web Audio is muted by the silent switch and needs its own unlock.
+  The `<audio>` is unlocked with 50 ms of silence when pressing Send and then
+  plays each sentence. Also `navigator.audioSession.type = 'playback'` is
+  requested (Safari 17+).
+- The mouth starts with the audio's `playing` event. If the browser blocks
+  the sound, BMO moves the mouth silently, the status bar explains why, and
+  `spoken` reports to the server what was played and the error. It stays in
+  the log as `web client could not play the reply audio`.
+- Each web chat message logs its output (`Client` or `Speaker`).
+- Verified on the phone on 2026-11-13: the reply plays on the phone and the
+  log records `output=Client` and `played=1`. Only one phone has been
+  tested; the other platform (iOS or Android) is still to be checked. The
+  Pi's headless Chromium currently loads no http page at all, so it could
+  not be tested in a browser.
 
-## 2026-11-12 — Latencia del chat: intenciones, voz rápida y habla por frases
+## 2026-11-12 — Chat latency: intents, fast voice and speech by sentences
 
-### Medición inicial
+### Initial measurement
 
-`scripts/bench_chat_latency.py` envía mensajes por `/ws` y mide la respuesta
-y el fin de la síntesis TTS. Con visión activa, el tiempo hasta que BMO puede
-hablar era de **22–27 s**:
+`scripts/bench_chat_latency.py` sends messages through `/ws` and measures the
+response and the end of TTS synthesis. With vision active, the time until BMO
+could speak was **22–27 s**:
 
-| Mensaje | Respuesta | TTS | Total |
+| Message | Response | TTS | Total |
 |---|---|---|---|
-| «Hola BMO, ¿qué tal?» | 17,0–18,1 s | 4,4–5,7 s | 22,5–22,7 s |
-| «¿Qué hora es?» | 20,2–21,0 s | 5,6–5,8 s | 26,0–26,6 s |
-| «Cuéntame un chiste corto» | 12,5–13,1 s | 9,7–10,0 s | 22,5–22,7 s |
+| «Hola BMO, ¿qué tal?» | 17.0–18.1 s | 4.4–5.7 s | 22.5–22.7 s |
+| «¿Qué hora es?» | 20.2–21.0 s | 5.6–5.8 s | 26.0–26.6 s |
+| «Cuéntame un chiste corto» | 12.5–13.1 s | 9.7–10.0 s | 22.5–22.7 s |
 
-- El router FunctionGemma tardaba ~6 s y respondía «sin herramienta» incluso
-  para «¿Qué hora es?».
-- Hailo FC-v1 tardaba 6,5 s en el chiste, 8 s en el saludo y 15,6 s en la hora.
-  Además respondía al saludo con la hora: llamaba a `get_time`.
-- Piper arrancaba un proceso por petición y recargaba el modelo de 114 MB
-  (~1,5 s); la síntesis va a RTF 1,6–2 con la cámara y la visión ocupando CPU.
+- The FunctionGemma router took ~6 s and answered «no tool» even for «¿Qué
+  hora es?».
+- Hailo FC-v1 took 6.5 s on the joke, 8 s on the greeting and 15.6 s on the
+  time. It also answered the greeting with the time: it called `get_time`.
+- Piper started one process per request and reloaded the 114 MB model
+  (~1.5 s); synthesis runs at RTF 1.6–2 with the camera and vision using
+  CPU.
 
-### Cambios
+### Changes
 
-- Nuevo `src/tools/intents.rs`: normaliza el texto (minúsculas, sin acentos ni
-  puntuación) y reconoce preguntas de hora o fecha y saludos sueltos.
-- `Tool::match_intent` y `Tool::intent_only`: `chat_with_tools` prueba las
-  intenciones antes que ningún modelo. La hora y la fecha se responden con
-  `get_time` en microsegundos y los saludos con una frase fija de BMO. Afecta
-  a web, Telegram y voz.
-- Las herramientas `intent_only` (hoy `get_time`) ya no se ofrecen a los
-  modelos: no aparecen en el prompt del router, en el bloque del system prompt
-  ni en el `tools_json` de Hailo. Sin herramientas para el modelo, el router no
-  arranca llama-cli. El prompt de Hailo es más corto y deja de llamar a
-  `get_time` con los saludos.
-- El alcance de `get_time` ya no depende de los acentos: «que dia es» responde
-  el día de la semana.
-- `scripts/tts_server.py` mantiene un único proceso `piper --json-input`. El
-  modelo se carga una vez; si piper falla o se pasa del tiempo, se reinicia.
-  Medido en el puerto 5006 junto al servicio: 4,3 → 2,9–3,3 s para una frase
-  corta y 10,4 → 7,3–9,2 s para tres frases.
+- New `src/tools/intents.rs`: normalizes the text (lowercase, no accents or
+  punctuation) and recognizes time or date questions and standalone
+  greetings.
+- `Tool::match_intent` and `Tool::intent_only`: `chat_with_tools` tries the
+  intents before any model. Time and date are answered with `get_time` in
+  microseconds and greetings with a fixed BMO phrase. It affects web,
+  Telegram and voice.
+- `intent_only` tools (today `get_time`) are no longer offered to the
+  models: they do not appear in the router prompt, in the system prompt
+  block or in Hailo's `tools_json`. With no tools for the model, the router
+  does not launch llama-cli. Hailo's prompt is shorter and stops calling
+  `get_time` on greetings.
+- The scope of `get_time` no longer depends on accents: «que dia es» answers
+  the day of the week.
+- `scripts/tts_server.py` keeps a single `piper --json-input` process. The
+  model is loaded once; if piper fails or times out, it is restarted.
+  Measured on port 5006 next to the service: 4.3 → 2.9–3.3 s for a short
+  phrase and 10.4 → 7.3–9.2 s for three phrases.
 
-### Voz más rápida (desplegada)
+### Faster voice (deployed)
 
-- Nueva voz `es_MX-ald-medium` (63 MB): RTF 0,29 frente a 1,6–1,8 de
-  `es_AR-daniela-high`, unas 6 veces más rápida. Misma frecuencia (22 050 Hz).
-  `bmo-tts.service` exporta el nuevo `PIPER_MODEL`. Para volver atrás basta
-  con poner de nuevo `es_AR-daniela-high.onnx`, que sigue en `models/piper/`.
-- Medido por `/ws` con el binario de producción, que aún no lleva los cambios
-  de intenciones: el TTS pasa de 4,4–10,0 s a **1,1–3,1 s** y el total queda
-  en 15,7–23,8 s. Lo que queda es router + Hailo, hasta desplegar esta rama.
-- El sidecar desplegado aún arranca piper en cada petición; el proceso
-  persistente llega con esta rama.
+- New voice `es_MX-ald-medium` (63 MB): RTF 0.29 versus 1.6–1.8 for
+  `es_AR-daniela-high`, about 6 times faster. Same sample rate (22,050 Hz).
+  `bmo-tts.service` exports the new `PIPER_MODEL`. To go back, just set
+  `es_AR-daniela-high.onnx` again, which is still in `models/piper/`.
+- Measured through `/ws` with the production binary, which does not yet
+  carry the intent changes: TTS goes from 4.4–10.0 s to **1.1–3.1 s** and the
+  total comes to 15.7–23.8 s. What remains is router + Hailo, until this
+  branch is deployed.
+- The deployed sidecar still starts piper on every request; the persistent
+  process arrives with this branch.
 
-### Resultado desplegado
+### Deployed result
 
-Binario cruzado en arch (Podman) sobre `4475f31` (lip-sync y NPU compartida),
-con `bmo-tts` y `bmo-ai` reiniciados. Mismos mensajes por `/ws`, con visión
-activa, dos pasadas y Hailo ya caliente:
+Binary cross-built on arch (Podman) on `4475f31` (lip-sync and shared NPU),
+with `bmo-tts` and `bmo-ai` restarted. Same messages through `/ws`, with
+vision active, two passes and Hailo already warm:
 
-| Mensaje | Antes | Después |
+| Message | Before | After |
 |---|---|---|
-| «Hola BMO, ¿qué tal?» | 22,5–22,7 s | **1,5 s** (0,0 s de respuesta + 1,4 s de TTS) |
-| «¿Qué hora es?» | 26,0–26,6 s | **0,7 s** (0,0 s + 0,7 s) |
-| «Cuéntame un chiste corto» | 22,5–22,7 s | **8,2 s** (6,0 s de Hailo + 2,2 s de TTS) |
+| «Hola BMO, ¿qué tal?» | 22.5–22.7 s | **1.5 s** (0.0 s response + 1.4 s TTS) |
+| «¿Qué hora es?» | 26.0–26.6 s | **0.7 s** (0.0 s + 0.7 s) |
+| «Cuéntame un chiste corto» | 22.5–22.7 s | **8.2 s** (6.0 s Hailo + 2.2 s TTS) |
 
-- Ya no se lanza llama-cli y Hailo recibe `0 tools`. El saludo ya no responde
-  con la hora.
-- La primera petición tras arrancar tarda ~13 s porque el bridge carga el HEF.
-- Desde el lip-sync, el servidor espera a que termine la reproducción antes de
-  leer el siguiente mensaje. `bench_chat_latency.py` espera el estado `Idle`
-  para que una respuesta no cuente el audio de la anterior.
+- llama-cli is no longer launched and Hailo receives `0 tools`. The greeting
+  no longer answers with the time.
+- The first request after startup takes ~13 s because the bridge loads the
+  HEF.
+- Since lip-sync, the server waits for playback to finish before reading the
+  next message. `bench_chat_latency.py` waits for the `Idle` state so that a
+  response does not count the audio of the previous one.
 
-### Habla por frases mientras Hailo genera
+### Speech by sentences while Hailo generates
 
-- `hailo_bmo_bridge` acepta `msg_type 2`: envía cada fragmento generado en
-  su propio frame y termina con un frame vacío. Si la generación falla
-  escribe el frame `0xFFFFFFFF` en lugar de no responder; antes BMO se
-  quedaba esperando para siempre. Bridge recompilado en la Pi; el anterior
-  queda en `build/hailo_bmo_bridge.prev-2026-11-12`.
-- `LlmEngine::complete_structured_stream`: Hailo decodifica el UTF-8 aunque
-  un token corte un carácter. Si la tubería se rompe, reinicia el bridge.
-- `src/tts/sentences.rs` divide el texto en frases a medida que llega, quita
-  `<|im_end|>` y nunca habla una respuesta que empiece como una llamada a
-  herramienta. `chat_with_tools_streaming` solo hace streaming si ninguna
-  herramienta se ofrece al modelo; si no, usa el camino normal.
-- `speaker::speak_stream` sintetiza la frase siguiente mientras suena la
-  actual, con lip-sync por frase. Si la siguiente aún no está, la cara vuelve
-  a *Thinking* en lugar de mover la boca en silencio.
-- `bench_chat_latency.py` mide el tiempo hasta el primer audio con la marca
-  de tiempo del log de TTS.
+- `hailo_bmo_bridge` accepts `msg_type 2`: it sends each generated chunk in
+  its own frame and ends with an empty frame. If generation fails it writes
+  the frame `0xFFFFFFFF` instead of not answering; before, BMO would wait
+  forever. Bridge recompiled on the Pi; the previous one is kept at
+  `build/hailo_bmo_bridge.prev-2026-11-12`.
+- `LlmEngine::complete_structured_stream`: Hailo decodes the UTF-8 even if a
+  token cuts a character. If the pipe breaks, it restarts the bridge.
+- `src/tts/sentences.rs` splits the text into sentences as it arrives,
+  strips `<|im_end|>` and never speaks a reply that starts like a tool call.
+  `chat_with_tools_streaming` only streams if no tool is offered to the
+  model; otherwise it uses the normal path.
+- `speaker::speak_stream` synthesizes the next sentence while the current
+  one plays, with per-sentence lip-sync. If the next one is not ready yet,
+  the face goes back to *Thinking* instead of moving the mouth in silence.
+- `bench_chat_latency.py` measures the time to first audio using the
+  timestamp in the TTS log.
 
-Medido por `/ws` (dos pasadas, visión activa, Hailo caliente):
+Measured through `/ws` (two passes, vision active, Hailo warm):
 
-| Mensaje | Primer audio | Respuesta completa |
+| Message | First audio | Full response |
 |---|---|---|
-| «Hola BMO, ¿qué tal?» | 1,1–1,6 s | 0,0 s |
-| «¿Qué hora es?» | 0,6 s | 0,0 s |
-| «Cuéntame un chiste corto» | 3,7 s | 3,6 s |
-| «Cuéntame una historia corta sobre Finn y Jake» | **1,8 s** | 12,6 s |
+| «Hola BMO, ¿qué tal?» | 1.1–1.6 s | 0.0 s |
+| «¿Qué hora es?» | 0.6 s | 0.0 s |
+| «Cuéntame un chiste corto» | 3.7 s | 3.6 s |
+| «Cuéntame una historia corta sobre Finn y Jake» | **1.8 s** | 12.6 s |
 
-Todas por debajo de 4 s. Hailo genera unos 24 caracteres/s, más rápido de lo
-que BMO habla, así que tras la primera frase no hay que esperar.
+All under 4 s. Hailo generates about 24 characters/s, faster than BMO
+speaks, so after the first sentence there is nothing to wait for.
 
-### Precalentamiento al arrancar
+### Pre-warm at startup
 
-- `LlmEngine::warm_up`: al iniciar, BMO arranca el bridge Hailo y hace una
-  generación corta en segundo plano (~14 s). El primer chat tras reiniciar
-  pasa de 11,2 s a **1,9 s** hasta el primer audio. Si llega un chat durante
-  el precalentamiento, espera al mutex del motor, lo mismo que tardaría
-  cargando el modelo por su cuenta.
+- `LlmEngine::warm_up`: at startup, BMO launches the Hailo bridge and runs a
+  short generation in the background (~14 s). The first chat after a restart
+  goes from 11.2 s to **1.9 s** until the first audio. If a chat arrives
+  during the pre-warm, it waits for the engine's mutex, the same as it would
+  take loading the model by itself.
 
-### Pendiente
+### Pending
 
-- Solo el chat web hace streaming. Telegram envía texto y nota de voz (no lo
-  necesita) y la voz local está parada sin wake word; no se han medido.
-- El log sigue diciendo «FunctionGemma selected no tool» aunque el router ya
-  no se ejecuta.
-- El texto aparece en el chat al terminar la respuesta, no frase a frase.
+- Only the web chat streams. Telegram sends text and a voice note (it does
+  not need it) and local voice is stopped without a wake word; neither has
+  been measured.
+- The log still says «FunctionGemma selected no tool» even though the router
+  no longer runs.
+- The text appears in the chat when the reply finishes, not sentence by
+  sentence.
 
-## 2026-11-11 — La visión y el LLM comparten la NPU Hailo
+## 2026-11-11 — Vision and the LLM share the Hailo NPU
 
-- Desde el 28/09 el chat con `LLM_ENGINE=hailo` respondía «Error: Inference
-  failed»: la visión abría el Hailo-10H con el grupo de VDevice por defecto
-  (`UNIQUE`, exclusivo) y el bridge del LLM fallaba con
+- Since 28/09 the chat with `LLM_ENGINE=hailo` answered «Error: Inference
+  failed»: vision opened the Hailo-10H with the default VDevice group
+  (`UNIQUE`, exclusive) and the LLM bridge failed with
   `HAILO_OUT_OF_PHYSICAL_DEVICES`.
-- El Hailo-10H comparte el dispositivo entre procesos sin el servicio de
-  HailoRT si todos usan el mismo grupo. Ahora `hailonet` lleva
-  `vdevice-group-id=SHARED` y el bridge crea su VDevice con `group_id`
-  `SHARED` y planificador round-robin (`HAILO_BMO_VDEVICE_GROUP`, que BMO
-  exporta desde `config::HAILO_VDEVICE_GROUP`). Un test comprueba que ambas
-  constantes coinciden.
-- Bridge recompilado en la Pi (`tools/hailo-bmo-bridge/build/`); el anterior
-  queda en `hailo_bmo_bridge.prev-2026-11-11`.
-- Medido en la Pi: compartir no ralentiza el LLM (15,6 s y 7,8 s por petición
-  con la detección pausada; 15,6 s y 7,9 s con ella activa) y la visión sigue
-  procesando durante la inferencia.
-- Si el LLM solo devuelve una llamada a una herramienta inexistente, o JSON
-  de llamada cortado por el límite de tokens (Qwen FC-v1 lo hace en
-  conversación), BMO responde «Uy, eso todavía no sé hacerlo…» en vez de
-  mostrar y leer el JSON.
-- Si Piper falla, la cara ya no mueve la boca sin audio.
+- The Hailo-10H shares the device between processes without the HailoRT
+  service if they all use the same group. Now `hailonet` carries
+  `vdevice-group-id=SHARED` and the bridge creates its VDevice with
+  `group_id` `SHARED` and a round-robin scheduler
+  (`HAILO_BMO_VDEVICE_GROUP`, which BMO exports from
+  `config::HAILO_VDEVICE_GROUP`). A test checks that both constants match.
+- Bridge recompiled on the Pi (`tools/hailo-bmo-bridge/build/`); the
+  previous one is kept at `hailo_bmo_bridge.prev-2026-11-11`.
+- Measured on the Pi: sharing does not slow the LLM (15.6 s and 7.8 s per
+  request with detection paused; 15.6 s and 7.9 s with it active) and vision
+  keeps processing during inference.
+- If the LLM only returns a call to a nonexistent tool, or call JSON cut off
+  by the token limit (Qwen FC-v1 does this in conversation), BMO answers
+  «Uy, eso todavía no sé hacerlo…» instead of showing and reading out the
+  JSON.
+- If Piper fails, the face no longer moves the mouth without audio.
 
-## 2026-11-11 — Cara de BMO con sincronización labial
+## 2026-11-11 — BMO's face with lip-sync
 
-- La cara deja de cambiar entre los SVG `web/faces/Rosto-*.svg` (cada cambio
-  descargaba y decodificaba una imagen; de ahí el desfase). Ahora es un único
-  SVG paramétrico (`web/face.js`) animado con `requestAnimationFrame`: ojos,
-  parpadeos, miradas, cejas, inclinación de cabeza y boca con dientes y lengua.
-  El bucle se detiene solo cuando no hay movimiento.
-- 12 visemas para el español (reposo, M/B/P, F, A, E, I, O, U, L/T/D/N/R,
-  S/Z, K/G/J, CH/LL/Y) en lugar de abrir y cerrar la boca.
-- Nuevo `src/lipsync.rs`: pasa el texto a visemas con reglas ortográficas
-  (dígrafos, `h` muda, `qu`/`gue`/`gui`) y los reparte sobre los tramos con
-  voz del WAV real de Piper; la envolvente de volumen (1 byte cada 20 ms)
-  regula cuánto se abre la boca. Si no hay audio, usa tiempos estimados.
-- Nuevo `src/tts/speaker.rs`, compartido por el chat web y el bucle de voz:
-  sintetiza (la cara sigue en «pensando»), lanza `pw-play`, emite el evento
-  `speak` por WebSocket a todas las caras abiertas, pasa a *Speaking*, espera
-  a que termine el audio y vuelve a *Idle*. Antes *Idle* llegaba a los 3 s
-  fijos en la web y al instante en el orquestador.
-- El candado del altavoz (`speaker_lock`, antes `walkie_talkie_lock`)
-  serializa también las respuestas de BMO.
-- Nuevas poses: «pensando» mira arriba de un lado a otro con una ceja
-  levantada y puntos suspensivos (sustituye a la cara sacando la lengua);
-  «escuchando» abre los ojos y levanta las cejas; «desconectado» los cierra.
-- `?lipsync=<ms>` en la URL ajusta el retardo de salida del altavoz
-  (60 ms por defecto). `BmoFace.demo()` en la consola recorre los visemas.
-- `chat_with_tools` ejecuta el LLM y el router FunctionGemma en
-  `spawn_blocking`. Al bloquear un worker de tokio, el estado *Thinking*
-  llegaba a la cara web después de la respuesta (≈6 s tarde); ahora llega a
-  los ~20 ms.
-- Binario compilado en cruzado en arch (Podman, `rust:1.96-slim-bookworm`
-  con sysroot arm64 de OpenSSL, ALSA, libusb, udev y GStreamer; whisper.cpp
-  con `GGML_NATIVE=OFF` y `-mcpu=cortex-a76`) y desplegado. Prueba en la Pi:
-  el evento `speak` llega con *Speaking* y *Idle* llega ~60–100 ms después
-  del final del audio.
+- The face stops switching between the `web/faces/Rosto-*.svg` SVGs (each
+  switch downloaded and decoded an image; hence the lag). Now it is a single
+  parametric SVG (`web/face.js`) animated with `requestAnimationFrame`:
+  eyes, blinks, gazes, eyebrows, head tilt and a mouth with teeth and
+  tongue. The loop stops by itself when there is no movement.
+- 12 visemes for Spanish (rest, M/B/P, F, A, E, I, O, U, L/T/D/N/R, S/Z,
+  K/G/J, CH/LL/Y) instead of just opening and closing the mouth.
+- New `src/lipsync.rs`: turns the text into visemes with orthographic rules
+  (digraphs, silent `h`, `qu`/`gue`/`gui`) and spreads them over the voiced
+  segments of the real Piper WAV; the volume envelope (1 byte every 20 ms)
+  regulates how far the mouth opens. If there is no audio, it uses estimated
+  timings.
+- New `src/tts/speaker.rs`, shared by the web chat and the voice loop: it
+  synthesizes (the face stays on «thinking»), launches `pw-play`, emits the
+  `speak` event over WebSocket to every open face, switches to *Speaking*,
+  waits for the audio to finish and returns to *Idle*. Before, *Idle* came
+  after a fixed 3 s on the web and instantly in the orchestrator.
+- The speaker lock (`speaker_lock`, formerly `walkie_talkie_lock`) also
+  serializes BMO's replies.
+- New poses: «thinking» looks up from side to side with one eyebrow raised
+  and an ellipsis (replacing the face sticking out its tongue); «listening»
+  opens the eyes and raises the eyebrows; «offline» closes them.
+- `?lipsync=<ms>` in the URL adjusts the speaker's output delay (60 ms by
+  default). `BmoFace.demo()` in the console runs through the visemes.
+- `chat_with_tools` runs the LLM and the FunctionGemma router in
+  `spawn_blocking`. When blocking a tokio worker, the *Thinking* state
+  reached the web face after the reply (≈6 s late); now it arrives in ~20
+  ms.
+- Binary cross-compiled on arch (Podman, `rust:1.96-slim-bookworm` with an
+  arm64 sysroot of OpenSSL, ALSA, libusb, udev and GStreamer; whisper.cpp
+  with `GGML_NATIVE=OFF` and `-mcpu=cortex-a76`) and deployed. Test on the
+  Pi: the `speak` event arrives with *Speaking* and *Idle* arrives ~60–100
+  ms after the end of the audio.
 
-## 2026-11-11 (noche) — Menos falsos positivos de gatos
+## 2026-11-11 (night) — Fewer cat false positives
 
-- Los 19 avisos del día eran casi todos falsos: piernas, silla o ropa junto a
-  una persona, con confianzas de 0,36–0,80 y umbral en 0,35.
-- La confianza mínima pasa a ser un ajuste (`/ajustes`, `/confianza N`) y
-  sube a 60 %. Se elimina `cat_confidence` de `config.toml`.
-- Nuevo ajuste «Ignorar gatos sobre personas» (activado): el detector también
-  devuelve personas y se descartan los gatos con ≥ 60 % de su recuadro dentro
-  de una persona con confianza ≥ 0,5. No avisará de un gato en el regazo.
-- La foto del aviso lleva dibujado el recuadro de lo que se ha tomado por gato.
-- `cat_enter_frames` sube a 3 (1,5 s a 2 fps).
-- El flujo «avisar solo al pasar de sin gato a con gato» ya existía
-  (`PresenceGate`); los duplicados venían de detecciones intermitentes.
+- The 19 alerts of the day were almost all false: legs, a chair or clothes
+  next to a person, with confidences of 0.36–0.80 and a threshold of 0.35.
+- The minimum confidence becomes a setting (`/ajustes`, `/confianza N`) and
+  rises to 60 %. `cat_confidence` is removed from `config.toml`.
+- New setting «Ignorar gatos sobre personas» (enabled): the detector also
+  returns people and cats with ≥ 60 % of their box inside a person with
+  confidence ≥ 0.5 are discarded. It will not alert for a cat on a lap.
+- The alert photo has the box of what was taken for a cat drawn on it.
+- `cat_enter_frames` rises to 3 (1.5 s at 2 fps).
+- The flow «alert only on going from no cat to cat» already existed
+  (`PresenceGate`); the duplicates came from intermittent detections.
 
-## 2026-11-11 (tarde) — Ajustes en caliente, navegación web y visión más ligera
+## 2026-11-11 (afternoon) — Hot settings, web navigation and lighter vision
 
-### Ajustes
+### Settings
 
-- Nuevo `src/settings.rs`: detección de gatos, avisos por Telegram, horario
-  de avisos y tiempo mínimo entre avisos. Se guardan en `data/settings.json`
-  y se aplican sin reiniciar mediante un canal `watch`.
-- Web: página `/ajustes` y API `GET`/`PATCH /api/settings`.
-- Telegram: `/ajustes` con botones, `/horario 09:00-23:00`, `/horario siempre`
-  e `/intervalo N`, solo para usuarios autorizados.
-- `config.toml` `[vision] enabled` sigue decidiendo si arranca la visión; el
-  ajuste de detección solo pausa la inferencia Hailo.
-- Mínimo entre avisos fijado a 10 min tras observar 5 avisos en 90 s.
+- New `src/settings.rs`: cat detection, Telegram alerts, alert schedule and
+  minimum time between alerts. They are stored in `data/settings.json` and
+  applied without restarting through a `watch` channel.
+- Web: page `/ajustes` and API `GET`/`PATCH /api/settings`.
+- Telegram: `/ajustes` with buttons, `/horario 09:00-23:00`,
+  `/horario siempre` and `/intervalo N`, for authorized users only.
+- `config.toml` `[vision] enabled` still decides whether vision starts; the
+  detection setting only pauses Hailo inference.
+- Minimum between alerts fixed at 10 min after observing 5 alerts in 90 s.
 
 ### Web
 
-- `web/nav.js`: barra común (Chat, Directo, Grabaciones, Ajustes) en todas las
-  páginas. En la cara de BMO es flotante, se oculta tras 5 s y el botón de
-  Chat abre el chat superpuesto. `/camera` redirige a `/live`.
+- `web/nav.js`: common bar (Chat, Directo, Grabaciones, Ajustes) on every
+  page. On BMO's face it is floating, hides after 5 s and the Chat button
+  opens the chat as an overlay. `/camera` redirects to `/live`.
 
-### Visión
+### Vision
 
-- `videorate` va justo detrás del decodificador y `camera_fps` baja a 2: la
-  CPU de `bmo-ai` pasa de ~76 % a ~41 % de un núcleo.
-- Buffer UDP de 4 MB (`udpsrc buffer-size` y `/etc/sysctl.d/90-bmo-udp.conf`):
-  el relay perdía paquetes y la mitad inferior de los frames salía verde.
-- Con 2 fps, la histéresis equivale a ~1 s para entrar y ~5 s para salir.
+- `videorate` goes right after the decoder and `camera_fps` drops to 2:
+  `bmo-ai`'s CPU goes from ~76 % to ~41 % of one core.
+- 4 MB UDP buffer (`udpsrc buffer-size` and
+  `/etc/sysctl.d/90-bmo-udp.conf`): the relay was dropping packets and the
+  bottom half of the frames came out green.
+- At 2 fps, the hysteresis amounts to ~1 s to enter and ~5 s to exit.
 
-## 2026-11-11 — Directo de baja latencia y histéresis de gatos
+## 2026-11-11 — Low-latency live view and cat hysteresis
 
-### Cámara y directo
+### Camera and live view
 
-- El directo pasó de ~30 s a unos pocos segundos de retraso. Causa: la salida
-  MPEG-TS de `rpicam-vid` traía DTS repetidos o decrecientes; ffmpeg parcheaba
-  cada frame (`Non-monotonous DTS`) y retenía el vídeo al intercalarlo con el
-  audio, acumulando ~12–15 s antes de servir los segmentos.
-- `bmo_camera_recorder.sh` resella el vídeo con el reloj de pared al llegar
-  (`-use_wallclock_as_timestamps`), igual que el audio de PulseAudio, y quita
-  `asetpts=N/SR/TB`.
-- Segmentos HLS de 1 s con `EXT-X-PROGRAM-DATE-TIME`, que permite medir el
-  retraso real del contenido.
-- El relay UDP para visión sale directamente del `tee` principal en vez de
-  releer la playlist HLS: un proceso menos y visión casi en tiempo real.
-- ffmpeg registra solo errores. El aviso por frame había inflado
-  `data/logs/bmo-camera.log` hasta 20 GB.
-- `/live` usa `lowLatencyMode` de hls.js, sincroniza a 1,5 s del borde y salta
-  al directo al cargar.
-- La Pi 5 no tiene codificador H.264 por hardware: `rpicam-vid` usa `libx264`
-  (~70 % de un núcleo a 1920×1440@25).
+- The live view went from ~30 s to a few seconds of delay. Cause: the
+  MPEG-TS output of `rpicam-vid` carried repeated or decreasing DTS values;
+  ffmpeg patched every frame (`Non-monotonous DTS`) and held back the video
+  when interleaving it with the audio, accumulating ~12–15 s before serving
+  segments.
+- `bmo_camera_recorder.sh` re-stamps the video with the wall clock on
+  arrival (`-use_wallclock_as_timestamps`), like the PulseAudio audio, and
+  drops `asetpts=N/SR/TB`.
+- 1 s HLS segments with `EXT-X-PROGRAM-DATE-TIME`, which allows measuring
+  the real delay of the content.
+- The UDP relay for vision comes straight out of the main `tee` instead of
+  re-reading the HLS playlist: one process fewer and near-real-time vision.
+- ffmpeg logs errors only. The per-frame warning had inflated
+  `data/logs/bmo-camera.log` to 20 GB.
+- `/live` uses hls.js `lowLatencyMode`, syncs to 1.5 s from the edge and
+  jumps to live on load.
+- The Pi 5 has no hardware H.264 encoder: `rpicam-vid` uses `libx264` (~70 %
+  of one core at 1920×1440@25).
 
-### Visión
+### Vision
 
-- `PresenceGate` aplica `cat_enter_frames` y `cat_exit_frames`: exige
-  detecciones consecutivas para entrar y salir, sin alertas por frames sueltos.
+- `PresenceGate` applies `cat_enter_frames` and `cat_exit_frames`: it
+  requires consecutive detections to enter and exit, with no alerts for
+  isolated frames.
 
-### Pendiente
+### Pending
 
-- El audio del directo va ~3 s desfasado respecto al vídeo (sin medir aún).
-- `.env` apunta a `data/config.respeaker-vad-test.toml`, que desactiva visión:
-  las alertas de gatos no funcionan hasta volver a `config.toml`.
+- The live view's audio is ~3 s out of sync with the video (not yet
+  measured).
+- `.env` points to `data/config.respeaker-vad-test.toml`, which disables
+  vision: cat alerts do not work until going back to `config.toml`.
 
-## 2026-08-25 — Chat sin historial, router FunctionGemma y auditoría de estado
+## 2026-08-25 — History-free chat, FunctionGemma router and status audit
 
-### Chat y herramientas
+### Chat and tools
 
-- La conversación externa pasó a ser **sin historial** para Web, Telegram y
-  orquestador de voz. El HEF Hailo FC-v1 degeneraba al acumular turnos; cada
-  petición conserva el system prompt y el mensaje presente, pero no arrastra
-  respuestas anteriores.
-- Se añadió `src/tools/functiongemma.rs`: router opcional con FunctionGemma
-  270M Q8_0. Usa el formato oficial de function calling, salida limitada y
-  validación antes de ejecutar una herramienta.
-- La selección se habilita con `BMO_TOOL_ROUTER=functiongemma`. Su cobertura
-  demostrada es `get_time` en español mediante una descripción de router en
-  inglés y una pista semántica acotada. No se debe tratar como un router
-  multiherramienta listo para producción aún.
-- `get_time` devuelve su resumen determinista directamente, evitando una
-  segunda generación Hailo que podía inventar la hora.
-- La web limpia `<|im_end|>` y ahora muestra el estado del WebSocket: no
-  simula que el botón Enviar funciona si BMO no está conectado.
+- External conversation became **history-free** for Web, Telegram and the
+  voice orchestrator. The Hailo FC-v1 HEF degenerated as turns piled up; each
+  request keeps the system prompt and the current message, but carries no
+  earlier replies.
+- Added `src/tools/functiongemma.rs`: an optional router with FunctionGemma
+  270M Q8_0. It uses the official function-calling format, bounded output and
+  validation before running a tool.
+- The selection is enabled with `BMO_TOOL_ROUTER=functiongemma`. Its proven
+  coverage is `get_time` in Spanish, through an English router description
+  and a bounded semantic hint. It should not yet be treated as a
+  production-ready multi-tool router.
+- `get_time` returns its deterministic summary directly, avoiding a second
+  Hailo generation that could make up the time.
+- The web page strips `<|im_end|>` and now shows the WebSocket state: it no
+  longer pretends the Send button works if BMO is not connected.
 
-### Calidad y configuración
+### Quality and configuration
 
-- Se retiraron los warnings de compilación; el conjunto completo
-  `llama,hailo-vision,hailo-llm` pasa `cargo check` y `cargo test` con 165
-  tests.
-- Se añadió `data/config.functiongemma-test.toml`, que desactiva visión para
-  aislar pruebas de LLM mientras la cámara está en uso por el grabador.
-- `.env` queda como configuración local ignorada por Git; contiene los
-  selectores de motor, modelo, perfil y router, nunca secretos en el
-  repositorio.
+- Compiler warnings were removed; the full `llama,hailo-vision,hailo-llm`
+  set passes `cargo check` and `cargo test` with 165 tests.
+- Added `data/config.functiongemma-test.toml`, which disables vision to
+  isolate LLM tests while the camera is in use by the recorder.
+- `.env` stays as local configuration ignored by Git; it holds the engine,
+  model, profile and router selectors, never secrets in the repository.
 
-### Auditoría funcional
+### Functional audit
 
-- Nueva fuente de verdad: `docs/estado-funcional-2026-08-25.md`.
-- La auditoría separa capacidades implementadas de capacidades operativas y
-  deja explícitos tres límites: wake word aún no implementado en producción,
-  visión y grabador CSI deben compartir la fuente UDP, e histéresis de gatos
-  todavía no usa los parámetros configurados.
+- New source of truth: `docs/estado-funcional-2026-08-25.md`.
+- The audit separates implemented capabilities from operational ones and
+  makes three limits explicit: wake word not yet implemented in production,
+  vision and the CSI recorder must share the UDP source, and cat hysteresis
+  does not yet use the configured parameters.
 - Commit: `fa9a23b`.
 
-## 2026-07-21 — Cámara remota y alertas de gatos
+## 2026-07-21 — Remote camera and cat alerts
 
-- Nuevo servicio persistente `bmo-camera`: captura continua a 1920×1440/25 FPS y 5 Mbps, conserva como máximo 72 horas en `data/recordings/yyyy-mm-dd/` y publica HLS de baja latencia en `data/live/`.
-- La cámara CSI pasa a ser propiedad exclusiva del grabador. BMO consume su relay UDP local para inferencia Hailo y previsualización, evitando la contención de cámara entre grabación y detección.
-- Añadidos `/live` (HLS), `/review`, el catálogo `/api/recordings` y `/api/cat-events`; la revisión reproduce y descarga bloques finalizados y enlaza los eventos de gato con su bloque horario.
-- Los eventos de presencia de gato se guardan atómicamente en `cat-events.json` con inicio, final y confianza; un reinicio ya no puede cerrar erróneamente un evento antiguo.
-- El servidor sólo expone ficheros MP4 cuyo directorio y nombre validan el patrón estricto del archivo, bloqueando rutas arbitrarias. Los bloques que aún están escribiéndose no aparecen en el catálogo hasta finalizar.
-- Grabación continua definida en 1920×1440 (4:3) a 25 FPS y H.264 a 5 Mbps, con un consumo estimado de 162 GB para el máximo de 72 horas.
-- Los mensajes Telegram autorizados registran ahora su `chat_id`, necesario para configurar grupos como destino de alertas sin exponer tokens ni contenido completo.
-- Configurado el grupo BMO verificado (`-1000000000`) como único destino de alertas de gato; no se envían copias a chats privados.
-- Corregido el build sin la feature opcional `whisper`: ahora acepta texto, captions y comandos Telegram normalmente; sólo voz y audio quedan no disponibles. `/start@bmo_ejemplo_bot` también se reconoce en grupos.
-- Corregida la asociación nominal de IDs Telegram: el dueño `111111111`, la otra usuaria `222222222`; centralizados como constantes para evitar envíos de prueba al destinatario equivocado.
-- Corregido el parser `HAILO_NMS_BY_CLASS`: la salida usa clases compactadas según sus detecciones reales, no bloques de 100 cajas por clase. El offset fijo anterior hacía que la clase `cat` siempre devolviera cero.
-- Umbral de gato ajustado de 0,60 a 0,35 y confirmación de 3 a 2 frames; añadida telemetría periódica de detecciones/confianza y confirmación explícita de cada envío Telegram.
-- Rotación de 180° aplicada en el pipeline de captura para corregir el montaje físico invertido; afecta de forma coherente al streaming y a la inferencia.
-- Captura CSI continua en Rust mediante GStreamer, compartida entre inferencia Hailo y previsualización JPEG.
-- Nueva página `/camera` y stream MJPEG `/api/camera.mjpeg`, servidos por el Axum existente y accesibles mediante Tailscale en el puerto configurado.
-- Detector de presencia con histéresis: exige varias detecciones consecutivas para entrar y varios frames sin gato para rearmarse, evitando alertas repetidas.
-- Al producirse la transición a «gato presente», el bot envía una fotografía y la confianza a todos los usuarios autorizados de Telegram.
-- Nuevos parámetros `[vision]`: activación, FPS, umbral de confianza y frames de entrada/salida.
-- Tests unitarios para la máquina de estados anti-spam y el filtrado por confianza.
-- Cliente Telegram ligado a IPv4 por la ruta IPv6 incompleta de la Raspberry Pi y timeout HTTP elevado a 40 s, por encima del long-poll de 30 s (el anterior default de Teloxide, 17 s, cancelaba todas las peticiones `getUpdates`).
+- New persistent `bmo-camera` service: continuous capture at 1920×1440/25 FPS and 5 Mbps, keeps at most 72 hours in `data/recordings/yyyy-mm-dd/` and publishes low-latency HLS in `data/live/`.
+- The CSI camera becomes the exclusive property of the recorder. BMO consumes its local UDP relay for Hailo inference and preview, avoiding camera contention between recording and detection.
+- Added `/live` (HLS), `/review`, the `/api/recordings` catalogue and `/api/cat-events`; the review page plays and downloads finished blocks and links cat events to their hourly block.
+- Cat presence events are saved atomically in `cat-events.json` with start, end and confidence; a restart can no longer wrongly close an old event.
+- The server only exposes MP4 files whose directory and name match the archive's strict pattern, blocking arbitrary paths. Blocks that are still being written do not appear in the catalogue until finished.
+- Continuous recording defined at 1920×1440 (4:3) at 25 FPS and H.264 at 5 Mbps, with an estimated 162 GB for the 72-hour maximum.
+- Authorized Telegram messages now log their `chat_id`, needed to configure groups as an alert destination without exposing tokens or full content.
+- Configured the verified BMO group (`-1000000000`) as the only destination for cat alerts; no copies are sent to private chats.
+- Fixed the build without the optional `whisper` feature: it now accepts Telegram text, captions and commands normally; only voice and audio are unavailable. `/start@bmo_ejemplo_bot` is also recognized in groups.
+- Fixed the by-name association of Telegram IDs: the owner `111111111`, the other user `222222222`; centralized as constants to avoid test messages going to the wrong recipient.
+- Fixed the `HAILO_NMS_BY_CLASS` parser: the output uses classes packed according to their actual detections, not blocks of 100 boxes per class. The previous fixed offset made the `cat` class always return zero.
+- Cat threshold adjusted from 0.60 to 0.35 and confirmation from 3 to 2 frames; added periodic detection/confidence telemetry and explicit confirmation of each Telegram send.
+- 180° rotation applied in the capture pipeline to correct the inverted physical mounting; it affects streaming and inference consistently.
+- Continuous CSI capture in Rust through GStreamer, shared between Hailo inference and JPEG preview.
+- New `/camera` page and `/api/camera.mjpeg` MJPEG stream, served by the existing Axum and reachable through Tailscale on the configured port.
+- Presence detector with hysteresis: it requires several consecutive detections to enter and several frames without a cat to re-arm, avoiding repeated alerts.
+- On the transition to «gato presente» (cat present), the bot sends a photo and the confidence to all authorized Telegram users.
+- New `[vision]` parameters: enable, FPS, confidence threshold and enter/exit frames.
+- Unit tests for the anti-spam state machine and confidence filtering.
+- Telegram client bound to IPv4 because of the Raspberry Pi's incomplete IPv6 route, and HTTP timeout raised to 40 s, above the 30 s long-poll (Teloxide's previous 17 s default cancelled every `getUpdates` request).
 
-## 2026-07-21 — Primer pipeline de visión: detección de gatos en Hailo-10H
+## 2026-07-21 — First vision pipeline: cat detection on Hailo-10H
 
-- Instalado `models/hailo/yolov8s-coco.hef`, modelo oficial Hailo Model Zoo v5.3.0 para Hailo-10H. HEF validado mediante `hailortcli parse-hef`; benchmark de inferencia pura: 166,62 FPS.
-- Cámara CSI OV5647 validada mediante captura RGB 640×640 (`rpicam-still`), lista para la siguiente fase de streaming continuo.
-- Nueva feature Cargo `hailo-vision`, con bindings Rust seguros de GStreamer 0.24 sobre el plugin oficial `hailonet` ya instalado.
-- Nuevo `HailoYoloDetector`: conserva el modelo cargado, envía frames RGB y lee el tensor NMS desde `GstParentBufferMeta`, sin código C++ propio, Python ni bloques `unsafe`.
-- Nuevo smoke test `examples/vision_cat_smoke.rs`, que devuelve JSON con detecciones COCO `cat`, confianza y bounding boxes normalizadas.
-- Parser NMS defensivo: valida tamaño, contador entero/finito y límite máximo antes de acceder a cada caja; incluye tests unitarios.
-- Se descartó la API C heredada de HailoRT: tanto `configure_vdevice` como `configure_device` devuelven `HAILO_NOT_IMPLEMENTED` en Hailo-10H 5.3. La integración GStreamer usa internamente la API moderna `InferModel` de HailoRT.
-- Configuración de modelo actualizada a `models/hailo/yolov8s-coco.hef`.
+- Installed `models/hailo/yolov8s-coco.hef`, the official Hailo Model Zoo v5.3.0 model for Hailo-10H. HEF validated with `hailortcli parse-hef`; pure-inference benchmark: 166.62 FPS.
+- OV5647 CSI camera validated through 640×640 RGB capture (`rpicam-still`), ready for the next phase of continuous streaming.
+- New Cargo feature `hailo-vision`, with safe Rust GStreamer 0.24 bindings over the already installed official `hailonet` plugin.
+- New `HailoYoloDetector`: keeps the model loaded, sends RGB frames and reads the NMS tensor from `GstParentBufferMeta`, with no custom C++ code, Python or `unsafe` blocks.
+- New smoke test `examples/vision_cat_smoke.rs`, which returns JSON with COCO `cat` detections, confidence and normalized bounding boxes.
+- Defensive NMS parser: validates size, integer/finite counter and maximum limit before accessing each box; includes unit tests.
+- The legacy HailoRT C API was ruled out: both `configure_vdevice` and `configure_device` return `HAILO_NOT_IMPLEMENTED` on Hailo-10H 5.3. The GStreamer integration internally uses HailoRT's modern `InferModel` API.
+- Model configuration updated to `models/hailo/yolov8s-coco.hef`.
 
-## 2026-07-09 — Hailo LLM: integración, fixes de producción y caracterización
+## 2026-07-09 — Hailo LLM: integration, production fixes and characterization
 
-### Resumen ejecutivo
+### Executive summary
 
-Sesión larga de integración Hailo LLM en BMO (ruta FC-v1). Resultado:
+Long Hailo LLM integration session in BMO (FC-v1 route). Result:
 
-- **Latencia mejorada de 7,3 s a 4,2 s por turno** mediante reuso del `LLMGenerator` (commit `a895f98`) y `max_tokens` 256 → 128.
-- **Tres bugs de producción cerrados**: tool_call envuelto en ` ```json ` fence, `<|im_end|>` filtrado al usuario, FC-v1 invocando `get_time` para "Hola!" con prompt verbose.
-- **Degeneración por contexto largo**: cap configurable `BMO_MAX_HISTORY=6`.
-- **144 tests pasando** (era 136).
-- **Bot desplegado en producción con la rama `feature/hailo-fc-v1-toolformat`** (`bmo-ai.service` PID 461282 al cierre). Atiende a `@bmo_ejemplo_bot`.
+- **Latency improved from 7.3 s to 4.2 s per turn** by reusing the `LLMGenerator` (commit `a895f98`) and `max_tokens` 256 → 128.
+- **Three production bugs closed**: tool_call wrapped in a ` ```json ` fence, `<|im_end|>` leaking to the user, FC-v1 calling `get_time` for "Hola!" with a verbose prompt.
+- **Degeneration on long context**: configurable cap `BMO_MAX_HISTORY=6`.
+- **144 tests passing** (was 136).
+- **Bot deployed to production with the branch `feature/hailo-fc-v1-toolformat`** (`bmo-ai.service` PID 461282 at close). It serves `@bmo_ejemplo_bot`.
 
-### Cambios técnicos
+### Technical changes
 
-- **`a895f98 perf(hailo-bmo-bridge): reuse LLMGenerator + tighter max_tokens + per-call trace`** (herramienta)
-  - `tools/hailo-bmo-bridge/hailo_bmo_bridge.cpp`: nuevo flag `HAILO_BMO_REBUILD_PER_TURN` (default `false`). Cuando está en `false`, el `LLMGenerator` se reutiliza entre requests con `clear_context()` en lugar de destruirse y recrearse cada turno. Ahorra 3-5 s por turno.
+- **`a895f98 perf(hailo-bmo-bridge): reuse LLMGenerator + tighter max_tokens + per-call trace`** (tool)
+  - `tools/hailo-bmo-bridge/hailo_bmo_bridge.cpp`: new flag `HAILO_BMO_REBUILD_PER_TURN` (default `false`). When `false`, the `LLMGenerator` is reused between requests with `clear_context()` instead of being destroyed and recreated each turn. Saves 3-5 s per turn.
   - Default `HAILO_BMO_MAX_TOKENS` 256 → 128.
-  - Nuevo flag `HAILO_BMO_TRACE=1` muestra breakdown por turno en stderr (`clear=8 write=0 gen_call=0 decode=4174 total=4180 ms` típico).
+  - New flag `HAILO_BMO_TRACE=1` shows a per-turn breakdown on stderr (`clear=8 write=0 gen_call=0 decode=4174 total=4180 ms` typical).
 
-- **`ab995cb fix(tools): extract tool calls wrapped in markdown XXXjson fences`** (banda)
-  - Producción: la otra usuaria a las 12:57:35Z respondió con ` ```json\n{"name":"get_time",...} ``` ` y el dispatcher fallaba (texto no empezaba por `{`) → user veía JSON crudo.
-  - Nuevo helper `strip_markdown_fence()` en `src/tools/dispatch.rs` que desenvuelve ` ```json `, ` ```JSON ` y ` ``` ` (sin language hint) cuando el body empieza por `{` o `[`. Respeta chitchat (no falsos positivos) y bloques no-JSON. 5 tests, incluido el payload exacto de producción.
+- **`ab995cb fix(tools): extract tool calls wrapped in markdown XXXjson fences`** (band)
+  - Production: the other user at 12:57:35Z got a reply of ` ```json\n{"name":"get_time",...} ``` ` and the dispatcher failed (text did not start with `{`) → the user saw raw JSON.
+  - New helper `strip_markdown_fence()` in `src/tools/dispatch.rs` that unwraps ` ```json `, ` ```JSON ` and ` ``` ` (no language hint) when the body starts with `{` or `[`. It respects chitchat (no false positives) and non-JSON blocks. 5 tests, including the exact production payload.
 
-- **`06cbe95 fix(bmo): clean user-visible output + minimal Hailo prompt + history cap`** (commit al cierre del día)
-  - **`clean_user_visible()`** en `src/telegram/bot.rs` y `src/orchestrator.rs`: strip `<|im_end|>`, `<|endoftext|>`, `<|im_start|>` antes de enviar a Telegram. Centralizado para no perderlo en cada call-site.
-  - **`prompt_block_hailo_minimal()`** + flag `HAILO_LLM_MINIMAL_PROMPT=1`: cuando se activa, el system prompt sólo lista las tools por nombre+descripción, sin instrucciones verbose de formato. El verbose hacía que el FC-v1 invocase `get_time` hasta en "Hola!". 6 tests nuevos.
-  - **`ConversationManager::from_env()`** + env `BMO_MAX_HISTORY=6` (default 8 en código, 6 en producción): ConversationManager ahora configurable por env var. Soluciona la degeneración por prefill largo: con 14+ msgs acumulados el FC-v1 repetía la misma frase turno tras turno. Ver `docs/hailo-llm-session-2026-07-09.md` para los logs reales.
-  - `src/main.rs` y `src/orchestrator.rs` actualizados para usar `from_env()`.
+- **`06cbe95 fix(bmo): clean user-visible output + minimal Hailo prompt + history cap`** (end-of-day commit)
+  - **`clean_user_visible()`** in `src/telegram/bot.rs` and `src/orchestrator.rs`: strips `<|im_end|>`, `<|endoftext|>`, `<|im_start|>` before sending to Telegram. Centralized so it is not missed at each call site.
+  - **`prompt_block_hailo_minimal()`** + flag `HAILO_LLM_MINIMAL_PROMPT=1`: when enabled, the system prompt only lists the tools by name+description, without verbose format instructions. The verbose one made FC-v1 call `get_time` even for "Hola!". 6 new tests.
+  - **`ConversationManager::from_env()`** + env `BMO_MAX_HISTORY=6` (default 8 in code, 6 in production): ConversationManager is now configurable by env var. Fixes the degeneration from long prefill: with 14+ accumulated messages FC-v1 repeated the same sentence turn after turn. See `docs/hailo-llm-session-2026-07-09.md` for the real logs.
+  - `src/main.rs` and `src/orchestrator.rs` updated to use `from_env()`.
 
-### Bench números reales (Pi 5 + Hailo-10H + FC-v1 HEF)
+### Real bench numbers (Pi 5 + Hailo-10H + FC-v1 HEF)
 
-| Escenario | Latencia | Notas |
+| Scenario | Latency | Notes |
 |---|---|---|
-| **tool_call** (~12 tokens) | **4,18 s / turno** | 30 muestras, std ≈ 5 ms |
-| **chitchat corto** (~12 tokens) | **3,50 s / turno** | misma curva |
-| **chitchat medio** (~37 tokens) | **10,0 s / turno** | con max_tokens=256; con 128 habría cortado |
+| **tool_call** (~12 tokens) | **4.18 s / turn** | 30 samples, std ≈ 5 ms |
+| **short chitchat** (~12 tokens) | **3.50 s / turn** | same curve |
+| **medium chitchat** (~37 tokens) | **10.0 s / turn** | with max_tokens=256; with 128 it would have been cut off |
 
-Breakdown típico (TRACE=1):
+Typical breakdown (TRACE=1):
 
 ```
 clear=8ms write=0ms gen_call=0ms decode=4174ms total=4183ms
 ```
 
-El `decode` está saturado por overhead interno del Hailo runtime — sospecho `LLMGeneratorCompletion::read()` con poll de ~250 ms por token (12 reads × 250 ms = 3 s extra que no aparecen en tok/s teóricos).
+`decode` is saturated by internal Hailo runtime overhead — I suspect `LLMGeneratorCompletion::read()` with a ~250 ms poll per token (12 reads × 250 ms = 3 s extra that do not show up in theoretical tok/s).
 
-### Decisión pendiente de cabecera fría
+### Decision pending, to be made with a cool head
 
-- **Recomendación técnica (voto Mavis)**: volver a CPU Pi + Qwen 2.5-3B Q4_K_M (legacy `[[TOOL]]` prompt) para producción. Chitchat coherente, tool-call robusto, 7-10 s/turno, ~6 €/año luz. Hailo FC-v1 queda como bonus experimental / QA.
-- **Razón**: FC-v1 1.5B no tiene capacidad cognitiva para chitchat multi-turno. "vomitando sangre" → "¡Por supuesto! ¿Has probado algún medicamento?" Lo confirmó una hora de testing con la otra usuaria (logs en `data/logs/bmo-ai.log`).
-- **Próxima sesión**: 15-30 min para decidir y cerrar el experimento. Merge `feature/hailo-fc-v1-toolformat` o rechazo formal.
+- **Technical recommendation (Mavis's vote)**: go back to CPU Pi + Qwen 2.5-3B Q4_K_M (legacy `[[TOOL]]` prompt) for production. Coherent chitchat, robust tool-calling, 7-10 s/turn, ~6 €/year of electricity. Hailo FC-v1 stays as an experimental / QA bonus.
+- **Reason**: FC-v1 1.5B does not have the cognitive capacity for multi-turn chitchat. "vomitando sangre" → "¡Por supuesto! ¿Has probado algún medicamento?" Confirmed by an hour of testing with the other user (logs in `data/logs/bmo-ai.log`).
+- **Next session**: 15-30 min to decide and close the experiment. Merge `feature/hailo-fc-v1-toolformat` or formal rejection.
 
-### Medición de consumo eléctrico del arch (`bmo@arch`, Ryzen 5 3600 + RTX 3070 Ti + X470)
+### Power consumption measurement of arch (`bmo@arch`, Ryzen 5 3600 + RTX 3070 Ti + X470)
 
-- **GPU idle: 22,4 W medidos** (`nvidia-smi` 30 muestras, máx 22,76 W). Dato verificado.
-- **CPU 98,7 % en C2** durante captura — idle profundo confirmado (Zen 2 efficiency excelente).
-- **Sin watt-meter wall real** (no Kill-A-Watt ni smart plug). powertop requiere batería para calibrar; en desktop siempre falla (`-nan`). Estimación documentada: 70-90 W idle wall, ~290 W bajo carga LLM, ~95 W promedio AI server 24/7, ~125 €/año.
-- **Recomendación**: arch como AI server dedicado NO compensa. Si ya está encendido por otros usos, añadir BMO cuesta marginalmente. Para compra nueva: Beelink N100 (~22 €/año) o Mac Mini M2 (~8 €/año).
+- **GPU idle: 22.4 W measured** (`nvidia-smi` 30 samples, max 22.76 W). Verified figure.
+- **CPU 98.7 % in C2** during capture — deep idle confirmed (excellent Zen 2 efficiency).
+- **No real wall watt-meter** (no Kill-A-Watt or smart plug). powertop needs a battery to calibrate; on a desktop it always fails (`-nan`). Documented estimate: 70-90 W idle at the wall, ~290 W under LLM load, ~95 W average AI server 24/7, ~125 €/year.
+- **Recommendation**: arch as a dedicated AI server is NOT worth it. If it is already on for other uses, adding BMO costs marginally. For a new purchase: Beelink N100 (~22 €/year) or Mac Mini M2 (~8 €/year).
 
 ### Filesystem & scratch policy
 
-- Regla nueva aplicada a partir de hoy: **nada del runtime en `/tmp`**, scratch efímero del agente va a `/home/bmo/bmo-ai/.dev-scratch/<topic>-YYYY-MM-DD/`. Eso sobrevive reboots y deja rastro de qué se hizo cada sesión.
-- Lo que estaba en `/tmp/bmo-bench/*` se movió a `.dev-scratch/bench-2026-07-09/`. `/tmp/cmsg.txt` (commit message viejo) también.
+- New rule applied from today: **nothing runtime in `/tmp`**; the agent's ephemeral scratch goes to `/home/bmo/bmo-ai/.dev-scratch/<topic>-YYYY-MM-DD/`. That survives reboots and leaves a trail of what was done each session.
+- What was in `/tmp/bmo-bench/*` was moved to `.dev-scratch/bench-2026-07-09/`. `/tmp/cmsg.txt` (old commit message) too.
 
-### Docs nuevos
+### New docs
 
-- `docs/hailo-llm-session-2026-07-09.md` — resumen comprehensivo (TL;DR, fallos, fixes, bench, decisiones, riesgos abiertos).
-- `docs/hailo-llm-plan.md` — actualizado a estado real: Fases 0-3 completadas; Fase 4 (latencia) aplicada; Fase 5 (estabilización) aplicada; decisión de cabecera fría pendiente para producción.
-- `AGENTS.md` — sección Hailo NPU refleja el path LLM experimental con FC-v1 (commit ref `a895f98`).
+- `docs/hailo-llm-session-2026-07-09.md` — comprehensive summary (TL;DR, failures, fixes, bench, decisions, open risks).
+- `docs/hailo-llm-plan.md` — updated to the real state: Phases 0-3 completed; Phase 4 (latency) applied; Phase 5 (stabilization) applied; cold-head decision pending for production.
+- `AGENTS.md` — Hailo NPU section reflects the experimental LLM path with FC-v1 (commit ref `a895f98`).
 
-### Riesgos abiertos (no bloqueantes)
+### Open risks (non-blocking)
 
-- Telegram getUpdates timeouts intermitentes desde el Pi hacia `api.telegram.org` — problema de red conocido, no de código.
-- eWeLink login rotó (cloud cerró API). Ya no se usa (sólo Zigbee). No bloqueante.
-- DFC 5.3.0 no soporta compilar Qwen 2.5-3B para Hailo — hard-bloqueado por el fabricante. Documentado.
-
----
-
-## 2026-07-08 — Configuración DFC + modelos de Hailo
-
-Sesión de descubrimiento del entorno Hailo: descarga del HEF catálogo (Qwen2-1.5B-Instruct 1.64 GB, Qwen2-1.5B-Instruct-Function-Calling-v1 3.4 GB, Qwen2.5-1.5B-Instruct 1.64 GB, DeepSeek-R1-Distill-Qwen-1.5B 2.29 GB), descubrimiento de la limitación DFC (Hailo staff confirmó 2026-03/05 en community forum que custom LLM compile no es posible), setup de `hailo-bmo-bridge` (commit `8382d95`) con LLM API 5.3.0, commits de tool marker format (`caf1e2b`, `2fdc97f`), structured-prompt para FC-v1 (`9b7b8cb`).
+- Intermittent Telegram getUpdates timeouts from the Pi to `api.telegram.org` — a known network problem, not a code one.
+- eWeLink login rotated (cloud closed its API). No longer used (Zigbee only). Non-blocking.
+- DFC 5.3.0 does not support compiling Qwen 2.5-3B for Hailo — hard-blocked by the vendor. Documented.
 
 ---
 
-## 2026-07-07 (continuación 6) — Accent & NFD normalization en telegram/commands
+## 2026-07-08 — DFC + Hailo models setup
 
-### Cambios
+Discovery session of the Hailo environment: download of the catalogue HEFs (Qwen2-1.5B-Instruct 1.64 GB, Qwen2-1.5B-Instruct-Function-Calling-v1 3.4 GB, Qwen2.5-1.5B-Instruct 1.64 GB, DeepSeek-R1-Distill-Qwen-1.5B 2.29 GB), discovery of the DFC limitation (Hailo staff confirmed in 2026-03/05 on the community forum that compiling a custom LLM is not possible), setup of `hailo-bmo-bridge` (commit `8382d95`) with LLM API 5.3.0, tool marker format commits (`caf1e2b`, `2fdc97f`), structured prompt for FC-v1 (`9b7b8cb`).
 
-Dos commits consecutivos sobre `src/telegram/commands.rs`:
+---
 
-- **Commit `34e59bc`**: introduce `fn normalize` privada al módulo y
-  reemplaza `text.to_lowercase()` / `d.name.to_lowercase()` con
-  `normalize()` en ambos lados del matching. Bug original: "enciende el
-  salón" no matcheaba el device `salon` y caía al LLM con mensaje opaco.
-  Política `ñ → "ny"` (preserva palatal argenta, tradeoff pin en
-  test `documented_quirk_ascii_device_with_enye_does_not_match_enye_input`).
-  8 tests nuevos. Suite: 56 → 64.
+## 2026-07-07 (continuation 6) — Accent & NFD normalization in telegram/commands
 
-- **Commit `00e5015`**: refinamientos tras code review.
-  - NFD: nueva entrada vía `<` + U+0301 (en vez de `á` precompuesto)
-    ahora se normaliza. Sin crate nueva: helper `is_combining_mark` con
-    los 4 bloques Unicode relevantes (~10 líneas).
-  - Valenciano/Catalán básico: `à è ò` añadidos a la tabla. Cubre el
-    caso "lengua ocasional".
-  - ñ NFD: antes caíamos a `"n"` si el IME emitía `n` + U+0303; ahora
-    vía `Peekable` emitimos `"ny"` también para esa forma.
+### Changes
+
+Two consecutive commits on `src/telegram/commands.rs`:
+
+- **Commit `34e59bc`**: introduces a module-private `fn normalize` and
+  replaces `text.to_lowercase()` / `d.name.to_lowercase()` with
+  `normalize()` on both sides of the matching. Original bug: "enciende el
+  salón" did not match the device `salon` and fell through to the LLM with
+  an opaque message. Policy `ñ → "ny"` (preserves the Argentine palatal,
+  tradeoff pinned in the test
+  `documented_quirk_ascii_device_with_enye_does_not_match_enye_input`).
+  8 new tests. Suite: 56 → 64.
+
+- **Commit `00e5015`**: refinements after code review.
+  - NFD: new input via `<` + U+0301 (instead of precomposed `á`) is now
+    normalized. No new crate: `is_combining_mark` helper with the 4
+    relevant Unicode blocks (~10 lines).
+  - Basic Valencian/Catalan: `à è ò` added to the table. Covers the
+    "occasional language" case.
+  - ñ NFD: before, we fell back to `"n"` if the IME emitted `n` + U+0303;
+    now via `Peekable` we emit `"ny"` for that form too.
   - `let on = … ? Some : ?` → `if … { true } else { … return None }`
-    (sintaxis llana).
-  - Renombrada `normalize` → `normalize_for_match`.
-  5 tests nuevos (NFD accents, ñ NFD, Valencian, NFD input → ASCII device,
+    (plainer syntax).
+  - Renamed `normalize` → `normalize_for_match`.
+  5 new tests (NFD accents, ñ NFD, Valencian, NFD input → ASCII device,
   Valencian input → ASCII device). Suite: 64 → 69.
 
-### Despliegue
+### Deployment
 
-Recompilado release: `cargo build --release --features llama` (2m 47s).
-Reiniciado `bmo-ai.service`. Confirma que el proceso en ejecución es el
-binario nuevo (md5 match entre `target/release/bmo-ai` y `/proc/<pid>/exe`).
-El bot sigue arrancando limpio: whisper, LLM, MQTT, server, Telegram.
+Release rebuilt: `cargo build --release --features llama` (2m 47s).
+Restarted `bmo-ai.service`. Confirms the running process is the new binary
+(md5 match between `target/release/bmo-ai` and `/proc/<pid>/exe`). The bot
+still starts cleanly: whisper, LLM, MQTT, server, Telegram.
 
-## 2026-07-07 (continuación 5) — Initial import + housekeeping
+## 2026-07-07 (continuation 5) — Initial import + housekeeping
 
-### Importación inicial del repo en git
-- Antes de hoy `master` daba `fatal: your current branch 'master' does not have any commits yet`. Toda la base vivía en el filesystem — riesgo real ante el reboot físico pendiente del BMO.
-- Commit `bca315a` "Importación inicial: BMO v0.1.0 estado funcional (2026-07-07)": 86 ficheros / 11.020 líneas. Superficie intencionadamente pequeña.
-- Commit `e35055d` "gitignore: regla /build-deps/_archive_*/": regla para que futuros scratch de sesión no se cuelen en commits.
+### Initial import of the repo into git
+- Before today `master` gave `fatal: your current branch 'master' does not have any commits yet`. The whole codebase lived on the filesystem — a real risk given BMO's pending physical reboot.
+- Commit `bca315a` "Importación inicial: BMO v0.1.0 estado funcional (2026-07-07)": 86 files / 11,020 lines. Deliberately small surface.
+- Commit `e35055d` "gitignore: regla /build-deps/_archive_*/": rule so that future session scratch does not slip into commits.
 
-### Limpieza de `/tmp`
-- Antes: ~22 ficheros de scratch (`patch_*.py`, `tg_*.rs` stale, `llama_*.txt`, `bmo-ai.service` duplicado, `start_bmo.sh` superseded, etc.) en `/tmp` que se borra en cada reboot físico del BMO.
-- Ahora: movidos a `build-deps/_archive_2026-07-07/` (gitignored). 24 ficheros preservados como referencia histórica, incluyendo `telegram_mod.rs.pre-split-3c.bak` (277 líneas, mod.rs monolítico pre-refactor 3c) y `llama-arm64-b9897.tar.gz` (13 MB, superseded por el b4500 actual).
-- Hallazgo: dos `tg_*.rs` del archive tienen md5 distinto al `src/`. Diff verificado — son snapshots obsoletos (uno tenía tests con tildes que se quitaron después, otro carecía del `use tokio::io::AsyncWriteExt;`). Nada que recuperar.
+### `/tmp` cleanup
+- Before: ~22 scratch files (`patch_*.py`, stale `tg_*.rs`, `llama_*.txt`, duplicate `bmo-ai.service`, superseded `start_bmo.sh`, etc.) in `/tmp`, which is wiped on every physical reboot of BMO.
+- Now: moved to `build-deps/_archive_2026-07-07/` (gitignored). 24 files kept as historical reference, including `telegram_mod.rs.pre-split-3c.bak` (277 lines, monolithic mod.rs before refactor 3c) and `llama-arm64-b9897.tar.gz` (13 MB, superseded by the current b4500).
+- Finding: two `tg_*.rs` files in the archive have a different md5 from `src/`. Diff verified — they are obsolete snapshots (one had tests with accents that were removed later, the other lacked `use tokio::io::AsyncWriteExt;`). Nothing to recover.
 
 ### TODO/AGENTS housekeeping
-- TODO.md: la tarea "Promover `scripts/start_bmo.sh` a `scripts/start-services.sh`" marcada `[x]` (el nuevo script existe desde 2026-07-07 18:04).
-- AGENTS.md: bloque "Naming conventions" duplicado (la versión antigua decía "Git commits in English") eliminado. Se conserva la versión canónica (Spanish) al final del fichero.
+- TODO.md: the task "Promote `scripts/start_bmo.sh` to `scripts/start-services.sh`" marked `[x]` (the new script has existed since 2026-07-07 18:04).
+- AGENTS.md: duplicate "Naming conventions" block (the old version said "Git commits in English") removed. The canonical version (Spanish) at the end of the file is kept.
 
-### Limpieza de `build-deps/`
-- Antes: mezcla de tarballs (gitignored) + 5 scripts Python one-shot ya ejecutados (tracked). Sin README explicando la convención.
-- Ahora: los 5 scripts movidos a `build-deps/_archive_patches/` (gitignored por la regla `_archive_*/`). Nuevo tracked: `build-deps/README.md` con la convención.
+### `build-deps/` cleanup
+- Before: a mix of tarballs (gitignored) + 5 already-executed one-shot Python scripts (tracked). No README explaining the convention.
+- Now: the 5 scripts moved to `build-deps/_archive_patches/` (gitignored by the `_archive_*/` rule). New tracked file: `build-deps/README.md` with the convention.
 
-## 2026-07-07 (continuación 4) — Piper path persistente (bug resuelto)
+## 2026-07-07 (continuation 4) — Persistent Piper path (bug fixed)
 
-### Síntoma
-- `bmo-tts` (Flask sidecar) respondía 200 a `/health` pero `/tts` devolvía 500.
+### Symptom
+- `bmo-tts` (Flask sidecar) answered 200 on `/health` but `/tts` returned 500.
 - Log: `Piper binary not found: /tmp/piper/piper/piper`.
-- El campo `model_loaded` en `/health` era `false`. Bot respondía solo en texto.
+- The `model_loaded` field in `/health` was `false`. The bot answered in text only.
 
-### Causa raíz
-- El binario Piper 1.2.0 se había extraído originalmente a `/tmp/piper/piper/piper`.
-- `/tmp` se borra en cada reboot físico del BMO → tras el reboot original (pre-2026-07-07),
-  el binario desapareció.
-- El sidecar tenía el path hardcoded como default (`/tmp/piper/piper/piper`).
-- El modelo `es_AR-daniela-high.onnx` (109 MB) sí sobrevivía porque vivía en
+### Root cause
+- The Piper 1.2.0 binary had originally been extracted to `/tmp/piper/piper/piper`.
+- `/tmp` is wiped on every physical reboot of BMO → after the original reboot (before 2026-07-07),
+  the binary disappeared.
+- The sidecar had the path hardcoded as default (`/tmp/piper/piper/piper`).
+- The model `es_AR-daniela-high.onnx` (109 MB) did survive because it lived in
   `~/bmo-ai/models/piper/`.
 
-### Fix aplicado
-1. Descargado Piper 1.2.0 prebuilt (aarch64) desde
+### Fix applied
+1. Downloaded the prebuilt Piper 1.2.0 (aarch64) from
    `https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_aarch64.tar.gz`.
-   Tarball conservado en `build-deps/piper_linux_aarch64-1.2.0.tar.gz` por si
-   toca reinstalar.
-2. Extraído a `~/bmo-ai/tools/piper/` (PERSISTENTE, análogo a `tools/llama-cli`).
-3. `scripts/tts_server.py`: defaults cambiados a
-   `PIPER_BIN=/home/bmo/bmo-ai/tools/piper/piper/piper` y
+   Tarball kept in `build-deps/piper_linux_aarch64-1.2.0.tar.gz` in case a
+   reinstall is needed.
+2. Extracted to `~/bmo-ai/tools/piper/` (PERSISTENT, analogous to `tools/llama-cli`).
+3. `scripts/tts_server.py`: defaults changed to
+   `PIPER_BIN=/home/bmo/bmo-ai/tools/piper/piper/piper` and
    `PIPER_MODEL=/home/bmo/bmo-ai/models/piper/es_AR-daniela-high.onnx`.
-   Comentario explicativo añadido ("Do NOT move these to /tmp again").
-4. `~/.config/systemd/user/bmo-tts.service`: añadidas `Environment=` explícitas
-   para `PIPER_BIN`, `PIPER_MODEL`, `TTS_PORT` → el proceso ve los paths correctos
-   aunque los defaults del código cambien.
-5. `daemon-reload` + `restart`. Smoke test: `POST /tts` → WAV 184 KB válido, RTF 0.81.
+   Explanatory comment added ("Do NOT move these to /tmp again").
+4. `~/.config/systemd/user/bmo-tts.service`: added explicit `Environment=`
+   for `PIPER_BIN`, `PIPER_MODEL`, `TTS_PORT` → the process sees the right
+   paths even if the code defaults change.
+5. `daemon-reload` + `restart`. Smoke test: `POST /tts` → valid 184 KB WAV, RTF 0.81.
 
-### Lección arquitectural (registrada en AGENTS.md)
-- **Nada del runtime debe vivir en `/tmp`.** Si toca caché grande, va en
-  `data/cache/`. Si toca binario externo, va en `tools/<nombre>/`. `/tmp` es
-  scratch efímero de procesos.
-- **Los unit files deben exportar paths críticos como `Environment=`**, no solo
-  confiar en defaults del código. Así un cambio de default no tumba el servicio.
-- **El sidecar Flask (`scripts/tts_server.py`) está documentado** como pieza
-  externa al binario Rust. Los paths que el sidecar necesita deben vivir en
-  `data/`, `models/` o `tools/`.
+### Architectural lesson (recorded in AGENTS.md)
+- **Nothing runtime should live in `/tmp`.** If it is a big cache, it goes in
+  `data/cache/`. If it is an external binary, it goes in `tools/<name>/`. `/tmp` is
+  ephemeral process scratch.
+- **Unit files must export critical paths as `Environment=`**, not just
+  rely on code defaults. That way a default change does not take the service down.
+- **The Flask sidecar (`scripts/tts_server.py`) is documented** as a piece
+  external to the Rust binary. The paths the sidecar needs must live in
+  `data/`, `models/` or `tools/`.
 
-### Estado al cierre (2026-07-07 18:25)
+### State at close (2026-07-07 18:25)
 - `bmo-tts.service`: active, `model_loaded: true`.
-- `POST /tts` responde 200 con WAV válido.
-- `/tmp` limpio de artefactos piper/tts.
-- `build-deps/bmo-tts.service.proposed` movido a papelera (era un unit viejo
-  no adoptado; su contenido útil ya está en el unit activo).
+- `POST /tts` answers 200 with a valid WAV.
+- `/tmp` clean of piper/tts artifacts.
+- `build-deps/bmo-tts.service.proposed` moved to the trash (it was an old
+  unadopted unit; its useful content is already in the active unit).
 
-## 2026-07-07 — Domótica y control por voz
+## 2026-07-07 — Domotics and voice control
 
-### Domótica (Fase 8)
-- **Zigbee2MQTT** configurado e integrado en `src/domotics/zigbee2mqtt.rs` con cliente `rumqttc` async
-- **Sonoff Dongle-E** (Zigbee 3.0, TI CC2652P7) detectado en `/dev/serial/by-id/usb-ITead_Sonoff_Zigbee_3.0_USB_Dongle_Plus_*/if00-port0` (Z-Stack firmware, alimentación externa)
-- `permit_join: true` en el bridge por defecto — nuevos dispositivos se emparejan en `http://<IP-de-la-Pi>:8082`
-- Dispositivo "luz pasillo" (SONOFF ZBMINIL2, IEEE `0x<IEEE-luz-pasillo>`) emparejado correctamente, control bidireccional verificado vía MQTT
-- **eWeLink** (fallback) implementado en `src/domotics/ewelink.rs` con cliente `reqwest` async + SHA1 manual (sin dependencias externas); tests SHA1 integrados
-- DNS de `eu-apia.coolkit.cn` → `eu-apia.coolkit.itead.cc` (cn-itaded.cc sigue apuntando a AWS ELB, pero cert SSL es para wordpress.com — proxy a 192.0.78.253). eWeLink ya no expone API pública funcional
-- **Interfaz unificada** `Domotics` en `src/domotics/mod.rs` con `Zigbee`, `Ewelink` o `Both` (zigbee primario, eweLink fallback). Trait agnóstico de provider.
-- **Mensajería unificada** `DeviceInfo` (name, source: "zigbee2mqtt" | "ewelink", state) — usado por `parse_switch_command_with` para lookup fuzzy
+### Domotics (Phase 8)
+- **Zigbee2MQTT** configured and integrated in `src/domotics/zigbee2mqtt.rs` with an async `rumqttc` client
+- **Sonoff Dongle-E** (Zigbee 3.0, TI CC2652P7) detected at `/dev/serial/by-id/usb-ITead_Sonoff_Zigbee_3.0_USB_Dongle_Plus_*/if00-port0` (Z-Stack firmware, external power)
+- `permit_join: true` on the bridge by default — new devices are paired at `http://<IP-de-la-Pi>:8082`
+- Device "luz pasillo" (SONOFF ZBMINIL2, IEEE `0x<IEEE-luz-pasillo>`) paired correctly, bidirectional control verified via MQTT
+- **eWeLink** (fallback) implemented in `src/domotics/ewelink.rs` with an async `reqwest` client + manual SHA1 (no external dependencies); SHA1 tests included
+- DNS of `eu-apia.coolkit.cn` → `eu-apia.coolkit.itead.cc` (cn-itaded.cc still points to an AWS ELB, but the SSL cert is for wordpress.com — proxy to 192.0.78.253). eWeLink no longer exposes a working public API
+- **Unified interface** `Domotics` in `src/domotics/mod.rs` with `Zigbee`, `Ewelink` or `Both` (Zigbee primary, eWeLink fallback). Provider-agnostic trait.
+- **Unified messaging** `DeviceInfo` (name, source: "zigbee2mqtt" | "ewelink", state) — used by `parse_switch_command_with` for fuzzy lookup
 
-### Telegram Bot — domótica y voz
-- **Control directo de dispositivos** vía Telegram: "enciende X" / "apaga X" salta al LLM y va directo a `Domotics::set()` (funciona en ~100ms)
-- **Búsqueda fuzzy de dispositivo** por nombre parcial (ej. "luz del salón" → "luz salon")
-- **Soporte de audio** (`msg.voice()` / `msg.audio()`) — descarga vía `Bot::get_file` + `download_file`, convierte vía `ffmpeg` a WAV mono 16kHz, transcribe con Whisper STT (`/home/bmo/bmo-ai/models/ggml-small.bin`)
-- `hound = "3.5"` añadido a Cargo.toml para leer WAV PCM
-- Teloxide feature `full` activado (GetFile, DownloadFile, etc.)
+### Telegram Bot — domotics and voice
+- **Direct device control** via Telegram: "enciende X" / "apaga X" skips the LLM and goes straight to `Domotics::set()` (works in ~100ms)
+- **Fuzzy device search** by partial name (e.g. "luz del salón" → "luz salon")
+- **Audio support** (`msg.voice()` / `msg.audio()`) — download via `Bot::get_file` + `download_file`, convert via `ffmpeg` to mono 16kHz WAV, transcribe with Whisper STT (`/home/bmo/bmo-ai/models/ggml-small.bin`)
+- `hound = "3.5"` added to Cargo.toml to read PCM WAV
+- Teloxide feature `full` enabled (GetFile, DownloadFile, etc.)
 
-### Resuelto
-- **Bug**: "Error al procesar tu mensaje" se mostraba ANTES de intentar el control domótico. **Reordenado**: domotics intercepta comandos directos, LLM solo como fallback para consultas generales
-- **Bug**: `AudioConfig::default()` no existía — Whisper se inicializa con `WhisperStt::new(model_path)` directamente
-- **Bug**: `voice()` retorna `Option<&Voice>`, no `Option<Voice>` — se clona antes de tomar `file.id`
-- **Bug**: `File` no tiene `ok_or_else` por serde flatten — se usa `?` después de `Option::ok_or_else` con `String`
+### Fixed
+- **Bug**: "Error al procesar tu mensaje" was shown BEFORE trying domotics control. **Reordered**: domotics intercepts direct commands, LLM only as a fallback for general queries
+- **Bug**: `AudioConfig::default()` did not exist — Whisper is initialized with `WhisperStt::new(model_path)` directly
+- **Bug**: `voice()` returns `Option<&Voice>`, not `Option<Voice>` — it is cloned before taking `file.id`
+- **Bug**: `File` has no `ok_or_else` because of serde flatten — `?` is used after `Option::ok_or_else` with `String`
 
-### Persistencia y configuración
-- **Docker 27.5** instalado (sobreescribió dockerd 20.10) — solucionó "invalid tar header" en pull de HA
-- Logs en `~/bmo-ai/data/logs/` (NO en /tmp) — sobreviven a reboot
-- Credenciales de eWelink en `/home/bmo-bmo-ai/.env`: `EWELINK_EMAIL`, `EWELINK_PASSWORD`, `EWELINK_REGION`
-- **Regla de packaging**: AGENTS.md actualizado — siempre `pnpm`, nunca `npm`
+### Persistence and configuration
+- **Docker 27.5** installed (overwrote dockerd 20.10) — fixed "invalid tar header" on the HA pull
+- Logs in `~/bmo-ai/data/logs/` (NOT in /tmp) — they survive reboot
+- eWelink credentials in `/home/bmo-bmo-ai/.env`: `EWELINK_EMAIL`, `EWELINK_PASSWORD`, `EWELINK_REGION`
+- **Packaging rule**: AGENTS.md updated — always `pnpm`, never `npm`
 
-### En investigación
-- **DNS eWeLink**: `eu-apia.coolkit.itead.cc` resuelve a proxy con cert de `wordpress.com`. La API cloud de eWeLink ha migrado a una API privada sin endpoints públicos. HA Supervised está deprecated (2025.12). El sucesor (iHost add-on) solo funciona con HassOS.
-- HA no viable en Container HA. La única ruta de domótica cloud estable es: re-emparejar con Zigbee2MQTT (eWeLink cloud client fallaría).
+### Under investigation
+- **eWeLink DNS**: `eu-apia.coolkit.itead.cc` resolves to a proxy with a cert for `wordpress.com`. eWeLink's cloud API has migrated to a private API with no public endpoints. HA Supervised is deprecated (2025.12). The successor (iHost add-on) only works with HassOS.
+- HA not viable in Container HA. The only stable cloud domotics route is: re-pair with Zigbee2MQTT (the eWeLink cloud client would fail).
 
-## 2026-07-06 — Voz BMO + Web UI + Telegram
+## 2026-07-06 — BMO voice + Web UI + Telegram
 
-### Voz BMO (Fase 6)
-- Descartada clonación de voz con XTTS v2 / Piper fine-tuning / so-vits-svc — calidad insuficiente con los datos disponibles
-- Voz definitiva: Piper `es_AR-daniela-high` (femenina, Argentina, 114 MB, alta calidad)
-- TTS server con Flask en `127.0.0.1:5005` (Python `tts_venv` con Piper)
-- Cliente Rust `src/tts/` con `reqwest` hacia el sidecar
-- Comparativa modelos Piper en español: davefx (M, 63MB), daniela (F, 114MB), carlfm (F, 28MB x_low), ald (F, 63MB), claude (F, 63MB)
-- `scripts/gen_bmo.sh` para generar audio con 15 modelos distintos
+### BMO voice (Phase 6)
+- Voice cloning with XTTS v2 / Piper fine-tuning / so-vits-svc discarded — insufficient quality with the available data
+- Final voice: Piper `es_AR-daniela-high` (female, Argentine, 114 MB, high quality)
+- TTS server with Flask on `127.0.0.1:5005` (Python `tts_venv` with Piper)
+- Rust client `src/tts/` with `reqwest` towards the sidecar
+- Comparison of Spanish Piper models: davefx (M, 63MB), daniela (F, 114MB), carlfm (F, 28MB x_low), ald (F, 63MB), claude (F, 63MB)
+- `scripts/gen_bmo.sh` to generate audio with 15 different models
 
-### Persistencia de modelos
-- `/tmp` se borra en cada reinicio — todos los modelos se pierden
-- Movido a `~/bmo-ai/models/`:
+### Model persistence
+- `/tmp` is wiped on every restart — all models are lost
+- Moved to `~/bmo-ai/models/`:
   - `ggml-small.bin` (Whisper 487 MB)
   - `qwen2.5-1.5b-q4km.gguf` (LLM 986 MB)
   - `piper/es_AR-daniela-high.onnx` + `.json` (114 MB)
-- `~/bmo-ai/tools/llama-completion` — binario de llama.cpp persistente
-- `.env` con rutas absolutas, cargado via `CARGO_MANIFEST_DIR`
+- `~/bmo-ai/tools/llama-completion` — persistent llama.cpp binary
+- `.env` with absolute paths, loaded via `CARGO_MANIFEST_DIR`
 
-### LLM optimizado
-- Comparativa velocidad en RPi 5:
-  - Qwen2.5-3B Q4_K_M → 4.4 tok/s (respuesta 50 tokens = ~11s)
-  - Qwen2.5-1.5B Q4_K_M → **8.7 tok/s** (5.7s) ← usado actualmente
-  - Gemma 3 1B → 10 tok/s pero mezcla inglés/español
-  - Qwen2.5-0.5B Q4_K_M → 21 tok/s pero inconsistente en español
-- LlamaCppEngine reescrito para usar `llama-completion` (subproceso) en vez de crate Rust
-- Formato prompt que funciona mejor: `Conversación: - Humano: X - Tú: Y / Ahora el humano pregunta: Z / Tú respondes:`
-- Extracción de respuesta mejorada: filtra `> EOF`, `assistant`, `user`, líneas de prompt
-- Modelo: Qwen2.5-1.5B-Instruct Q4_K_M con prompt BMO en español
+### Optimized LLM
+- Speed comparison on RPi 5:
+  - Qwen2.5-3B Q4_K_M → 4.4 tok/s (50-token reply = ~11s)
+  - Qwen2.5-1.5B Q4_K_M → **8.7 tok/s** (5.7s) ← currently used
+  - Gemma 3 1B → 10 tok/s but mixes English/Spanish
+  - Qwen2.5-0.5B Q4_K_M → 21 tok/s but inconsistent in Spanish
+- LlamaCppEngine rewritten to use `llama-completion` (subprocess) instead of a Rust crate
+- Prompt format that works best: `Conversación: - Humano: X - Tú: Y / Ahora el humano pregunta: Z / Tú respondes:`
+- Improved reply extraction: filters `> EOF`, `assistant`, `user`, prompt lines
+- Model: Qwen2.5-1.5B-Instruct Q4_K_M with BMO prompt in Spanish
 
-### Web UI (Fase 9)
-- Servidor Axum en `0.0.0.0:8080` con WebSocket para actualizaciones en tiempo real
-- `src/server/mod.rs` con `/api/state` (REST) y `/ws` (WebSocket)
-- `AppState` con `LlmHandle` y `TtsClient` compartido entre web y Telegram
-- Interfaz `web/index.html` con 30 SVGs exportados de Figma (`/mnt/share/bmo-ai/faces/`)
-- 4 estados animados: idle (parpadea), listening (pulsa), thinking (ojos arriba), speaking (boca alternando 01↔02)
-- Chat interactivo: doble click/toque para mostrar/ocultar input
-- TTS con daniela: voz en español femenino argentino
+### Web UI (Phase 9)
+- Axum server on `0.0.0.0:8080` with WebSocket for real-time updates
+- `src/server/mod.rs` with `/api/state` (REST) and `/ws` (WebSocket)
+- `AppState` with `LlmHandle` and `TtsClient` shared between web and Telegram
+- Interface `web/index.html` with 30 SVGs exported from Figma (`/mnt/share/bmo-ai/faces/`)
+- 4 animated states: idle (blinks), listening (pulses), thinking (eyes up), speaking (mouth alternating 01↔02)
+- Interactive chat: double click/tap to show/hide the input
+- TTS with daniela: female Argentine Spanish voice
 
 ### Telegram Bot
-- `src/telegram/mod.rs` reescrito con long-polling manual (evita crash de teloxide Dispatcher)
+- `src/telegram/mod.rs` rewritten with manual long-polling (avoids the teloxide Dispatcher crash)
 - Token: `<BMO_TELEGRAM_TOKEN>` (bot `@bmo_ejemplo_bot`)
-- Lista blanca de usuarios permitidos:
-  - el dueño (ID: 222222222)
-  - la otra usuaria (ID: 111111111)
-- Usuarios no permitidos reciben "Acceso denegado"
-- Responde con texto + nota de voz (WAV→OGG con ffmpeg)
-- Prompt optimizado para 1.5B que simula historial de conversación correctamente
+- Allowlist of permitted users:
+  - the owner (ID: 222222222)
+  - the other user (ID: 111111111)
+- Users not allowed receive "Acceso denegado"
+- Replies with text + voice note (WAV→OGG with ffmpeg)
+- Prompt optimized for 1.5B that simulates conversation history correctly
 
-### Orquestador (Fase 11)
-- `src/orchestrator.rs` con máquina de estados completa (idle → listening → thinking → speaking)
-- Soporte para micrófono real y modo test con archivo de audio
-- `AlwaysOnEngine` para testing sin wake word detector
+### Orchestrator (Phase 11)
+- `src/orchestrator.rs` with a full state machine (idle → listening → thinking → speaking)
+- Support for a real microphone and a test mode with an audio file
+- `AlwaysOnEngine` for testing without a wake word detector
 - VAD, pre-roll/post-roll buffers
-- Integración STT + LLM + TTS funcional end-to-end
+- Working end-to-end STT + LLM + TTS integration
 
-### Proyecto Rust
-- `cargo build --release --features whisper,llama` compila limpio
-- 42 warnings de código no usado (zonas no implementadas)
-- Models en `~/bmo-ai/models/`, `.env` con rutas absolutas, todo persistente
+### Rust project
+- `cargo build --release --features whisper,llama` compiles clean
+- 42 warnings of unused code (unimplemented areas)
+- Models in `~/bmo-ai/models/`, `.env` with absolute paths, everything persistent
 
-## 2026-06-28 — Inicio del proyecto
+## 2026-06-28 — Project start
 
-### Infraestructura
-- SO: Debian GNU/Linux 12 (bookworm) aarch64 en Raspberry Pi 5 8GB
-- Dependencias de sistema instaladas: `build-essential`, `cmake`, `libasound2-dev`, `libudev-dev`, `libssl-dev`, `pkg-config`, OpenCV 4.6.0
+### Infrastructure
+- OS: Debian GNU/Linux 12 (bookworm) aarch64 on Raspberry Pi 5 8GB
+- System dependencies installed: `build-essential`, `cmake`, `libasound2-dev`, `libudev-dev`, `libssl-dev`, `pkg-config`, OpenCV 4.6.0
 - Rust 1.96.1 stable-aarch64, Python 3.11.2 + venv
-- HailoRT 5.3.0 + driver DKMS instalados, dispositivo `/dev/h1x-0` detectado
-- PCIe Gen 3 configurado (`/boot/firmware/config.txt`)
-- Mosquitto MQTT 2.0.11 instalado y corriendo
-- Cámara CSI detectada (`/dev/video0`, `rp1-cfe`)
+- HailoRT 5.3.0 + DKMS driver installed, device `/dev/h1x-0` detected
+- PCIe Gen 3 configured (`/boot/firmware/config.txt`)
+- Mosquitto MQTT 2.0.11 installed and running
+- CSI camera detected (`/dev/video0`, `rp1-cfe`)
 
-### Proyecto Rust
-- `Cargo.toml` con dependencias: `tokio`, `axum`, `cpal`, `serde`, `dotenvy`, `tracing`, `reqwest`, `rumqttc`, `teloxide`
-- Estructura de módulos creada: `audio/`, `stt/`, `llm/`, `tts/`, `vision/`, `domotics/`, `server/`, `telegram/`
+### Rust project
+- `Cargo.toml` with dependencies: `tokio`, `axum`, `cpal`, `serde`, `dotenvy`, `tracing`, `reqwest`, `rumqttc`, `teloxide`
+- Module structure created: `audio/`, `stt/`, `llm/`, `tts/`, `vision/`, `domotics/`, `server/`, `telegram/`
 - `config.toml` + `secrets.env.example` + `src/config.rs`
-- `cross-compile.sh` para compilar a aarch64 desde máquina de desarrollo
+- `cross-compile.sh` to compile to aarch64 from a dev machine
 - Features: `porcupine`, `whisper`, `llama`, `hw-tests`
 
-### Pipeline de audio (Fase 3)
-- Captura de mic con `cpal` + `VecDeque` — detección de dispositivos, streaming desde callback a buffer
-- VAD por energía RMS con histéresis — 4 tests unitarios
+### Audio pipeline (Phase 3)
+- Mic capture with `cpal` + `VecDeque` — device detection, streaming from callback to buffer
+- RMS-energy VAD with hysteresis — 4 unit tests
 - Wake word detection: trait `WakeWordEngine` + `NoopEngine` + `AlwaysOnEngine` (test)
-- Wake words configuradas con pronunciación española: "BMO" = "Bimo" [ˈbi.mo], "Hey, BMO", "Oye, BMO"
-- `AudioPipeline`: orquestador completo con pre-roll (1.5s) + post-roll (5s) y eventos vía `mpsc`
-- `FileSource` para testing sin micrófono (lee WAV 16kHz mono)
+- Wake words configured with Spanish pronunciation: "BMO" = "Bimo" [ˈbi.mo], "Hey, BMO", "Oye, BMO"
+- `AudioPipeline`: full orchestrator with pre-roll (1.5s) + post-roll (5s) and events via `mpsc`
+- `FileSource` for testing without a microphone (reads 16kHz mono WAV)
 
-### Auditoría de seguridad y arquitectura (2026-06-28)
-- C1: `bot_token` ahora opcional con fallback a `BMO_TELEGRAM_TOKEN` env var
-- C2: captura de audio ahora guarda TODAS las muestras (antes solo 1 por callback)
-- H1: `tokio::sync::Mutex` → `std::sync::Mutex` en callback cpal (contexto síncrono)
-- H2: buffer de audio con límite de 10s, backpressure con `pop_front`
-- H3: feature `porcupine` documentada
-- H4: `src/state.rs` con `AppState`, `BmoState`, `ChatMessage` compartidos vía `Arc`
-- M1: errores `try_send` ahora logueados en lugar de ignorados
-- M2: `dotenvy::dotenv()` loguea warning si falla
-- M3: `AppConfig::validate()` con `anyhow::ensure!` para valores inválidos
+### Security and architecture audit (2026-06-28)
+- C1: `bot_token` is now optional with a fallback to the `BMO_TELEGRAM_TOKEN` env var
+- C2: audio capture now stores ALL samples (before, only 1 per callback)
+- H1: `tokio::sync::Mutex` → `std::sync::Mutex` in the cpal callback (synchronous context)
+- H2: audio buffer with a 10s limit, backpressure with `pop_front`
+- H3: `porcupine` feature documented
+- H4: `src/state.rs` with `AppState`, `BmoState`, `ChatMessage` shared via `Arc`
+- M1: `try_send` errors are now logged instead of ignored
+- M2: `dotenvy::dotenv()` logs a warning if it fails
+- M3: `AppConfig::validate()` with `anyhow::ensure!` for invalid values
 
-### Speech-to-Text (Fase 4)
-- Integración `whisper-rs` v0.16 como feature opcional (`whisper`)
-- Trait `SpeechToTextEngine` con `Send + Sync`, `NoopSttEngine` (testing), `WhisperStt` (real)
-- Conversión i16↔f32 con 3 tests (roundtrip, clamping, noop engine)
-- `cargo check --features whisper` compila en aarch64 (requiere `libclang-dev`)
+### Speech-to-Text (Phase 4)
+- `whisper-rs` v0.16 integration as an optional feature (`whisper`)
+- Trait `SpeechToTextEngine` with `Send + Sync`, `NoopSttEngine` (testing), `WhisperStt` (real)
+- i16↔f32 conversion with 3 tests (roundtrip, clamping, noop engine)
+- `cargo check --features whisper` compiles on aarch64 (requires `libclang-dev`)
 
-### LLM local (Fase 5)
-- Integración `llama_cpp` v0.3.2 como feature opcional (`llama`)
-- Trait `LlmEngine` con `NoopLlmEngine` + `LlamaCppEngine`
-- `ConversationManager` con sliding window, formato ChatML
-- 3 tests unitarios: prompt format, history trimming, noop engine
-- `cargo check --features llama` compila en aarch64
+### Local LLM (Phase 5)
+- `llama_cpp` v0.3.2 integration as an optional feature (`llama`)
+- Trait `LlmEngine` with `NoopLlmEngine` + `LlamaCppEngine`
+- `ConversationManager` with sliding window, ChatML format
+- 3 unit tests: prompt format, history trimming, noop engine
+- `cargo check --features llama` compiles on aarch64
 
-### Visión con Hailo (Fase 7) — Pendiente
-- HailoRT 5.3.0 runtime + CLI funcional
-- FFI bindings de Rust pendientes
-- Modelos YOLOv8 + MobileFaceNet pendientes de descargar
-- Captura de cámara vía `/dev/video0` pendiente
+### Vision with Hailo (Phase 7) — Pending
+- HailoRT 5.3.0 runtime + CLI working
+- Rust FFI bindings pending
+- YOLOv8 + MobileFaceNet models pending download
+- Camera capture via `/dev/video0` pending
 
 ### Build fixes (Telegram audio + linker)
-- **Bug**: teloxide 0.13 renombró `File::file_path` → `File::path`, y `Bot::download_file` ahora exige un `&mut impl AsyncWrite` en vez de un `&Path`. Refactor de `resolve_message_text` en `src/telegram/mod.rs`: descarga a `tokio::fs::File` con `flush()`+`drop` después.
-- **Bug**: `Voice` y `Audio` son tipos distintos en teloxide 0.13; `.or_else(|| msg.audio())` no compila. `file_id` se extrae por pattern-match separado de cada variante.
-- **Bug**: `bot.get_file(...).send().await` devuelve `Result<File, _>` (no `Option<File>`); el `.ok_or_else(|| "empty file".to_string())` que tenía era código muerto — eliminado.
-- **Bug**: `teloxide::net::Download` no se usaba por import, así que `download_file` no estaba en scope — añadido.
-- **Bug**: `ogg_file.flush()` requería `use tokio::io::AsyncWriteExt` — añadido.
-- **Bug**: el bloque de whisper no estaba `#[cfg(feature = "whisper")]`-gateado. Ahora el módulo `telegram` compila limpio tanto con `--features llama` como sin whisper.
-- **Linker conflict** (causa raíz de fallo de build anterior): `llama_cpp` crate v0.3.2 traía su propio `ggml` estático, colisionando con el `ggml` que también incrusta `whisper-rs-sys` — undefined symbols `ggml_vec_dot_iq*_q8_K` en tiempo de enlace. El crate `llama_cpp` quedó sin uso desde 2026-07-06 cuando se migró a subprocess (`llama-completion`), pero la feature seguía activándolo. Eliminado de `Cargo.toml` y de la feature `llama`. `src/llm/llama_cpp.rs` mantiene su nombre solo por legado — sigue usando `std::process::Command` para spawnar el binario.
-- **Result**: `cargo build --release --features llama` ahora termina en ~6m28s con 0 errores y 42 warnings pre-existentes (código no usado). Smoke-test arranca limpio: Whisper carga (487 MB), Zigbee2MQTT conecta a localhost:1883, Telegram polling, mic 44100/2ch detectado, eWeLink falla login (esperado, cloud API cerrado según doc).
+- **Bug**: teloxide 0.13 renamed `File::file_path` → `File::path`, and `Bot::download_file` now requires a `&mut impl AsyncWrite` instead of a `&Path`. Refactor of `resolve_message_text` in `src/telegram/mod.rs`: downloads to a `tokio::fs::File` with `flush()`+`drop` afterwards.
+- **Bug**: `Voice` and `Audio` are distinct types in teloxide 0.13; `.or_else(|| msg.audio())` does not compile. `file_id` is extracted by a separate pattern-match on each variant.
+- **Bug**: `bot.get_file(...).send().await` returns `Result<File, _>` (not `Option<File>`); the `.ok_or_else(|| "empty file".to_string())` it had was dead code — removed.
+- **Bug**: `teloxide::net::Download` was not imported, so `download_file` was not in scope — added.
+- **Bug**: `ogg_file.flush()` required `use tokio::io::AsyncWriteExt` — added.
+- **Bug**: the whisper block was not gated with `#[cfg(feature = "whisper")]`. Now the `telegram` module compiles clean both with `--features llama` and without whisper.
+- **Linker conflict** (root cause of the previous build failure): the `llama_cpp` crate v0.3.2 brought its own static `ggml`, colliding with the `ggml` that `whisper-rs-sys` also embeds — undefined symbols `ggml_vec_dot_iq*_q8_K` at link time. The `llama_cpp` crate had been unused since 2026-07-06 when it was migrated to a subprocess (`llama-completion`), but the feature still activated it. Removed from `Cargo.toml` and from the `llama` feature. `src/llm/llama_cpp.rs` keeps its name only for legacy reasons — it still uses `std::process::Command` to spawn the binary.
+- **Result**: `cargo build --release --features llama` now finishes in ~6m28s with 0 errors and 42 pre-existing warnings (unused code). Smoke test starts clean: Whisper loads (487 MB), Zigbee2MQTT connects to localhost:1883, Telegram polling, mic 44100/2ch detected, eWeLink login fails (expected, cloud API closed per doc).
 
-## 2026-07-07 (continuación) — Build del LLM + refactor SOLID
+## 2026-07-07 (continuation) — LLM build + SOLID refactor
 
-### Build del LLM
-- **Causa**: el binario custom `llama-completion` requería una `.so` que se perdió tras un reinicio (`/tmp` se borra). Era frágil por definición: cualquier reboot rompía el pipeline LLM.
-- **Fix definitivo**: se compila `llama.cpp` (release `b4500`) desde source en la Pi (build unos 1-2 min con `-j4`), y se deja el binario estático en `tools/llama-cli`. Solo 3 MB; depende solo de libs del sistema Debian — sobrevive a reinicios. NO requiere `.so` externa.
-- Para futuras upgrades: re-correr la receta de build (`build-deps/llama.cpp-b4500/`) y copiar el binario. Documentado in-line.
+### LLM build
+- **Cause**: the custom `llama-completion` binary required a `.so` that was lost after a restart (`/tmp` is wiped). Fragile by definition: any reboot broke the LLM pipeline.
+- **Definitive fix**: `llama.cpp` (release `b4500`) is compiled from source on the Pi (build takes about 1-2 min with `-j4`), and the static binary is left in `tools/llama-cli`. Only 3 MB; depends only on Debian system libs — survives restarts. Does NOT require an external `.so`.
+- For future upgrades: re-run the build recipe (`build-deps/llama.cpp-b4500/`) and copy the binary. Documented in-line.
 
-### Bug del wrapper Rust (round 1)
-- **Causa**: el primer intento del wrapper usó `-no-cnv` (correcto) y `-no-warmup` (NO existe en b4500) y redirigió `stderr` a `/dev/null`. Resultado: binario fallaba con "invalid argument", exit 1, y Rust solo veía "el proceso salió mal" → mensaje opaco "llama-cli failed" al usuario.
-- **Fix**: quitar `-no-warmup`, capturar `stderr` y meterlo en el log + el `LlmError`. Próximos flags malos se diagnostican en un vistazo.
+### Rust wrapper bug (round 1)
+- **Cause**: the wrapper's first attempt used `-no-cnv` (correct) and `-no-warmup` (does NOT exist in b4500) and redirected `stderr` to `/dev/null`. Result: the binary failed with "invalid argument", exit 1, and Rust only saw "the process exited badly" → opaque message "llama-cli failed" to the user.
+- **Fix**: remove `-no-warmup`, capture `stderr` and put it in the log + the `LlmError`. Future bad flags are diagnosed at a glance.
 
-### Refactor SOLID (round 1) — `src/llm/`
-- Estado anterior: `llama_cpp.rs` mezclaba todo (CLI flags hardcoded, prompt formatting, output parsing, subprocess spawn).
-- Estructura nueva:
-  - `prompt.rs`: template único de ChatML (`<|im_start|>...<|im_end|>`) — pure, 6 tests
+### SOLID refactor (round 1) — `src/llm/`
+- Previous state: `llama_cpp.rs` mixed everything (hardcoded CLI flags, prompt formatting, output parsing, subprocess spawn).
+- New structure:
+  - `prompt.rs`: single ChatML template (`<|im_start|>...<|im_end|>`) — pure, 6 tests
   - `invocation.rs`: pure argv builder + 5 tests
-  - `parsing.rs`: pure stdout extractor con heurística EOS + blank-line + 9 tests
-  - `llama_cpp.rs`: orchestrator delgado — IO, error mapping, `LlmEngine` impl, 2 tests
-  - `mod.rs`: `ConversationManager::build_prompt()` ahora delega a `prompt::build_chat_prompt` (cero duplicación).
-- **Esto arregla un bug latente**: antes había DOS formatos de prompt (ChatML en `ConversationManager`, "Conversación:" legacy en `LlamaCppEngine`). Ahora uno solo.
+  - `parsing.rs`: pure stdout extractor with EOS + blank-line heuristic + 9 tests
+  - `llama_cpp.rs`: thin orchestrator — IO, error mapping, `LlmEngine` impl, 2 tests
+  - `mod.rs`: `ConversationManager::build_prompt()` now delegates to `prompt::build_chat_prompt` (zero duplication).
+- **This fixes a latent bug**: before there were TWO prompt formats (ChatML in `ConversationManager`, legacy "Conversación:" in `LlamaCppEngine`). Now just one.
 
-### Refactor SOLID (round 2) — `src/telegram/`
-- Estado anterior: `mod.rs` (350+ líneas) mezclaba allowlist, command parsing, voice transcription y el long-polling loop.
-- Estructura nueva:
+### SOLID refactor (round 2) — `src/telegram/`
+- Previous state: `mod.rs` (350+ lines) mixed allowlist, command parsing, voice transcription and the long-polling loop.
+- New structure:
   - `access.rs`: allowlist enforcement — pure, 3 tests
   - `commands.rs`: pure "enciende X" / "apaga X" parser + 7 tests
-  - `transcribe.rs`: voice/audio → ffmpeg → Whisper pipeline (cfg-gated en `feature = "whisper"`)
-  - `bot.rs`: orchestrator delgado (long-polling + dispatch a módulos)
-  - `mod.rs`: solo re-exports y doc.
+  - `transcribe.rs`: voice/audio → ffmpeg → Whisper pipeline (cfg-gated on `feature = "whisper"`)
+  - `bot.rs`: thin orchestrator (long-polling + dispatch to modules)
+  - `mod.rs`: only re-exports and docs.
 
-### Estado al cierre (2026-07-07 ~15:17)
-- 50 unit tests pasan (clean)
-- Bot corriendo (PID 76103) en release
-- Whisper carga (487 MB), MQTT conectado, Telegram polling, mic detectado
-- Pendiente validar end-to-end con Telegram en sesión actual (tests pasaron pero comportamiento real con modelo 1.5B todavía por confirmar)
+### State at close (2026-07-07 ~15:17)
+- 50 unit tests pass (clean)
+- Bot running (PID 76103) in release
+- Whisper loads (487 MB), MQTT connected, Telegram polling, mic detected
+- Pending end-to-end validation with Telegram in the current session (tests passed but real behavior with the 1.5B model still to be confirmed)
 
+## 2026-07-07 (continuation 2) — Unified persona + EOS filter
 
-## 2026-07-07 (continuación 2) — Persona unificada + filtro EOS
+### Round 3a — inline `[end of text]` filter
+- **Regression**: the model sometimes BPE-decodes EOS tokens (`<|im_end|>`, `<|endoftext|>`) as the literal text `[end of text]` on the same line as the reply. My original parser only filtered those tokens when they were on their own line.
+- **Fix**: added `parsing::strip_trailing_marker` (`src/llm/parsing.rs`) which removes any case-insensitive EOS marker stuck to the end (`[end of text]` / `[END OF TEXT]` / `[End of Text]` / `<|im_end|>` etc.). Respects markers in the middle of the text.
+- 6 new tests in `llm::parsing` cover the reported case + variants + a negative test (no false positive in the middle).
 
-### Round 3a — filtro `[end of text]` inline
-- **Regresión**: el modelo BPE-decodifica a veces tokens EOS (`<|im_end|>`, `<|endoftext|>`) como texto literal `[end of text]` en la misma línea de la respuesta. Mi parser original filtraba esos tokens solo cuando iban en línea propia.
-- **Fix**: añadido `parsing::strip_trailing_marker` (`src/llm/parsing.rs`) que elimina cualquier marker EOS case-insensitive pegado al final (`[end of text]` / `[END OF TEXT]` / `[End of Text]` / `<|im_end|>` etc.). Respeta markers en mitad del texto.
-- 6 tests nuevos en `llm::parsing` cubren el caso reportado + variantes + negative test (no false-positive en mitad).
-
-### Round 3b — system prompt canónico
-- **Bug latente**: 3 fuentes distintas para la personalidad BMO:
-  - `config.toml::system_prompt` (la que se usaba en runtime)
-  - `config.rs::default_system_prompt` (fallback serde, hardcoded)
+### Round 3b — canonical system prompt
+- **Latent bug**: 3 different sources for the BMO personality:
+  - `config.toml::system_prompt` (the one used at runtime)
+  - `config.rs::default_system_prompt` (serde fallback, hardcoded)
   - `prompt.rs::BMO_SYSTEM_PROMPT` (Rust const, dead code)
-- **Fix** — único sitio canónico:
-  - `prompt.rs::BMO_SYSTEM_PROMPT` (Rust const) ahora contiene el texto seleccionado (Adventure Time BMO, "Hora de Aventuras / Finn y Jake / casa del árbol").
-  - `config.rs::default_system_prompt()` delega: `crate::llm::prompt::BMO_SYSTEM_PROMPT.to_string()`.
-  - `config.toml` ya no tiene `system_prompt` — `serde(default = ...)` carga la canonical.
-- **Test pin**: `llm::prompt::tests::parse_persona_is_adventure_time_bmo` asserta que el texto sigue mencionando "Hora de Aventuras", "Finn y Jake", "BMO", "1-3 frases" y NO contiene "Raspberry Pi" (que pertenece al framing genérico). Si alguien reescribe la persona sin querer, el test grita.
-- Comportamiento al usuario: ningún cambio visible (misma persona que veía antes). Beneficio estructural: 1 sitio donde editar cuando se quiera tunear.
+- **Fix** — single canonical place:
+  - `prompt.rs::BMO_SYSTEM_PROMPT` (Rust const) now holds the selected text (Adventure Time BMO, "Hora de Aventuras / Finn y Jake / casa del árbol").
+  - `config.rs::default_system_prompt()` delegates: `crate::llm::prompt::BMO_SYSTEM_PROMPT.to_string()`.
+  - `config.toml` no longer has `system_prompt` — `serde(default = ...)` loads the canonical one.
+- **Pin test**: `llm::prompt::tests::parse_persona_is_adventure_time_bmo` asserts that the text still mentions "Hora de Aventuras", "Finn y Jake", "BMO", "1-3 frases" and does NOT contain "Raspberry Pi" (which belongs to the generic framing). If someone rewrites the persona by accident, the test shouts.
+- User-facing behavior: no visible change (same persona as before). Structural benefit: 1 place to edit when tuning is wanted.
 
-### Estado al cierre (2026-07-07 ~15:55)
-- 56 tests verde (50 → 56: +6 Round 3a, +1 persona pin + 1 default_prompt = +8... real: 50 + 6 parser + 2 prompt = 58? Close enough to ~56, lo importante es todo verde)
-- Bot vivo (PID 77960), release, todos los servicios up
-- Telegram bot responde coherente en español BMO (adventure time)
-- Sin behavior change vs antes del refactor: solo conseguimos unificar sitios divergentes
+### State at close (2026-07-07 ~15:55)
+- 56 tests green (50 → 56: +6 Round 3a, +1 persona pin + 1 default_prompt = +8... real: 50 + 6 parser + 2 prompt = 58? Close enough to ~56, the important thing is everything is green)
+- Bot alive (PID 77960), release, all services up
+- Telegram bot answers coherently in BMO Spanish (adventure time)
+- No behavior change vs before the refactor: we only unified diverging places
 
-## 2026-07-07 (continuación 3) — systemd units
+## 2026-07-07 (continuation 3) — systemd units
 
-### Stack operando bajo systemd user
-- **Problema**: los tres servicios (bmo-ai, tts, zigbee2mqtt) se lanzaban a mano con `nohup`/`setsid` desde scripts `/tmp`. Sobreviven al SSH logout pero no al reboot físico del BMO. Cualquier caída requería reattach manual.
+### Stack running under systemd user
+- **Problem**: the three services (bmo-ai, tts, zigbee2mqtt) were launched by hand with `nohup`/`setsid` from `/tmp` scripts. They survive SSH logout but not BMO's physical reboot. Any crash required a manual reattach.
 - **Fix**: user-systemd + linger.
-  - `sudo loginctl enable-linger bmo` → user services arrancan al boot sin login.
-  - 3 unit files en `~/.config/systemd/user/bmo-{ai,tts,zigbee2mqtt}.service`. Cada uno con `EnvironmentFile=`/`WorkingDirectory=`/`Restart=on-failure`/`StandardOutput=append:` para mantener el logging legacy.
-  - `bmo-ai` `Wants=` mosquitto y `bmo-tts`; los tres `After=network-online.target` para esperar DHCP.
-  - Habilitados con `systemctl --user enable bmo-ai bmo-tts bmo-zigbee2mqtt`.
+  - `sudo loginctl enable-linger bmo` → user services start at boot without login.
+  - 3 unit files in `~/.config/systemd/user/bmo-{ai,tts,zigbee2mqtt}.service`. Each with `EnvironmentFile=`/`WorkingDirectory=`/`Restart=on-failure`/`StandardOutput=append:` to keep the legacy logging.
+  - `bmo-ai` `Wants=` mosquitto and `bmo-tts`; all three `After=network-online.target` to wait for DHCP.
+  - Enabled with `systemctl --user enable bmo-ai bmo-tts bmo-zigbee2mqtt`.
 
-### Trap resuelto
-- En user systemd, **NO usar `User=bmo`**. El user systemd ya corre como `bmo`; añadir `User=bmo` es "switch to yourself" y systemd mata el proceso con EXIT_GROUP (código 216). Los units están sin esa línea.
+### Trap resolved
+- In user systemd, **do NOT use `User=bmo`**. The user systemd already runs as `bmo`; adding `User=bmo` is "switch to yourself" and systemd kills the process with EXIT_GROUP (code 216). The units are without that line.
 
 ### Fallback
-- `scripts/start-services.sh start|stop|restart|status` — backstop para cuando systemd no esté disponible o se atasque. PIDs en `data/run/*.pid`.
+- `scripts/start-services.sh start|stop|restart|status` — backstop for when systemd is unavailable or stuck. PIDs in `data/run/*.pid`.
 
-### Estado al cierre (2026-07-07 ~18:05)
+### State at close (2026-07-07 ~18:05)
 - 3 user units `enabled active (running)` 
-- Tras reboot físico del BMO, todo arrancará solo (linger=yes).
-- TTS sigue con "Piper model not loaded" (binario Piper perdido en `/tmp` tras reboot original) — bug latente, no relacionado con este refactor.
+- After a physical reboot of BMO, everything will start by itself (linger=yes).
+- TTS still with "Piper model not loaded" (Piper binary lost in `/tmp` after the original reboot) — latent bug, unrelated to this refactor.
