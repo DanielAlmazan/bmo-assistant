@@ -286,7 +286,8 @@ fn default_tts_cache_dir() -> PathBuf {
 }
 
 fn default_tts_cache_max_mb() -> u64 {
-    300
+    // The 1,440 pre-warmed times alone take ~150 MB.
+    600
 }
 
 fn default_sidecar_url() -> String {

@@ -45,7 +45,7 @@ client_id = "bmo-assistant"
 sidecar_url = "http://127.0.0.1:5005"
 # Phrase cache per voice (data/cache/tts/phrases/<voice>/). Defaults:
 # cache = true
-# cache_max_mb = 300
+# cache_max_mb = 600   (the pre-warmed times alone take ~150 MB)
 
 [vision]
 camera_device = "/dev/video0"

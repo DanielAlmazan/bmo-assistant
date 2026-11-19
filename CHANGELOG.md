@@ -1,5 +1,19 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-19 — Voz entrenada y la hora precalentada
+
+- La Pi usa ya la voz entrenada (afinado de Piper medium): el modelo va en
+  `models/piper/` y se elige con `PIPER_MODEL` en `.env`. Para volver a
+  `es_MX-ald-medium` basta con quitar esa línea y reiniciar `bmo-tts`. En la
+  Pi tarda ~0,5–0,75 s por segundo de audio (ald: ~0,4–0,55).
+- La síntesis al vuelo queda para casos contados: `tts/prewarm.rs` precalienta
+  también las 1.440 respuestas a «¿qué hora es?» (`time_phrases`, tal como las
+  dice `get_time`), detrás de saludos, interjecciones y respuestas de rutinas.
+  Si el catálogo cambia a mitad, la pasada se corta y vuelve a empezar, para
+  que las respuestas nuevas no esperen detrás de las horas.
+- `[tts] cache_max_mb` pasa de 300 a 600 MB por defecto (las horas ocupan
+  ~150 MB).
+
 ## 2026-11-18 — Segunda cámara (YI Home por RTSP) y vista de cámara sin deformar
 
 - `bmo-camera-yi.service` + `scripts/bmo_camera_recorder_rtsp.sh`: graba la
