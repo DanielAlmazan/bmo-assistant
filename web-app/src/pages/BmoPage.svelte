@@ -55,9 +55,13 @@
 
   onMount(() => {
     const viewport = window.visualViewport;
+    // Compared with the tallest viewport seen, because some browsers (iOS
+    // Safari) shrink innerHeight with the keyboard too.
+    let tallest = viewport?.height ?? 0;
     const follow = () => {
       if (!viewport) return;
-      const open = window.innerHeight - viewport.height > 120;
+      tallest = Math.max(tallest, viewport.height, window.innerHeight);
+      const open = tallest - viewport.height > 120;
       // The keyboard going down brings the face back.
       if (keyboard && !open) expanded = false;
       keyboard = open ? { top: viewport.offsetTop, height: viewport.height } : null;
@@ -130,7 +134,7 @@
     </div>
     <form class="composer" onsubmit={(event) => { event.preventDefault(); send(); }}>
       <label for="chat-input" class="sr-only">Mensaje para BMO</label>
-      <input id="chat-input" type="text" bind:this={input} bind:value={text} onfocus={() => (expanded = true)} placeholder="Escribe a BMO…" autocomplete="off" enterkeyhint="send">
+      <input id="chat-input" type="text" bind:this={input} bind:value={text} onfocus={() => (expanded = true)} onblur={() => (expanded = false)} placeholder="Escribe a BMO…" autocomplete="off" enterkeyhint="send">
       <button type="submit" class="send" aria-label="Enviar" disabled={!bmo.connected || !text.trim()}><Icon name="send" /></button>
     </form>
     {#if bmo.status}<p class="status-line">{bmo.status}</p>{/if}
