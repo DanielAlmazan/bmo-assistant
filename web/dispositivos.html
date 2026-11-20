@@ -22,6 +22,8 @@
     .members label { display: inline-flex; align-items: center; gap: .35rem; font-size: .94rem; }
     .badge { font-size: .75rem; padding: .1rem .5rem; border-radius: 999px; background: var(--bmo-surface-2); border: 1px solid var(--bmo-line); color: var(--bmo-muted); }
     .badge.on { background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; }
+    .switch-row { margin: 0 0 .7rem; }
+    button.switch { min-width: 8rem; font-weight: 600; }
     .badge.wifi { border-style: dashed; color: var(--bmo-blue); border-color: var(--bmo-blue); }
     .try { display: flex; gap: .5rem; }
     .try input { flex: 1; }
@@ -58,7 +60,7 @@
 
   <section>
     <h2 class="dot dot-blue">Dispositivos</h2>
-    <p class="hint">Los Zigbee aparecen solos. El tipo dice si es una luz, un interruptor o un enchufe: «apaga las luces» nunca apaga un enchufe. Un enchufe llamado «enchufe monitor» responde también a «el monitor». Alias separados por comas.</p>
+    <p class="hint">Los Zigbee y los Matter aparecen solos. El tipo dice si es una luz, un interruptor o un enchufe: «apaga las luces» nunca apaga un enchufe. Un enchufe llamado «enchufe monitor» responde también a «el monitor». Alias separados por comas.</p>
     <div id="devices"></div>
     <div class="actions"><button type="button" id="new-wifi">Añadir dispositivo wifi</button></div>
   </section>
@@ -129,10 +131,10 @@ async function save(method, url, body, done) {
   }
 }
 
-// Every device commands may use: Zigbee ones reported now plus the catalogue's.
+// Every device commands may use: Zigbee and Matter ones reported now plus the catalogue's.
 function allDevices() {
   const byName = new Map();
-  for (const live of data.devices) byName.set(live.name, {name: live.name, state: live.state, live: true});
+  for (const live of data.devices) byName.set(live.name, {name: live.name, state: live.state, source: live.source, kind: live.kind, live: true});
   for (const entry of data.catalog.devices) {
     byName.set(entry.name, {...(byName.get(entry.name) || {name: entry.name}), entry});
   }
@@ -213,7 +215,7 @@ function renderDevices() {
   box.replaceChildren();
   const devices = allDevices();
   if (!devices.length) {
-    box.append(el('p', {class: 'empty'}, 'Zigbee no ha informado de ningún dispositivo y no hay dispositivos wifi.'));
+    box.append(el('p', {class: 'empty'}, 'Ni Zigbee ni Matter han informado de ningún dispositivo y no hay dispositivos wifi.'));
   }
   for (const device of devices) box.append(deviceCard(device));
 }
@@ -223,21 +225,55 @@ function deviceCard(device, isNew = false) {
   const wifi = isNew || entry.backend === 'wifi';
   const ids = {name: nextId(), kind: nextId(), room: nextId(), alias: nextId()};
   const name = el('input', {type: 'text', id: ids.name, value: entry.name, placeholder: 'ventilador'});
-  const kind = kindSelect(ids.kind, entry.kind);
+  // The catalogue's kind, or the one BMO guessed (name or bridge model)
+  // until it is saved.
+  const guessed = !entry.kind && device.kind ? device.kind : null;
+  const kind = kindSelect(ids.kind, entry.kind || guessed);
   const room = roomSelect(ids.room, entry.room);
   const aliases = el('input', {type: 'text', id: ids.alias, value: entry.aliases.join(', '), placeholder: 'otros nombres, separados por comas'});
-  const state = device.state ? el('span', {class: device.state.toUpperCase() === 'ON' ? 'badge on' : 'badge'}, device.state.toUpperCase() === 'ON' ? 'encendido' : 'apagado') : null;
-  const kindLabel = (KINDS.find(([k]) => k === (entry.kind || '')) || KINDS[0])[1];
+  const isOn = () => (device.state || '').toUpperCase() === 'ON';
+  const state = device.state ? el('span', {class: isOn() ? 'badge on' : 'badge'}, isOn() ? 'encendido' : 'apagado') : null;
+  const kindLabel = (KINDS.find(([k]) => k === (entry.kind || guessed || '')) || KINDS[0])[1] + (guessed ? ' (detectado)' : '');
   const head = el('summary', {},
     el('strong', {}, isNew ? 'Nuevo dispositivo wifi' : device.name),
-    wifi ? el('span', {class: 'badge wifi'}, 'wifi') : el('span', {class: 'badge'}, device.live ? 'Zigbee' : 'Zigbee · sin conexión'),
+    wifi ? el('span', {class: 'badge wifi'}, 'wifi') : el('span', {class: 'badge'}, device.live ? (device.source === 'matter' ? 'Matter' : 'Zigbee') : 'sin conexión'),
     state,
-    isNew ? null : el('span', {class: `chip kind-${entry.kind || 'none'}`}, kindLabel),
+    isNew ? null : el('span', {class: `chip kind-${entry.kind || guessed || 'none'}`}, kindLabel),
     !isNew && entry.room ? el('span', {class: 'chip'}, entry.room) : null);
   const grid = el('div', {class: 'grid'});
   if (isNew) grid.append(...field('Nombre', name, ids.name));
   grid.append(...field('Tipo', kind, ids.kind), ...field('Estancia', room, ids.room), ...field('Alias', aliases, ids.alias));
-  const card = el('details', {class: 'item', open: isNew}, head, el('div', {class: 'item-body'}, grid,
+  // Switch it from here: only for devices BMO can reach right now.
+  const toggle = !isNew && (device.live || (wifi && device.entry)) ? el('button', {type: 'button', class: 'switch'}) : null;
+  const paintToggle = () => {
+    if (!toggle) return;
+    toggle.textContent = isOn() ? 'Apagar' : 'Encender';
+    if (state) {
+      state.className = isOn() ? 'badge on' : 'badge';
+      state.textContent = isOn() ? 'encendido' : 'apagado';
+    }
+  };
+  if (toggle) {
+    paintToggle();
+    toggle.addEventListener('click', async () => {
+      const on = !isOn();
+      toggle.disabled = true;
+      setStatus(on ? `Encendiendo «${device.name}»…` : `Apagando «${device.name}»…`);
+      try {
+        const result = await api('POST', '/api/devices/state', {name: device.name, on});
+        device.state = result.state;
+        paintToggle();
+        setStatus(`«${device.name}» ${on ? 'encendido' : 'apagado'} ✓`);
+      } catch (error) {
+        setStatus(`No se pudo: ${error.message}`, true);
+      } finally {
+        toggle.disabled = false;
+      }
+    });
+  }
+  const card = el('details', {class: 'item', open: isNew}, head, el('div', {class: 'item-body'},
+    toggle ? el('div', {class: 'actions switch-row'}, toggle) : null,
+    grid,
     el('div', {class: 'actions'},
       el('button', {type: 'button', class: 'primary', onclick: () => save('PUT', '/api/catalog/devices', {
         name: isNew ? name.value : entry.name,

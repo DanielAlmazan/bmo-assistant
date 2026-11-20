@@ -132,6 +132,8 @@ const GROUPS = {
   plug: {title: 'Enchufes', all: 'Todos los enchufes', pick: 'Elegir enchufes específicos', allHint: 'Incluye los que añadas más adelante',
     fixedHint: 'Solo los marcados: los enchufes que añadas más adelante no entrarán en esta rutina.',
     exceptHint: 'Todos menos los desmarcados, también los que añadas más adelante'},
+  // Untyped devices: only picked one by one, never "todos".
+  other: {title: 'Otros', pick: 'Elegir dispositivos', fixedHint: 'Solo los marcados.'},
 };
 let data = {catalog: {rooms: [], devices: [], scenes: []}, devices: []};
 let stack = [];        // screens: {id, ...params}
@@ -188,7 +190,7 @@ function svg(name) {
   node.innerHTML = PATHS[name];
   return node;
 }
-const leadIcon = type => el('span', {class: `lead-icon t-${type}`}, svg(type));
+const leadIcon = type => (type === 'other' ? (type = 'device') : type, el('span', {class: `lead-icon t-${type}`}, svg(type)));
 
 const norm = text => text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const plainPhrase = pattern => pattern.replace(/\[[^\]]*\]/g, '').replace(/\(([^|)]*)[^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
@@ -211,12 +213,14 @@ function deviceNames() {
   return [...names].sort((a, b) => a.localeCompare(b, 'es'));
 }
 const entryOf = name => data.catalog.devices.find(d => d.name === name) || {};
-// Same groups as the server: lights include switches and untyped devices.
+const liveOf = name => data.devices.find(d => d.name === name) || {};
+// Same groups as the server: lights include switches; a device without a
+// known kind (saved or detected) is never a light.
 function groupOf(name) {
-  const kind = entryOf(name).kind;
+  const kind = entryOf(name).kind || liveOf(name).kind;
+  if (kind === 'light' || kind === 'switch') return 'light';
   if (kind === 'plug') return 'plug';
-  if (kind === 'other') return null;
-  return 'light';
+  return 'other';
 }
 const devicesIn = group => deviceNames().filter(name => groupOf(name) === group);
 
@@ -232,7 +236,7 @@ function draftFrom(scene) {
   for (const action of scene.actions || []) {
     if (action.volume != null) { actions.push({type: 'volume', level: action.volume}); continue; }
     if (action.all) { actions.push({type: 'devices', group: action.all, all: true, devices: [], except: [...(action.except || [])], on: action.on}); continue; }
-    const group = groupOf(action.device) || 'light';
+    const group = groupOf(action.device);
     const last = actions[actions.length - 1];
     if (last && last.type === 'devices' && !last.all && last.group === group && last.on === action.on) last.devices.push(action.device);
     else actions.push({type: 'devices', group, all: false, devices: [action.device], except: [], on: action.on});
@@ -556,7 +560,7 @@ const SCREENS = {
       setStatus('');
       backTo('routine');
     };
-    const groups = ['light', 'plug'].filter(group => devicesIn(group).length);
+    const groups = ['light', 'plug', 'other'].filter(group => devicesIn(group).length);
     return [bar(backButton(), 'Hogar digital', nextButton('Siguiente', next)),
       el('p', {class: 'section-label'}, 'Cuando…'),
       [['on', 'Se encienda'], ['off', 'Se apague']].map(([id, label]) => el('label', {class: 'check-row'},
@@ -565,7 +569,7 @@ const SCREENS = {
       groups.length ? groups.map(group => [el('p', {class: 'section-label'}, GROUPS[group].title), devicesIn(group).map(name => el('label', {class: 'check-row'},
         leadIcon(group), el('span', {class: 'grow'}, name, entryOf(name).room ? el('small', {}, entryOf(name).room) : null),
         el('input', {type: 'radio', name: 'device', checked: value.device === name, onchange: () => { value.device = name; }})))])
-        : el('p', {class: 'empty'}, 'No hay luces ni enchufes todavía.')];
+        : el('p', {class: 'empty'}, 'No hay dispositivos todavía.')];
   },
 
   // "Añadir": action types.
@@ -584,7 +588,7 @@ const SCREENS = {
   // "Dispositivos": categories.
   categories() {
     return [bar(backButton(), 'Dispositivos', null),
-      el('div', {class: 'rows'}, ['light', 'plug'].map(group => {
+      el('div', {class: 'rows'}, ['light', 'plug', 'other'].map(group => {
         const count = devicesIn(group).length;
         return el('button', {type: 'button', class: 'row-btn', disabled: !count, onclick: () => push({id: 'pick', group, index: -1})},
           leadIcon(group), el('span', {class: 'grow'}, GROUPS[group].title, el('small', {}, count ? `${count} ${count === 1 ? 'dispositivo' : 'dispositivos'}` : 'Ninguno todavía')),
@@ -623,7 +627,7 @@ const SCREENS = {
     };
     const partial = value.all && value.except.length > 0;
     return [bar(backButton(), g.title, nextButton('Siguiente', () => push({id: 'state', group: screen.group, index: screen.index, value}), !ready)),
-      row(g.all, partial ? g.exceptHint : g.allHint, value.all && !partial, toggleAll, partial),
+      g.all ? row(g.all, partial ? g.exceptHint : g.allHint, value.all && !partial, toggleAll, partial) : null,
       el('p', {class: 'section-label'}, g.pick),
       names.map(name => row(name, entryOf(name).room,
         value.all ? !value.except.includes(name) : value.devices.includes(name), e => toggle(name, e.target.checked))),

@@ -20,6 +20,9 @@ pub struct AppConfig {
     pub audio: AudioConfig,
     pub server: ServerConfig,
     pub mqtt: MqttConfig,
+    /// Matter devices through python-matter-server; off without a URL.
+    #[serde(default)]
+    pub matter: MatterConfig,
     pub tts: TtsConfig,
     pub vision: VisionConfig,
     #[serde(default)]
@@ -258,6 +261,22 @@ fn default_port() -> u16 {
 }
 fn default_web_dir() -> PathBuf {
     PathBuf::from("web")
+}
+
+/// Where BMO finds the Matter controller (python-matter-server).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct MatterConfig {
+    /// Its WebSocket API, e.g. `ws://127.0.0.1:5580/ws`. `None` (or an
+    /// empty string) leaves Matter off.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+impl MatterConfig {
+    /// The URL to connect to, if Matter is on.
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

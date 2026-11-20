@@ -45,6 +45,11 @@ host = "localhost"
 port = 1883
 client_id = "bmo-assistant"
 
+[matter]
+# python-matter-server's WebSocket (bmo-matter.service). BMO keeps retrying
+# in the background while it is down; remove the line to turn Matter off.
+url = "ws://127.0.0.1:5580/ws"
+
 [tts]
 sidecar_url = "http://127.0.0.1:5005"
 # Phrase cache per voice (data/cache/tts/phrases/<voice>/). Defaults:

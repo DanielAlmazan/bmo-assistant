@@ -189,8 +189,8 @@ pub struct SceneAction {
     pub device: String,
     /// "Todas las luces" / "Todos los enchufes": every device of that
     /// group when the routine runs, so devices added later are included.
-    /// Only [`DeviceKind::Light`] (lights, switches and untyped devices,
-    /// like "apaga las luces") and [`DeviceKind::Plug`].
+    /// Only [`DeviceKind::Light`] (lights and switches, like "apaga las
+    /// luces"; never untyped devices) and [`DeviceKind::Plug`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all: Option<DeviceKind>,
     /// With `all`: devices of the group left out ("todas menos la

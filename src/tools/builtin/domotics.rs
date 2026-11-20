@@ -419,7 +419,7 @@ pub fn outcome_reply(
     )];
     if !unreachable.is_empty() {
         parts.push(oops::mark(&format!(
-            "No he podido llegar a {}: el Zigbee no está en marcha ahora mismo.",
+            "No he podido llegar a {}: la domótica no está en marcha ahora mismo.",
             quoted_list(&unreachable)
         )));
     }
@@ -699,7 +699,9 @@ mod tests {
 
     use super::*;
     use crate::domotics::DeviceInfo;
-    use crate::tools::commands::catalog::{Catalog, DeviceEntry, Room, Scene, SceneAction};
+    use crate::tools::commands::catalog::{
+        Catalog, DeviceEntry, DeviceKind, Room, Scene, SceneAction,
+    };
     use crate::tools::commands::{LiveDevice, split_clauses};
     use std::sync::Arc;
 
@@ -747,6 +749,7 @@ mod tests {
                 devices: vec![DeviceEntry {
                     name: "luz pasillo".into(),
                     room: Some("pasillo".into()),
+                    kind: Some(DeviceKind::Light),
                     ..DeviceEntry::default()
                 }],
                 scenes: vec![Scene {
@@ -758,6 +761,7 @@ mod tests {
             devices: vec![LiveDevice {
                 name: "luz pasillo".into(),
                 state: Some("ON".into()),
+                ..LiveDevice::default()
             }],
         }
     }
@@ -853,7 +857,7 @@ mod tests {
                     err("cocina", SetError::Unreachable)
                 ]
             )),
-            "No he podido llegar a «salon» y «cocina»: el Zigbee no está en marcha ahora mismo."
+            "No he podido llegar a «salon» y «cocina»: la domótica no está en marcha ahora mismo."
         );
         assert_eq!(
             plain(outcome_reply(
@@ -1011,10 +1015,14 @@ mod tests {
             DeviceInfo {
                 name: "luz pasillo".into(),
                 state: Some("OFF".into()),
+                source: Default::default(),
+                kind_hint: None,
             },
             DeviceInfo {
                 name: "lampara".into(),
                 state: Some("ON".into()),
+                source: Default::default(),
+                kind_hint: None,
             },
         ];
         let one = StatusArgs {

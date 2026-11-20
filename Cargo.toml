@@ -28,6 +28,8 @@ cpal = "0.15"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 regex = "1"
 rumqttc = "0.24"
+# Client of python-matter-server's WebSocket API (src/domotics/matter.rs).
+tokio-tungstenite = "0.29"
 teloxide = { version = "0.13", features = ["macros", "ctrlc_handler"] }
 uuid = { version = "1", features = ["v4"] }
 futures = "0.3"

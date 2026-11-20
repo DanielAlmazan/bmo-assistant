@@ -213,13 +213,36 @@ pub fn split_clauses(message: &str) -> Vec<Clause> {
     clauses
 }
 
-/// A device as Zigbee2MQTT reports it right now.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A device as a local backend (Zigbee2MQTT or Matter) reports it right
+/// now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveDevice {
-    /// Friendly name.
+    /// Name it is addressed by (Zigbee2MQTT friendly name, Matter label).
     pub name: String,
     /// Last reported state (`"ON"`, `"OFF"`), if any.
     pub state: Option<String>,
+    /// Which backend reports it.
+    pub source: crate::domotics::DeviceSource,
+    /// Kind guessed without the catalogue (see [`guess_kind`]); the
+    /// catalogue's kind always wins.
+    pub kind: Option<DeviceKind>,
+}
+
+/// Kind of a device the catalogue says nothing about: a kind word in its
+/// name («Luz despacho», «Enchufe tele») first, then what its backend
+/// reports (Matter device types or known models).
+pub fn guess_kind(name: &str, hint: Option<crate::domotics::KindHint>) -> Option<DeviceKind> {
+    use crate::domotics::KindHint;
+    normalize(name)
+        .split_whitespace()
+        .find_map(DeviceKind::from_word)
+        .or_else(|| {
+            hint.map(|hint| match hint {
+                KindHint::Light => DeviceKind::Light,
+                KindHint::Switch => DeviceKind::Switch,
+                KindHint::Plug => DeviceKind::Plug,
+            })
+        })
 }
 
 /// Something a clause can point at.
@@ -307,9 +330,15 @@ impl ResolveContext {
         names
     }
 
-    /// Kind of device `name`, if the catalogue says.
+    /// Kind of device `name`: the catalogue's, or else the one guessed for
+    /// the live device ([`guess_kind`]).
     pub fn kind_of(&self, name: &str) -> Option<DeviceKind> {
-        self.catalog.device(name).and_then(|d| d.kind)
+        self.catalog.device(name).and_then(|d| d.kind).or_else(|| {
+            self.devices
+                .iter()
+                .find(|d| d.name == name)
+                .and_then(|d| d.kind)
+        })
     }
 
     /// Backend of device `name` (Zigbee unless the catalogue says Wi-Fi).
@@ -321,8 +350,8 @@ impl ResolveContext {
     }
 
     /// Devices of `kind` among `names`. "Luz" also means a switch when
-    /// there is no actual light (a switch usually drives one), and then
-    /// devices whose kind is unknown.
+    /// there is no actual light (a switch usually drives one); devices of
+    /// unknown kind are never picked.
     fn of_kind(&self, names: &[String], kind: DeviceKind) -> Vec<String> {
         let pick = |wanted: Option<DeviceKind>| -> Vec<String> {
             names
@@ -335,23 +364,19 @@ impl ResolveContext {
         if kind != DeviceKind::Light || !found.is_empty() {
             return found;
         }
-        let switches = pick(Some(DeviceKind::Switch));
-        if !switches.is_empty() {
-            return switches;
-        }
-        pick(None)
+        pick(Some(DeviceKind::Switch))
     }
 
-    /// Every light-like device: lights, switches and devices of unknown
-    /// kind; never plugs or "other" (so "apaga las luces" leaves the
-    /// fridge alone).
+    /// Every light-like device: lights and switches. Never plugs, "other"
+    /// or devices of unknown kind, so "apaga las luces" only touches what
+    /// is known to be a light and leaves the fridge alone.
     fn lights(&self, names: &[String]) -> Vec<String> {
         names
             .iter()
             .filter(|n| {
                 matches!(
                     self.kind_of(n),
-                    Some(DeviceKind::Light | DeviceKind::Switch) | None
+                    Some(DeviceKind::Light | DeviceKind::Switch)
                 )
             })
             .cloned()
@@ -414,7 +439,6 @@ impl ResolveContext {
         }
         for room in &self.catalog.rooms {
             let devices = self.catalog.devices_in(&room.name);
-            let typed = devices.iter().any(|d| self.kind_of(d).is_some());
             for phrase in std::iter::once(&room.name).chain(&room.aliases) {
                 let key = normalize(phrase);
                 explicit.push(key.clone());
@@ -425,17 +449,14 @@ impl ResolveContext {
                         devices: devices.clone(),
                     },
                 ));
-                // "el interruptor del despacho": only once the room has
-                // typed devices, so untyped catalogues keep the old
-                // meaning (the whole room).
-                if typed {
-                    for kind in DeviceKind::ALL {
-                        for word in kind.words() {
-                            candidates.push((
-                                format!("{word} {key}"),
-                                self.kind_target(word, kind, phrase, &devices),
-                            ));
-                        }
+                // "el interruptor del despacho" / "la luz del despacho":
+                // only devices of that kind, never untyped ones.
+                for kind in DeviceKind::ALL {
+                    for word in kind.words() {
+                        candidates.push((
+                            format!("{word} {key}"),
+                            self.kind_target(word, kind, phrase, &devices),
+                        ));
                     }
                 }
             }
@@ -1002,12 +1023,12 @@ pub fn as_sentence(reply: &str) -> String {
 pub struct ContextSource {
     /// Aliases, rooms and scenes.
     pub catalog: Arc<CatalogStore>,
-    /// Zigbee devices.
+    /// Local (Zigbee and Matter) devices.
     pub domotics: DomoticsSlot,
 }
 
 impl ContextSource {
-    /// Snapshot for one message. Only local (Zigbee) devices are listed:
+    /// Snapshot for one message. Only local (Zigbee and Matter) devices are listed:
     /// the eWeLink cloud list would add a network round-trip per message.
     pub async fn snapshot(&self) -> ResolveContext {
         let devices = match self.domotics.read().await.clone() {
@@ -1016,8 +1037,10 @@ impl ContextSource {
                 .await
                 .into_iter()
                 .map(|d| LiveDevice {
+                    kind: guess_kind(&d.name, d.kind_hint),
                     name: d.name,
                     state: d.state,
+                    source: d.source,
                 })
                 .collect(),
             None => Vec::new(),
@@ -1032,6 +1055,35 @@ impl ContextSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kinds_are_guessed_from_the_name_then_the_backend() {
+        use crate::domotics::KindHint;
+        assert_eq!(guess_kind("Luz despacho", None), Some(DeviceKind::Light));
+        assert_eq!(guess_kind("Enchufe tele", Some(KindHint::Light)), Some(DeviceKind::Plug));
+        assert_eq!(guess_kind("Monitor 2", Some(KindHint::Plug)), Some(DeviceKind::Plug));
+        assert_eq!(guess_kind("Outlet_1 (5)", Some(KindHint::Switch)), Some(DeviceKind::Switch));
+        assert_eq!(guess_kind("Monitor", None), None);
+    }
+
+    #[test]
+    fn the_catalogue_kind_wins_over_the_guess() {
+        let mut ctx = ResolveContext {
+            catalog: Catalog::default(),
+            devices: vec![LiveDevice {
+                name: "Monitor".into(),
+                kind: Some(DeviceKind::Plug),
+                ..LiveDevice::default()
+            }],
+        };
+        assert_eq!(ctx.kind_of("Monitor"), Some(DeviceKind::Plug));
+        ctx.catalog.devices.push(catalog::DeviceEntry {
+            name: "Monitor".into(),
+            kind: Some(DeviceKind::Other),
+            ..catalog::DeviceEntry::default()
+        });
+        assert_eq!(ctx.kind_of("Monitor"), Some(DeviceKind::Other));
+    }
     use catalog::{DeviceEntry, Room, Scene, SceneAction};
 
     fn ctx() -> ResolveContext {
@@ -1043,6 +1095,7 @@ mod tests {
             name: name.into(),
             aliases: aliases.iter().map(|a| a.to_string()).collect(),
             room: Some(room.into()),
+            kind: Some(DeviceKind::Light),
             ..DeviceEntry::default()
         };
         ResolveContext {
@@ -1063,6 +1116,7 @@ mod tests {
             devices: vec![LiveDevice {
                 name: "luz pasillo".into(),
                 state: Some("OFF".into()),
+                ..LiveDevice::default()
             }],
         }
     }
@@ -1161,6 +1215,10 @@ mod tests {
             kind: Some(kind),
             ..device(name, &[], room)
         };
+        let light = |name: &str, aliases: &[&str], room: &str| DeviceEntry {
+            kind: Some(DeviceKind::Light),
+            ..device(name, aliases, room)
+        };
         let room = |name: &str, aliases: &[&str]| Room {
             name: name.into(),
             aliases: aliases.iter().map(|a| a.to_string()).collect(),
@@ -1169,10 +1227,12 @@ mod tests {
         let mut catalog = Catalog {
             rooms: vec![room("despacho", &["estudio"])],
             devices: vec![
-                device("luz pasillo", &["entrada"], "pasillo"),
-                device("lampara", &[], "salón"),
-                device("tira led", &[], "salón"),
-                device("luz cocina", &[], "cocina"),
+                light("luz pasillo", &["entrada"], "pasillo"),
+                light("lampara", &[], "salón"),
+                light("tira led", &[], "salón"),
+                light("luz cocina", &[], "cocina"),
+                // Untyped: never one of "las luces".
+                device("cacharro", &[], "desván"),
                 typed("enchufe monitor", "despacho", DeviceKind::Plug),
                 typed("interruptor despacho", "despacho", DeviceKind::Switch),
                 typed("enchufe impresora", "despacho", DeviceKind::Plug),
@@ -1209,6 +1269,7 @@ mod tests {
             devices: vec![LiveDevice {
                 name: "luz pasillo".into(),
                 state: Some("OFF".into()),
+                ..LiveDevice::default()
             }],
         }
     }

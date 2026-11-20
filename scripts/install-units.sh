@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Install BMO's systemd user units from the templates in deploy/systemd/.
 #
-# The templates carry @BMO_DIR@ (this project folder) and, for Zigbee2MQTT,
-# @Z2M_DIR@ / @PNPM@ / @TOOL_PATH@. They are rendered into
+# The templates carry @BMO_DIR@ (this project folder), for Zigbee2MQTT
+# @Z2M_DIR@ / @PNPM@ / @TOOL_PATH@, and for Matter @CONTAINER@. They are rendered into
 # ~/.config/systemd/user/; an existing unit that would change is kept as
 # <unit>.bak-<date>. Nothing is enabled or restarted unless --enable is given.
 #
 # Usage:
 #   scripts/install-units.sh                         # bmo-ai + bmo-tts
-#   scripts/install-units.sh --with camera,camera-yi,face,hdmi-sink,zigbee
+#   scripts/install-units.sh --with camera,camera-yi,face,hdmi-sink,matter,zigbee
 #   scripts/install-units.sh --dry-run               # only report what would change
 #   scripts/install-units.sh --dest DIR              # render into another folder
 #   scripts/install-units.sh --with face --enable    # also daemon-reload + enable --now
@@ -19,6 +19,8 @@
 #              BMO_CAMERA2_ENABLED=1 in .env)
 #   face       bmo-face.service (full-screen face on a Wayland display) + desktop launcher
 #   hdmi-sink  hdmi-audio-sink.service (Raspberry Pi HDMI as PipeWire sink `hdmi_stereo`)
+#   matter     bmo-matter.service, the Matter controller (python-matter-server) in
+#              a podman or docker container
 #   zigbee     bmo-zigbee2mqtt.service (needs Zigbee2MQTT installed, see Z2M_DIR)
 #
 # Environment: Z2M_DIR (default ~/zigbee2mqtt).
@@ -47,7 +49,7 @@ done
 
 has() { [[ ",${with}," == *",$1,"* ]]; }
 for part in ${with//,/ }; do
-    case "${part}" in camera|camera-yi|face|hdmi-sink|zigbee) ;; *) echo "unknown part: ${part}" >&2; exit 64 ;; esac
+    case "${part}" in camera|camera-yi|face|hdmi-sink|matter|zigbee) ;; *) echo "unknown part: ${part}" >&2; exit 64 ;; esac
 done
 
 units=(bmo-ai.service bmo-tts.service)
@@ -55,6 +57,7 @@ has camera && units+=(bmo-camera.service bmo-ai.service.d/camera-source.conf)
 has camera-yi && units+=(bmo-camera-yi.service)
 has face && units+=(bmo-face.service)
 has hdmi-sink && units+=(hdmi-audio-sink.service)
+has matter && units+=(bmo-matter.service)
 has zigbee && units+=(bmo-zigbee2mqtt.service)
 
 z2m_dir="${Z2M_DIR:-$HOME/zigbee2mqtt}"
@@ -71,11 +74,21 @@ if has zigbee; then
     tool_path="$(dirname "${pnpm_bin}"):$(dirname "${node_bin}")"
 fi
 
+container_bin=""
+if has matter; then
+    container_bin="$(command -v podman || command -v docker || true)"
+    if [[ -z "${container_bin}" ]]; then
+        echo "matter: podman or docker must be installed" >&2
+        exit 1
+    fi
+fi
+
 render() {
     sed -e "s#@BMO_DIR@#${bmo_dir}#g" \
         -e "s#@Z2M_DIR@#${z2m_dir}#g" \
         -e "s#@PNPM@#${pnpm_bin}#g" \
-        -e "s#@TOOL_PATH@#${tool_path}#g" "$1"
+        -e "s#@TOOL_PATH@#${tool_path}#g" \
+        -e "s#@CONTAINER@#${container_bin}#g" "$1"
 }
 
 stamp="$(date +%F-%H%M%S)"

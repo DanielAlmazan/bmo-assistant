@@ -1,33 +1,48 @@
 //! Domotics — unified device control for bmo-ai.
 //!
-//! Supports two backends:
-//! - **Zigbee2MQTT** (local MQTT): for devices paired to the Sonoff
-//!   Dongle-E connected to the RPi.
-//! - **eWeLink** (cloud): for devices paired to the ZB Bridge-U
-//!   controlled via the eWeLink cloud API. Used as a fallback.
+//! Backends, all optional:
+//! - **Zigbee2MQTT** (local MQTT): devices paired to a Zigbee dongle on
+//!   the Pi.
+//! - **Matter** (local, through python-matter-server): devices a Matter
+//!   bridge such as the Sonoff ZBBridge-U publishes; the bridge can stay
+//!   shared with Alexa.
+//! - **eWeLink** (cloud): historical fallback and the only Wi-Fi backend.
+//!
+//! Zigbee and Matter devices are both "local": an order goes to whichever
+//! backend knows the device's name (Matter first), so the catalogue only
+//! needs the name.
 
 mod ewelink;
+mod matter;
 mod zigbee2mqtt;
 
 pub use ewelink::EwelinkClient;
+pub use matter::{Device as MatterDevice, MatterClient};
 pub use zigbee2mqtt::{Device as ZigbeeDevice, StateChange, ZigbeeClient};
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::join_all;
+use serde::Serialize;
 use thiserror::Error;
+use tokio::sync::broadcast;
 
-/// How long an order waits for its Zigbee devices to confirm.
+/// How long an order waits for its devices to confirm.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How many state changes a slow listener may fall behind.
+const CHANGES_CAPACITY: usize = 64;
 
 /// Why one device did not end up in the requested state.
 #[derive(Debug, Error)]
 pub enum SetError {
-    /// Zigbee2MQTT or the MQTT broker is not running: nothing was sent.
-    #[error("zigbee2mqtt is not running")]
+    /// The backend (Zigbee2MQTT, the MQTT broker or the Matter server) is
+    /// not running: nothing was sent.
+    #[error("the device backend is not running")]
     Unreachable,
-    /// Zigbee2MQTT reports the device as offline.
+    /// The backend reports the device as offline.
     #[error("the device is offline")]
     Offline,
     /// The order was sent but the device never reported the new state.
@@ -38,46 +53,117 @@ pub enum SetError {
     Failed(#[from] anyhow::Error),
 }
 
+/// Which local backend reports a device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceSource {
+    /// Zigbee2MQTT.
+    #[default]
+    Zigbee,
+    /// A Matter controller (python-matter-server).
+    Matter,
+}
+
+/// What a backend says a device probably is, when it can tell (Matter
+/// device types or known models). The catalogue's own kind always wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KindHint {
+    /// A light, or a relay that drives one.
+    Light,
+    /// A wall switch or multi-channel relay.
+    Switch,
+    /// A plug.
+    Plug,
+}
+
 /// Unified device control interface used by the rest of bmo-ai.
 #[derive(Clone)]
-pub enum Domotics {
-    Zigbee(Arc<ZigbeeClient>),
-    Ewelink(Arc<EwelinkClient>),
-    Both {
-        zigbee: Arc<ZigbeeClient>,
-        ewelink: Arc<EwelinkClient>,
-    },
+pub struct Domotics {
+    zigbee: Option<Arc<ZigbeeClient>>,
+    matter: Option<Arc<MatterClient>>,
+    ewelink: Option<Arc<EwelinkClient>>,
+    /// On/off changes of every local backend, merged.
+    changes: broadcast::Sender<StateChange>,
 }
 
 impl Domotics {
-    /// Build a domotics instance from a Zigbee2MQTT client and an
-    /// eWeLink client. The `Both` variant is used when both are
-    /// configured; commands are sent to Zigbee first, with eWeLink
-    /// as a fallback.
-    pub fn new(zigbee: Option<ZigbeeClient>, ewelink: Option<EwelinkClient>) -> Option<Self> {
-        match (zigbee, ewelink) {
-            (Some(z), Some(e)) => Some(Self::Both {
-                zigbee: Arc::new(z),
-                ewelink: Arc::new(e),
-            }),
-            (Some(z), None) => Some(Self::Zigbee(Arc::new(z))),
-            (None, Some(e)) => Some(Self::Ewelink(Arc::new(e))),
-            (None, None) => None,
+    /// Build the domotics layer from whichever backends are configured;
+    /// `None` when there is none. Must run inside the Tokio runtime: it
+    /// starts the tasks that merge the backends' change streams.
+    pub fn new(
+        zigbee: Option<ZigbeeClient>,
+        matter: Option<MatterClient>,
+        ewelink: Option<EwelinkClient>,
+    ) -> Option<Self> {
+        if zigbee.is_none() && matter.is_none() && ewelink.is_none() {
+            return None;
         }
+        let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
+        let zigbee = zigbee.map(Arc::new);
+        let matter = matter.map(Arc::new);
+        if let Some(z) = &zigbee {
+            forward_changes(z.subscribe_changes(), changes.clone());
+        }
+        if let Some(m) = &matter {
+            forward_changes(m.subscribe_changes(), changes.clone());
+        }
+        Some(Self {
+            zigbee,
+            matter,
+            ewelink: ewelink.map(Arc::new),
+            changes,
+        })
     }
 
-    /// Turn devices on/off by friendly name, all at once, and wait (up to
-    /// `timeout`) for each Zigbee device to confirm. With both backends, a
-    /// device Zigbee could not switch is retried through eWeLink. Results
-    /// come back in the order of `orders`.
+    /// Turn devices on/off by name, all at once, and wait (up to
+    /// `timeout`) for each device to confirm. Names Matter knows go to
+    /// Matter, the rest to Zigbee2MQTT; with eWeLink configured, a device
+    /// Zigbee could not switch is retried through the cloud. Results come
+    /// back in the order of `orders`.
     pub async fn set_many(
         &self,
         orders: &[(String, bool)],
         timeout: Duration,
     ) -> Vec<(String, Result<(), SetError>)> {
-        match self {
-            Self::Zigbee(z) => z.set_states(orders, timeout).await,
-            Self::Ewelink(e) => {
+        let matter_names: HashSet<String> = match &self.matter {
+            Some(m) => m.list_devices().await.into_iter().map(|d| d.name).collect(),
+            None => HashSet::new(),
+        };
+        let (to_matter, to_zigbee): (Vec<(String, bool)>, Vec<(String, bool)>) = orders
+            .iter()
+            .cloned()
+            .partition(|(name, _)| matter_names.contains(name) || self.only_matter());
+        let matter_results = async {
+            match &self.matter {
+                Some(m) if !to_matter.is_empty() => m.set_states(&to_matter, timeout).await,
+                _ => Vec::new(),
+            }
+        };
+        let (mut results, zigbee_results) =
+            tokio::join!(matter_results, self.set_zigbee(&to_zigbee, timeout));
+        results.extend(zigbee_results);
+        results.sort_by_key(|(name, _)| orders.iter().position(|(n, _)| n == name));
+        results
+    }
+
+    /// Matter is the only backend that can take local orders.
+    fn only_matter(&self) -> bool {
+        self.matter.is_some() && self.zigbee.is_none() && self.ewelink.is_none()
+    }
+
+    /// Orders for Zigbee2MQTT, with the eWeLink fallback.
+    async fn set_zigbee(
+        &self,
+        orders: &[(String, bool)],
+        timeout: Duration,
+    ) -> Vec<(String, Result<(), SetError>)> {
+        if orders.is_empty() {
+            return Vec::new();
+        }
+        match (&self.zigbee, &self.ewelink) {
+            (Some(z), None) => z.set_states(orders, timeout).await,
+            (None, Some(e)) => {
                 join_all(orders.iter().map(|(name, on)| async move {
                     (
                         name.clone(),
@@ -86,7 +172,7 @@ impl Domotics {
                 }))
                 .await
             }
-            Self::Both { zigbee, ewelink } => {
+            (Some(zigbee), Some(ewelink)) => {
                 let results = zigbee.set_states(orders, timeout).await;
                 join_all(results.into_iter().map(|(name, result)| async move {
                     let Err(error) = result else { return (name, Ok(())) };
@@ -101,55 +187,80 @@ impl Domotics {
                 }))
                 .await
             }
+            (None, None) => orders
+                .iter()
+                .map(|(name, _)| (name.clone(), Err(SetError::Unreachable)))
+                .collect(),
         }
     }
 
-    /// On/off changes of Zigbee devices, for routines; `None` without
-    /// Zigbee.
-    pub fn subscribe_changes(&self) -> Option<tokio::sync::broadcast::Receiver<StateChange>> {
-        match self {
-            Self::Zigbee(z) | Self::Both { zigbee: z, .. } => Some(z.subscribe_changes()),
-            Self::Ewelink(_) => None,
-        }
+    /// On/off changes of local (Zigbee and Matter) devices, for routines;
+    /// `None` without a local backend.
+    pub fn subscribe_changes(&self) -> Option<broadcast::Receiver<StateChange>> {
+        (self.zigbee.is_some() || self.matter.is_some()).then(|| self.changes.subscribe())
     }
 
     /// Whether a Wi-Fi backend is available (today only eWeLink, and only
     /// when its login worked at startup).
     pub fn has_wifi_backend(&self) -> bool {
-        matches!(self, Self::Ewelink(_) | Self::Both { .. })
+        self.ewelink.is_some()
     }
 
     /// Turn a Wi-Fi device on/off by the name its backend knows. The only
     /// Wi-Fi backend so far is the eWeLink cloud (Sonoff); without it
     /// this fails with a clear message.
     pub async fn set_wifi(&self, name: &str, on: bool) -> anyhow::Result<()> {
-        let ewelink = match self {
-            Self::Ewelink(e) => e,
-            Self::Both { ewelink, .. } => ewelink,
-            Self::Zigbee(_) => anyhow::bail!("no Wi-Fi backend is configured for {name}"),
+        let Some(ewelink) = &self.ewelink else {
+            anyhow::bail!("no Wi-Fi backend is configured for {name}");
         };
         ewelink_set(ewelink, name, on).await
     }
 
-    /// Devices known locally through Zigbee2MQTT, with their last state.
+    /// Local devices (Zigbee2MQTT and Matter) with their last state.
     /// Never touches the eWeLink cloud, so it is cheap enough to call on
     /// every message. Zigbee2MQTT's own `bridge` topic is not a device.
     pub async fn local_devices(&self) -> Vec<DeviceInfo> {
-        let zigbee = match self {
-            Self::Zigbee(z) => z,
-            Self::Both { zigbee, .. } => zigbee,
-            Self::Ewelink(_) => return Vec::new(),
-        };
-        let mut devices: Vec<DeviceInfo> = zigbee
-            .list_devices()
-            .await
-            .into_iter()
-            .filter(|d| d.friendly_name != "bridge")
-            .map(DeviceInfo::from_zigbee)
-            .collect();
+        let mut devices = Vec::new();
+        if let Some(zigbee) = &self.zigbee {
+            devices.extend(
+                zigbee
+                    .list_devices()
+                    .await
+                    .into_iter()
+                    .filter(|d| d.friendly_name != "bridge")
+                    .map(DeviceInfo::from_zigbee),
+            );
+        }
+        if let Some(matter) = &self.matter {
+            devices.extend(
+                matter
+                    .list_devices()
+                    .await
+                    .into_iter()
+                    .map(DeviceInfo::from_matter),
+            );
+        }
         devices.sort_by(|a, b| a.name.cmp(&b.name));
         devices
     }
+}
+
+/// Copy one backend's changes into the merged stream until it closes.
+fn forward_changes(mut from: broadcast::Receiver<StateChange>, to: broadcast::Sender<StateChange>) {
+    tokio::spawn(async move {
+        loop {
+            match from.recv().await {
+                // No receivers just means no routine listens yet.
+                Ok(change) => {
+                    let _ = to.send(change);
+                }
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    tracing::warn!(missed, "device changes were dropped");
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
 }
 
 /// Unified device record used by the rest of bmo-ai.
@@ -159,6 +270,10 @@ pub struct DeviceInfo {
     pub name: String,
     /// Last reported on/off state (`"ON"` / `"OFF"`), when known.
     pub state: Option<String>,
+    /// Which backend reports it.
+    pub source: DeviceSource,
+    /// What the backend thinks it is, if it can tell.
+    pub kind_hint: Option<KindHint>,
 }
 
 impl DeviceInfo {
@@ -166,6 +281,17 @@ impl DeviceInfo {
         Self {
             name: d.friendly_name,
             state: d.state,
+            source: DeviceSource::Zigbee,
+            kind_hint: None,
+        }
+    }
+
+    fn from_matter(d: MatterDevice) -> Self {
+        Self {
+            name: d.name,
+            state: d.on.map(|on| if on { "ON" } else { "OFF" }.to_string()),
+            source: DeviceSource::Matter,
+            kind_hint: d.kind_hint,
         }
     }
 }

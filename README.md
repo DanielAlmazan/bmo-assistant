@@ -6,8 +6,8 @@ for anything that matters:
 - **Voice**: you talk to it («Bimo, enciende la luz del salón»). Commands are
   understood deterministically; free conversation goes to a local LLM. It
   answers with a voice (Piper) and an animated face on the screen.
-- **Home automation**: lights, plugs and switches through Zigbee2MQTT, rooms,
-  and routines with schedules and triggers, all editable from the web UI.
+- **Home automation**: lights, plugs and switches through Zigbee2MQTT or a
+  Matter bridge (which can stay shared with Alexa), rooms, and routines with schedules and triggers, all editable from the web UI.
 - **Camera**: live view, 72 h of recordings and Telegram alerts when a cat
   shows up (detection on the Hailo NPU).
 - **Telegram**: the same assistant by text and voice notes.
@@ -31,6 +31,7 @@ architecture is described in [docs/architecture.md](docs/architecture.md).
 | CSI camera (e.g. OV5647) | No | Live view, recordings and alerts |
 | HDMI touch screen with labwc | No | The full-screen face |
 | Zigbee adapter (e.g. Sonoff ZBDongle-P/E) | No | Home automation |
+| Matter bridge (e.g. Sonoff ZBBridge-U) | No | Home automation, shared with Alexa |
 
 Without the Hailo, the LLM runs on the CPU (slower: several seconds per
 answer). Home automation commands don't use the LLM, so they stay instant.
@@ -136,7 +137,31 @@ by default), start from the template
 and add its service with `scripts/install-units.sh --with zigbee` (it uses
 the folder in `Z2M_DIR`).
 
-### 9. First steps
+### 9. Matter (optional)
+
+BMO can be one more controller of a Matter device or bridge, next to Alexa
+or any other: Matter lets several controllers share it, and both see every
+change. The controller is
+[python-matter-server](https://github.com/home-assistant-libs/python-matter-server),
+run in a container (podman or docker):
+
+```bash
+scripts/install-units.sh --with matter --enable   # bmo-matter.service
+```
+
+Open a Matter pairing window in the device's app (for the ZBBridge-U:
+eWeLink → the bridge → «Matter») and pair it with the code it shows:
+
+```bash
+docker exec -i bmo-matter python3 - commission <code> < scripts/matter_ctl.py
+docker exec -i bmo-matter python3 - nodes < scripts/matter_ctl.py   # list
+```
+
+Its devices then show up in `/dispositivos` with a «Matter» badge, named by
+the bridge's labels. `[matter] url` in `config.toml` points BMO at the
+controller; set `BMO_MATTER_INTERFACE` in `.env` if the LAN is not `eth0`.
+
+### 10. First steps
 
 Open `http://<the-pi>:8080` on the Pi itself or through a tunnel:
 

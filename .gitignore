@@ -39,6 +39,8 @@ node_modules/
 /data/recording-benchmark/
 /data/recordings/
 /data/recordings_yi/
+# Matter fabric, keys and paired nodes (bmo-matter.service): secrets
+/data/matter/
 # Local audio clips
 /data/audio/
 # HA Supervised deprecated per TODO

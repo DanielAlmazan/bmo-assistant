@@ -1,0 +1,36 @@
+# Matter controller for BMO: python-matter-server
+# (https://github.com/home-assistant-libs/python-matter-server) in a
+# container, because its CHIP SDK writes to fixed paths (/data, /tmp) that
+# only exist there. BMO talks to it on ws://127.0.0.1:5580/ws ([matter] in
+# config.toml); the fabric and the paired nodes live in @BMO_DIR@/data/matter.
+# Template: scripts/install-units.sh --with matter, which picks podman when
+# it is installed and docker otherwise (@CONTAINER@).
+#
+# Host networking is required: Matter finds and reaches devices with mDNS
+# and IPv6 link-local addresses. The API only listens on 127.0.0.1.
+# BMO_MATTER_INTERFACE (in .env) is the LAN interface, eth0 by default.
+[Unit]
+Description=BMO Matter controller (python-matter-server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=BMO_MATTER_IMAGE=ghcr.io/home-assistant-libs/python-matter-server:stable
+Environment=BMO_MATTER_INTERFACE=eth0
+EnvironmentFile=-@BMO_DIR@/.env
+ExecStartPre=/usr/bin/mkdir -p @BMO_DIR@/data/matter
+ExecStartPre=-@CONTAINER@ rm -f bmo-matter
+ExecStart=@CONTAINER@ run --rm --name bmo-matter --network host \
+    --security-opt apparmor=unconfined \
+    -v @BMO_DIR@/data/matter:/data \
+    ${BMO_MATTER_IMAGE} \
+    --storage-path /data --listen-address 127.0.0.1 \
+    --primary-interface ${BMO_MATTER_INTERFACE}
+ExecStop=@CONTAINER@ stop -t 10 bmo-matter
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

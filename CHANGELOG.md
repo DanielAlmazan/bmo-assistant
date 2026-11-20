@@ -1,5 +1,44 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-20 — Matter devices, shared with Alexa
+
+- New Matter backend (`src/domotics/matter.rs`): BMO is a client of a local
+  [python-matter-server](https://github.com/home-assistant-libs/python-matter-server)
+  (`[matter] url` in `config.toml`). On connect it sends `start_listening`,
+  keeps the node attribute cache from the server's events and turns every
+  endpoint with an On/Off cluster into a device named by the bridge's label
+  (`Outlet_1 (5)` when two share a label; composed devices such as a plug
+  with a power meter take the parent's label). Orders are `device_command`
+  On/Off calls; a `✓` still means the device reported the new state within
+  3 s, and orders fail at once while the server is unreachable. The
+  connection retries in the background with backoff.
+- A Matter bridge can stay paired with Alexa at the same time: Matter lets
+  several controllers share a device, and each sees the other's changes.
+  Tested with a Sonoff ZBBridge-U: BMO lists its 11 Zigbee devices and their
+  states (`cargo test --features hw-tests lists_a_real_servers_devices`).
+  Switching them from BMO is still to be tested on the Pi.
+- `Domotics` is now one struct with optional Zigbee2MQTT, Matter and eWeLink
+  clients. `set_many` sends names Matter knows to Matter and the rest to
+  Zigbee2MQTT, at once; on/off changes of both are merged, so routines'
+  device triggers fire for Matter devices too. Live devices carry their
+  `source`, and `/dispositivos` shows a «Matter» badge.
+- `deploy/systemd/bmo-matter.service` runs the controller in a podman or
+  docker container (its CHIP SDK writes to fixed paths like `/data`) with
+  host networking, the API only on `127.0.0.1:5580` and the fabric in
+  `data/matter/`; `scripts/install-units.sh --with matter` installs it.
+  `scripts/matter_ctl.py` pairs a device (`commission <code>`) and lists
+  nodes from inside the container.
+- Device kinds are guessed when the catalogue has none: from a kind word in
+  the name, else from the backend (Matter light device types, or the
+  Sonoff model, since the ZBBridge-U publishes every relay as a plug-in
+  unit: ZBMINI = light, MINI-ZB/ZBM5 = switch, S26/S40/S60 = plug).
+  `/dispositivos` preselects the guess and has an on/off button
+  (`POST /api/devices/state`).
+- "Apaga las luces", "Todas las luces" and "la luz del salón" only touch
+  lights and switches; devices of unknown kind are no longer included or
+  used as a fallback. `/rutinas` lists them under «Otros», picked one by
+  one.
+
 ## 2026-11-20 — One recording for live, rewind and review; timeline
 
 - The recorders write a single rolling HLS archive instead of hourly MP4s

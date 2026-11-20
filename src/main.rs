@@ -214,8 +214,8 @@ async fn main() -> anyhow::Result<()> {
     // Fill the phrase cache with predictable replies while BMO is idle.
     let _prewarm = tts::prewarm::spawn(app_state.clone());
 
-    // ── Domotics: Zigbee2MQTT (Dongle-E) + eWeLink (ZB Bridge-U) ─────
-    let _domotics = build_domotics(&config.mqtt).await;
+    // ── Domotics: Zigbee2MQTT, Matter and eWeLink ─────────────────────
+    let _domotics = build_domotics(&config.mqtt, &config.matter).await;
     if let Some(ref d) = _domotics {
         *app_state.domotics.write().await = Some(std::sync::Arc::new(d.clone()));
     }
@@ -355,9 +355,12 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Build the domotics layer from the configured MQTT broker
-/// and the optional eWeLink credentials in env vars.
-async fn build_domotics(mqtt_config: &crate::config::MqttConfig) -> Option<domotics::Domotics> {
+/// Build the domotics layer from the configured MQTT broker, the optional
+/// Matter server and the optional eWeLink credentials in env vars.
+async fn build_domotics(
+    mqtt_config: &crate::config::MqttConfig,
+    matter_config: &crate::config::MatterConfig,
+) -> Option<domotics::Domotics> {
     // ── Zigbee2MQTT (local) ────────────────────────────────────────
     let mut zigbee =
         domotics::ZigbeeClient::new(&mqtt_config.host, mqtt_config.port, &mqtt_config.client_id);
@@ -403,10 +406,19 @@ async fn build_domotics(mqtt_config: &crate::config::MqttConfig) -> Option<domot
         None
     };
 
+    // ── Matter (local, python-matter-server) ──────────────────────
+    // Connects (and reconnects) in the background; devices appear once
+    // the server answers.
+    let matter = matter_config.url().map(|url| {
+        tracing::info!(%url, "Matter: connecting to the controller");
+        domotics::MatterClient::start(url)
+    });
+
     // Devices are discovered from MQTT messages after connecting, so the
     // list is still empty here: keep Zigbee whenever the broker answered.
     domotics::Domotics::new(
         zigbee_connected.then(|| (*zigbee).clone()),
+        matter,
         ewelink.map(|a| (*a).clone()),
     )
 }

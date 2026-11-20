@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::state::AppState;
 use crate::tools::commands::catalog::{
-    Catalog, CatalogError, DeviceEntry, DeviceTrigger, Room, Scene, SceneAction,
+    Backend, Catalog, CatalogError, DeviceEntry, DeviceKind, DeviceTrigger, Room, Scene,
+    SceneAction,
 };
 use crate::tools::commands::{self, LiveDevice, Resolution, patterns};
 
@@ -43,6 +44,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/catalog/scenes/run", post(run_scene))
         .route("/api/catalog/expand", post(expand_pattern))
         .route("/api/catalog/try", post(try_sentence))
+        .route("/api/devices/state", post(set_device_state))
 }
 
 type ApiError = (StatusCode, String);
@@ -51,12 +53,17 @@ type ApiError = (StatusCode, String);
 struct LiveDeviceView {
     name: String,
     state: Option<String>,
+    /// `zigbee` or `matter`.
+    source: crate::domotics::DeviceSource,
+    /// Kind guessed from its name or backend, used while the catalogue
+    /// gives none.
+    kind: Option<DeviceKind>,
 }
 
 #[derive(Serialize)]
 struct CatalogView {
     catalog: Catalog,
-    /// Devices Zigbee2MQTT reports right now.
+    /// Devices Zigbee2MQTT and Matter report right now.
     devices: Vec<LiveDeviceView>,
 }
 
@@ -76,6 +83,8 @@ async fn view(state: &AppState, catalog: Catalog) -> Json<CatalogView> {
             .map(|d| LiveDeviceView {
                 name: d.name,
                 state: d.state,
+                source: d.source,
+                kind: d.kind,
             })
             .collect(),
     })
@@ -353,6 +362,66 @@ async fn run_scene(
     tracing::info!(scene = %scene.name, "catalog: scene run from the web");
     let reply = commands::run(&plan).await;
     Ok(Json(RunResult { reply }))
+}
+
+#[derive(Deserialize)]
+struct DeviceStateRequest {
+    /// Device name, as listed in `/api/catalog`.
+    name: String,
+    /// Whether to turn it on.
+    on: bool,
+}
+
+#[derive(Serialize)]
+struct DeviceStateResult {
+    /// The state it is in now (`"ON"` / `"OFF"`).
+    state: &'static str,
+}
+
+/// Switch one device from the «Dispositivos» page and wait for it to
+/// confirm, like a voice order (Wi-Fi devices go through their backend).
+async fn set_device_state(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<DeviceStateRequest>,
+) -> Result<Json<DeviceStateResult>, ApiError> {
+    use crate::domotics::{CONFIRM_TIMEOUT, SetError};
+    let Some(domotics) = state.domotics.read().await.clone() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "la domótica no está conectada".to_string(),
+        ));
+    };
+    let name = request.name.trim().to_string();
+    let ctx = state.tools.command_context().await;
+    tracing::info!(device = %name, on = request.on, "device switched from the web");
+    let result = if ctx.backend_of(&name) == Backend::Wifi {
+        domotics
+            .set_wifi(&name, request.on)
+            .await
+            .map_err(SetError::Failed)
+    } else {
+        domotics
+            .set_many(&[(name.clone(), request.on)], CONFIRM_TIMEOUT)
+            .await
+            .into_iter()
+            .next()
+            .map_or_else(|| Err(SetError::Failed(anyhow::anyhow!("no result"))), |(_, r)| r)
+    };
+    match result {
+        Ok(()) => Ok(Json(DeviceStateResult {
+            state: if request.on { "ON" } else { "OFF" },
+        })),
+        Err(error) => {
+            tracing::warn!(device = %name, %error, "device switch from the web failed");
+            let message = match error {
+                SetError::Unreachable => "el sistema de domótica no responde ahora mismo".to_string(),
+                SetError::Offline => format!("«{name}» está desconectado"),
+                SetError::NoReply(_) => format!("«{name}» no ha confirmado el cambio"),
+                SetError::Failed(error) => format!("no se pudo: {error}"),
+            };
+            Err((StatusCode::BAD_GATEWAY, message))
+        }
+    }
 }
 
 async fn delete_scene(
