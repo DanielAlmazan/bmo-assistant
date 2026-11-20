@@ -21,19 +21,64 @@
   let text = $state('');
   const pill = $derived(STATES[bmo.state] ?? STATES.idle);
 
+  // The chat sheet: peeking under the face, or expanded up to the status bar.
+  // It follows a drag on its grip and snaps to the nearer position.
+  let faceTop = $state<HTMLDivElement>();
+  let faceHeight = $state(0);
+  let expanded = $state(false);
+  let drag = $state<{ startY: number; startTop: number; top: number; moved: boolean; at: number } | null>(null);
+  // Just under the status pill, which stays visible; re-measured as the face area resizes.
+  const fullTop = $derived.by(() => { void faceHeight; return faceTop ? faceTop.offsetTop + faceTop.offsetHeight + 8 : 64; });
+  const sheetTop = $derived(drag ? drag.top : expanded ? fullTop : faceHeight);
+  // The on-screen keyboard: while it is up, the sheet fills what is left of
+  // the screen (the visual viewport), so the input and the last messages show.
+  let keyboard = $state<{ top: number; height: number } | null>(null);
+
+  function grab(event: PointerEvent) {
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    drag = { startY: event.clientY, startTop: sheetTop, top: sheetTop, moved: false, at: event.timeStamp };
+  }
+  function move(event: PointerEvent) {
+    if (!drag) return;
+    const dy = event.clientY - drag.startY;
+    if (Math.abs(dy) > 6) drag.moved = true;
+    drag.top = Math.min(faceHeight, Math.max(fullTop, drag.startTop + dy));
+  }
+  function release(event: PointerEvent) {
+    if (!drag) return;
+    const { moved, top, startTop, at } = drag;
+    drag = null;
+    if (!moved) { expanded = !expanded; return; }
+    const flick = event.timeStamp - at < 300 && Math.abs(top - startTop) > 30;
+    expanded = flick ? top < startTop : top < (fullTop + faceHeight) / 2;
+  }
+
   onMount(() => {
+    const viewport = window.visualViewport;
+    const follow = () => {
+      if (!viewport) return;
+      keyboard = window.innerHeight - viewport.height > 120 ? { top: viewport.offsetTop, height: viewport.height } : null;
+    };
+    viewport?.addEventListener('resize', follow);
+    viewport?.addEventListener('scroll', follow);
     const detach = face.attach(svg);
     face.setState(bmo.state);
     if (location.hash === '#chat') {
       input.focus();
       history.replaceState(null, '', '/');
     }
-    return detach;
+    return () => {
+      detach();
+      viewport?.removeEventListener('resize', follow);
+      viewport?.removeEventListener('scroll', follow);
+    };
   });
 
   // Keep the newest message in view.
   $effect(() => {
     void bmo.messages.length;
+    void keyboard?.height;
+    void expanded;
     void tick().then(() => { if (log) log.scrollTop = log.scrollHeight; });
   });
 
@@ -43,8 +88,8 @@
 </script>
 
 <div class="bmo-page">
-  <section class="face-area" aria-label="Cara de BMO">
-    <div class="face-top">
+  <section class="face-area" aria-label="Cara de BMO" bind:clientHeight={faceHeight}>
+    <div class="face-top" bind:this={faceTop}>
       <span class="state" role="status" style:--dot={pill[1]}>{pill[0]}</span>
       <button type="button" class="audio" onclick={() => bmo.toggleAudio()}
         aria-label={bmo.audioHere ? 'Las respuestas suenan en este dispositivo. Cambiar al altavoz de BMO' : 'Las respuestas suenan en el altavoz de BMO. Cambiar a este dispositivo'}>
@@ -57,7 +102,11 @@
     <p class="subtitle" class:on={subtitle.on} class:heard={subtitle.heard} aria-live="polite">{subtitle.text}</p>
   </section>
 
-  <section class="chat" aria-label="Conversación">
+  <section class="chat" aria-label="Conversación" class:dragging={!!drag} class:keyboard={!!keyboard}
+    style:--sheet-top="{sheetTop}px" style:--kb-top="{keyboard?.top ?? 0}px" style:--kb-height="{keyboard?.height ?? 0}px">
+    <button type="button" class="grip" aria-expanded={expanded} aria-label={expanded ? 'Reducir la conversación' : 'Ampliar la conversación'}
+      onpointerdown={grab} onpointermove={move} onpointerup={release} onpointercancel={() => (drag = null)}
+      onkeydown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); expanded = !expanded; } }}></button>
     <div class="log" bind:this={log}>
       {#each bmo.messages as message (message.id)}
         {#if message.done}
@@ -76,7 +125,7 @@
     </div>
     <form class="composer" onsubmit={(event) => { event.preventDefault(); send(); }}>
       <label for="chat-input" class="sr-only">Mensaje para BMO</label>
-      <input id="chat-input" type="text" bind:this={input} bind:value={text} placeholder="Escribe a BMO…" autocomplete="off" enterkeyhint="send">
+      <input id="chat-input" type="text" bind:this={input} bind:value={text} onfocus={() => (expanded = true)} placeholder="Escribe a BMO…" autocomplete="off" enterkeyhint="send">
       <button type="submit" class="send" aria-label="Enviar" disabled={!bmo.connected || !text.trim()}><Icon name="send" /></button>
     </form>
     {#if bmo.status}<p class="status-line">{bmo.status}</p>{/if}
@@ -85,7 +134,7 @@
 
 <style>
   .bmo-page { min-height: calc(100dvh - var(--bmo-tabbar-h) - env(safe-area-inset-bottom)); height: calc(100dvh - var(--bmo-tabbar-h) - env(safe-area-inset-bottom));
-    display: flex; flex-direction: column; background: var(--bmo-body); }
+    display: flex; flex-direction: column; background: var(--bmo-body); position: relative; overflow: hidden; }
   .face-area { padding: max(12px, env(safe-area-inset-top)) 20px 14px; display: flex; flex-direction: column; align-items: center; gap: 12px; flex: none; }
   .face-top { align-self: stretch; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .state { min-height: 32px; padding: 0 12px; border-radius: 16px; background: var(--bmo-body-deep); color: var(--bmo-body-ink);
@@ -100,9 +149,16 @@
     font: 700 1.125rem/1.35 var(--bmo-font-display); visibility: hidden; }
   .subtitle.on { visibility: visible; }
   .subtitle.heard { opacity: .85; font-style: italic; }
-  .chat { flex: 1; min-height: 0; background: var(--bmo-bg); border-radius: 28px 28px 0 0; display: flex; flex-direction: column;
-    padding: 10px 16px 12px; gap: 10px; }
-  .chat::before { content: ''; align-self: center; width: 40px; height: 4px; border-radius: 2px; background: var(--bmo-line); flex: none; }
+  .chat { position: absolute; left: 0; right: 0; bottom: 0; top: var(--sheet-top); min-height: 0; background: var(--bmo-bg);
+    border-radius: 28px 28px 0 0; display: flex; flex-direction: column; padding: 0 16px 12px; gap: 10px;
+    box-shadow: 0 -4px 16px rgba(0, 0, 0, .12); transition: top .28s cubic-bezier(.2, .8, .2, 1); }
+  .chat.dragging { transition: none; }
+  .chat.keyboard { position: fixed; z-index: 75; top: var(--kb-top); height: var(--kb-height); bottom: auto; transition: none; }
+  .grip { flex: none; align-self: stretch; min-height: 28px; padding: 0; border: 0; border-radius: 0; background: transparent;
+    display: grid; place-items: center; cursor: grab; touch-action: none; }
+  .grip::before { content: ''; width: 40px; height: 4px; border-radius: 2px; background: var(--bmo-line-strong); }
+  .grip:hover { background: transparent; }
+  .chat.keyboard .grip { pointer-events: none; }
   .log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 0; overscroll-behavior: contain; }
   .msg { max-width: 82%; padding: 10px 14px; font-size: 1rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.user { align-self: flex-end; background: var(--bmo-primary); color: var(--bmo-on-primary); border-radius: 20px 20px 6px 20px; }
@@ -122,7 +178,7 @@
     .bmo-page { height: 100dvh; min-height: 100dvh; flex-direction: row; }
     .face-area { flex: 1.3; justify-content: center; padding: 32px; }
     .screen-frame { width: min(100%, 860px); }
-    .chat { flex: 1; max-width: 520px; border-radius: 28px 0 0 28px; padding: 20px; }
-    .chat::before { display: none; }
+    .chat, .chat.keyboard { position: static; flex: 1; height: auto; max-width: 520px; border-radius: 28px 0 0 28px; padding: 20px; box-shadow: none; }
+    .grip { display: none; }
   }
 </style>
