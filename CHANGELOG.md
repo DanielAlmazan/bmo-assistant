@@ -1,5 +1,29 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-19 — Wake word «Bimo» with Vosk; adaptive VAD
+
+- New `[wake_word] engine = "vosk"`, now the configured one: a persistent
+  Python worker (`scripts/vosk_wakeword_worker.py`) decodes each window
+  with the stock small Spanish Vosk model (`models/vosk/`,
+  `scripts/download-models.sh vosk`) against a closed grammar where «Bimo»
+  is "bi mo" / "vi mo", so no model has to be trained. A partial «Bimo»
+  must hold for `vosk_stable_frames` 80 ms frames (4 by default) before it
+  counts. `BMO_WAKEWORD_DEBUG=1` saves each window's audio, named after
+  the verdict, for tuning.
+- The pipeline hands the wake-word engine the audio from just before the
+  VAD fired, so the first syllable is not lost, and decides on what was
+  heard when speech ends inside the window («Bimo.» followed by a pause);
+  the command is then captured like after a touch.
+  `wake_word_detection_window_ms` goes from 1200 to 2000.
+- The VAD follows the room's background level (`Vad::adaptive`): speech
+  starts at 3× the background (at least RMS 0.015) and ends below 1.8×
+  (at least 0.01); the configured threshold becomes a ceiling for noisy
+  rooms. The fixed 0.05 missed normal voices a couple of metres away.
+- `scripts/xvf3800_ctl.py` reads and sets the XVF3800's gain parameters
+  over USB (`show`, `set`, `save`, `reboot`).
+- An ignored test (`vosk_clips_through_the_pipeline`) runs a folder of
+  `si-*.wav` / `no-*.wav` clips through the real pipeline and worker.
+
 ## 2026-11-19 — BMO is said «Bimo»
 
 - New `src/pronunciation.rs`: right before synthesis a whole-word «BMO»

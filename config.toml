@@ -1,9 +1,13 @@
 wake_words = ["BMO", "Hey, BMO", "Oye, BMO"]
 
 [wake_word]
-# Para activar escucha real, instala OpenWakeWord en el venv persistente y
-# provisiona el modelo ONNX local; no necesita claves ni red durante ejecución.
-engine = "disabled"
+# "vosk": «Bimo» sin entrenar nada, con el modelo español de Vosk
+# (models/vosk/) y una gramática cerrada; ver scripts/vosk_wakeword_worker.py.
+# "openwakeword": necesita un modelo ONNX entrenado. "disabled": solo toque.
+engine = "vosk"
+# Tramas de 80 ms que «Bimo» debe mantenerse antes de contar (más = menos
+# falsas alarmas y algo más de latencia).
+vosk_stable_frames = 4
 openwakeword_python_path = "scripts/venv_wakeword/bin/python"
 openwakeword_worker_path = "scripts/openwakeword_worker.py"
 openwakeword_model_path = "models/wakewords/bmo_es.onnx"
@@ -22,7 +26,7 @@ capture_channel = 1
 vad_threshold = 0.05
 # Only accepts «Bimo» at the start of an utterance, after a pause.
 wake_word_min_silence_ms = 700
-wake_word_detection_window_ms = 1200
+wake_word_detection_window_ms = 2000
 
 [audio.respeaker_vad]
 # The local VAD is always the fallback. Enable this after installing the udev

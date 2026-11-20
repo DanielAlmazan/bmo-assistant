@@ -224,6 +224,19 @@ impl Orchestrator {
                 );
                 Ok(Box::new(engine))
             }
+            WakeWordEngineKind::Vosk => {
+                let engine = audio::wakeword::VoskEngine::new(
+                    &config.wake_word.vosk_python_path,
+                    &config.wake_word.vosk_worker_path,
+                    &config.wake_word.vosk_model_path,
+                    config.wake_word.vosk_stable_frames,
+                )?;
+                tracing::info!(
+                    stable_frames = config.wake_word.vosk_stable_frames,
+                    "Local Vosk wake-word detector enabled («Bimo»)"
+                );
+                Ok(Box::new(engine))
+            }
         }
     }
 }

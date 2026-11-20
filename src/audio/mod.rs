@@ -4,6 +4,8 @@ pub(crate) mod touch;
 pub mod vad;
 pub mod wakeword;
 
+use std::collections::VecDeque;
+
 use crate::config::AudioConfig;
 use capture::{CaptureError, FileSource, MicCapture};
 use respeaker::RespeakerVadMonitor;
@@ -37,6 +39,10 @@ pub enum AudioEvent {
     ListenCancelled,
 }
 
+/// Audio from before the VAD fired that is handed to the wake-word engine
+/// when its window opens (the VAD needs 100 ms of speech to fire).
+const WAKE_LEAD_IN_MS: usize = 400;
+
 pub struct AudioPipeline {
     config: AudioConfig,
 
@@ -53,11 +59,20 @@ pub struct AudioPipeline {
     wake_word_armed: bool,
     silent_samples: usize,
     wake_word_window_samples: usize,
+    /// The last [`WAKE_LEAD_IN_MS`] of the recognition channel while no
+    /// command is being captured. The VAD only reports speech some frames
+    /// after it began, so the wake word's first syllable lives here.
+    wake_lead_in: VecDeque<i16>,
+    wake_lead_in_samples: usize,
 
     /// "Listen now" requests (touching the face); see [`ListenTrigger`](crate::state::ListenTrigger).
     listen_rx: Option<std::sync::mpsc::Receiver<()>>,
-    /// The command being captured after a touch, if any.
+    /// The command being captured after a touch, if any. Also used after
+    /// a wake word heard at the end of speech («Bimo.» + pause), since then
+    /// the command has not started yet either.
     touch: Option<touch::TouchCapture>,
+    /// What started `touch`: [`WakeWord::Touch`] or that wake word.
+    touch_wake_word: WakeWord,
 }
 
 impl AudioPipeline {
@@ -73,8 +88,11 @@ impl AudioPipeline {
             wake_word_armed: false,
             silent_samples: 0,
             wake_word_window_samples: 0,
+            wake_lead_in: VecDeque::with_capacity(sample_rate * WAKE_LEAD_IN_MS / 1_000),
+            wake_lead_in_samples: sample_rate * WAKE_LEAD_IN_MS / 1_000,
             listen_rx: None,
             touch: None,
+            touch_wake_word: WakeWord::Touch,
         }
     }
 
@@ -93,6 +111,7 @@ impl AudioPipeline {
         }
         tracing::info!("Listening on request (touch)");
         self.touch = Some(touch::TouchCapture::new(self.config.sample_rate));
+        self.touch_wake_word = WakeWord::Touch;
         self.emit(AudioEvent::WakeWordDetected {
             wake_word: WakeWord::Touch,
         });
@@ -147,12 +166,14 @@ impl AudioPipeline {
     ) -> Result<(), AudioPipelineError> {
         let frame_size = self.config.sample_rate as usize / 100; // 10ms frames
 
+        // `vad_threshold` is a ceiling: the VAD follows the room below it.
         let mut vad = Vad::new(
             self.config.vad_threshold,
             self.config.vad_threshold * 0.4,
             50,
             10,
-        );
+        )
+        .adaptive();
 
         let mut frame_buf = vec![0i16; frame_size];
         let mut keep_buf = vec![0i16; frame_size];
@@ -227,10 +248,8 @@ impl AudioPipeline {
                 touch::Step::Done(audio) => {
                     self.touch = None;
                     tracing::debug!(samples = audio.len(), "Touched command ready");
-                    self.emit(AudioEvent::UtteranceReady {
-                        wake_word: WakeWord::Touch,
-                        audio,
-                    });
+                    let wake_word = self.touch_wake_word.clone();
+                    self.emit(AudioEvent::UtteranceReady { wake_word, audio });
                 }
                 touch::Step::Cancelled => {
                     self.touch = None;
@@ -241,17 +260,45 @@ impl AudioPipeline {
             return;
         }
 
+        if !self.capturing_utterance {
+            if self.wake_lead_in.len() + frame.len() > self.wake_lead_in_samples {
+                let excess = (self.wake_lead_in.len() + frame.len())
+                    .saturating_sub(self.wake_lead_in_samples)
+                    .min(self.wake_lead_in.len());
+                self.wake_lead_in.drain(..excess);
+            }
+            self.wake_lead_in.extend(frame);
+        }
+
         if !vad.is_speaking() {
+            if !self.capturing_utterance && self.wake_word_window_samples > 0 {
+                self.wake_word_window_samples = 0;
+                if let Some(wake_word) = engine.finish() {
+                    tracing::info!(
+                        "Wake word detected at the end of speech: {}",
+                        wake_word.as_str()
+                    );
+                    engine.reset();
+                    // The command comes after the pause: wait for it the
+                    // way a touch does.
+                    self.touch = Some(touch::TouchCapture::new(self.config.sample_rate));
+                    self.touch_wake_word = wake_word.clone();
+                    self.emit(AudioEvent::WakeWordDetected { wake_word });
+                    return;
+                }
+            }
             self.finish_utterance("end of speech");
             return;
         }
 
         if !self.capturing_utterance {
+            let mut window_opened = false;
             if speech_started {
                 if !self.wake_word_armed {
                     engine.reset();
                     return;
                 }
+                window_opened = true;
                 self.wake_word_armed = false;
                 self.wake_word_window_samples = self.config.sample_rate as usize
                     * self.config.wake_word_detection_window_ms as usize
@@ -265,7 +312,15 @@ impl AudioPipeline {
             let hardware_detects_speech =
                 respeaker_vad.is_none_or(RespeakerVadMonitor::indicates_speech_or_unavailable);
             if hardware_detects_speech {
-                if let Some(wake_word) = engine.process(frame) {
+                // The first call gets the lead-in, which ends with `frame`.
+                let lead_in: Vec<i16>;
+                let input = if window_opened {
+                    lead_in = self.wake_lead_in.iter().copied().collect();
+                    lead_in.as_slice()
+                } else {
+                    frame
+                };
+                if let Some(wake_word) = engine.process(input) {
                     tracing::info!("Wake word detected: {}", wake_word.as_str());
                     engine.reset();
                     self.active_wake_word = Some(wake_word.clone());
@@ -411,6 +466,80 @@ mod tests {
             other => panic!("expected a post-wake utterance, got {other:?}"),
         }
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    /// Runs WAV clips through the real pipeline (production VAD settings)
+    /// with the Vosk worker. Needs the venv and model, so it is ignored:
+    /// `BMO_WAKEWORD_CLIPS=<dir> cargo test vosk_clips -- --ignored --nocapture`
+    /// where the directory holds 16 kHz mono `si-*.wav` (must wake) and
+    /// `no-*.wav` (must not) clips.
+    #[test]
+    #[ignore = "needs the Vosk venv, model and a clip directory"]
+    fn vosk_clips_through_the_pipeline() {
+        let Ok(dir) = std::env::var("BMO_WAKEWORD_CLIPS") else {
+            panic!("set BMO_WAKEWORD_CLIPS");
+        };
+        let config = crate::config::WakeWordConfig::default();
+        let mut engine = wakeword::VoskEngine::new(
+            &config.vosk_python_path,
+            &config.vosk_worker_path,
+            &config.vosk_model_path,
+            config.vosk_stable_frames,
+        )
+        .expect("start Vosk worker");
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .expect("clip dir")
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "wav"))
+            .collect();
+        paths.sort();
+        let mut wrong = Vec::new();
+        for path in paths {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let samples: Vec<i16> = hound::WavReader::open(&path)
+                .expect("wav")
+                .samples::<i16>()
+                .map(|sample| sample.expect("sample"))
+                .collect();
+            let (tx, mut rx) = mpsc::channel(8);
+            let mut pipeline = AudioPipeline::new(
+                AudioConfig {
+                    wake_word_min_silence_ms: 700,
+                    wake_word_detection_window_ms: 2_000,
+                    ..test_config()
+                },
+                tx,
+            );
+            let mut vad = Vad::new(0.05, 0.02, 50, 10).adaptive();
+            engine.reset();
+            let silence = vec![0i16; 16_000];
+            let started = std::time::Instant::now();
+            for chunk in silence
+                .iter()
+                .chain(&samples)
+                .chain(&silence)
+                .copied()
+                .collect::<Vec<_>>()
+                .chunks(160)
+            {
+                pipeline.process_frame(&mut vad, &mut engine, None, chunk);
+            }
+            let mut woke = None;
+            while let Ok(event) = rx.try_recv() {
+                if let AudioEvent::WakeWordDetected { wake_word } = event {
+                    woke.get_or_insert(wake_word);
+                }
+            }
+            println!("{name:40} woke={woke:?} ({:?})", started.elapsed());
+            if woke.is_some() != name.starts_with("si-") {
+                wrong.push(name);
+            }
+        }
+        assert!(wrong.is_empty(), "wrong clips: {wrong:?}");
     }
 
     fn test_config() -> AudioConfig {

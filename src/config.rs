@@ -90,6 +90,18 @@ pub struct WakeWordConfig {
     pub openwakeword_model_path: PathBuf,
     #[serde(default = "default_wake_word_sensitivity")]
     pub sensitivity: f32,
+    /// Python interpreter for the Vosk worker (needs the `vosk` package).
+    #[serde(default = "default_openwakeword_python_path")]
+    pub vosk_python_path: PathBuf,
+    /// Vosk wake-word worker script.
+    #[serde(default = "default_vosk_worker_path")]
+    pub vosk_worker_path: PathBuf,
+    /// Directory of a stock Spanish Vosk model.
+    #[serde(default = "default_vosk_model_path")]
+    pub vosk_model_path: PathBuf,
+    /// 80 ms frames a partial «Bimo» must hold before it counts.
+    #[serde(default = "default_vosk_stable_frames")]
+    pub vosk_stable_frames: u32,
 }
 
 impl Default for WakeWordConfig {
@@ -100,6 +112,10 @@ impl Default for WakeWordConfig {
             openwakeword_worker_path: default_openwakeword_worker_path(),
             openwakeword_model_path: default_openwakeword_model_path(),
             sensitivity: default_wake_word_sensitivity(),
+            vosk_python_path: default_openwakeword_python_path(),
+            vosk_worker_path: default_vosk_worker_path(),
+            vosk_model_path: default_vosk_model_path(),
+            vosk_stable_frames: default_vosk_stable_frames(),
         }
     }
 }
@@ -113,6 +129,8 @@ pub enum WakeWordEngineKind {
     /// OpenWakeWord with a locally stored custom ONNX model.
     #[serde(rename = "openwakeword")]
     OpenWakeWord,
+    /// Vosk with a stock Spanish model and a closed grammar; no training.
+    Vosk,
 }
 
 impl Default for WakeWordEngineKind {
@@ -131,6 +149,18 @@ fn default_openwakeword_python_path() -> PathBuf {
 
 fn default_openwakeword_worker_path() -> PathBuf {
     PathBuf::from("scripts/openwakeword_worker.py")
+}
+
+fn default_vosk_worker_path() -> PathBuf {
+    PathBuf::from("scripts/vosk_wakeword_worker.py")
+}
+
+fn default_vosk_model_path() -> PathBuf {
+    PathBuf::from("models/vosk/vosk-model-small-es-0.42")
+}
+
+fn default_vosk_stable_frames() -> u32 {
+    4
 }
 
 fn default_openwakeword_model_path() -> PathBuf {

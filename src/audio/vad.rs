@@ -28,7 +28,34 @@ pub struct Vad {
     /// RMS of the most recently processed frame, retained for the wake-word
     /// pre-silence gate without a second pass over the PCM samples.
     last_rms: f32,
+
+    /// When set, thresholds follow the room's background level instead of
+    /// staying fixed; see [`Vad::adaptive`].
+    floor: Option<NoiseFloor>,
 }
+
+/// Running estimate of the background level, for [`Vad::adaptive`].
+#[derive(Clone, Copy, Debug)]
+struct NoiseFloor {
+    level: f32,
+    /// The fixed speech threshold given to [`Vad::new`], now a ceiling.
+    max_speech: f32,
+    /// Ceiling for the end-of-speech threshold.
+    max_silence: f32,
+}
+
+/// Speech must be this many times louder than the background…
+const FLOOR_START_FACTOR: f32 = 3.0;
+/// …and at least this loud (RMS, 0–1). Same values as the touch capture.
+const FLOOR_START_MIN: f32 = 0.015;
+/// Quiet again below this many times the background…
+const FLOOR_END_FACTOR: f32 = 1.8;
+/// …or below this, whichever is higher.
+const FLOOR_END_MIN: f32 = 0.01;
+/// Per-frame smoothing when the level falls (fast) or rises (slow, ~5 s
+/// with 10 ms frames, so a voice does not become the background).
+const FLOOR_FALL: f32 = 0.05;
+const FLOOR_RISE: f32 = 0.002;
 
 impl Vad {
     /// Create a new VAD.
@@ -53,7 +80,61 @@ impl Vad {
             min_speech_frames,
             speech_count: 0,
             last_rms: 0.0,
+            floor: None,
         }
+    }
+
+    /// Follow the room's background level, like the touch capture does.
+    ///
+    /// The fixed thresholds missed normal voices a couple of metres from
+    /// the ReSpeaker (the room sits near RMS 0.005, the fixed start was
+    /// 0.05). Now speech starts at 3× the background (at least 0.015) and
+    /// ends below 1.8× (at least 0.01); the speech threshold given to
+    /// [`Vad::new`] becomes the ceiling for noisy rooms. The background
+    /// rises slowly (more slowly still during speech) and falls fast.
+    pub fn adaptive(mut self) -> Self {
+        self.floor = Some(NoiseFloor {
+            level: FLOOR_START_MIN / FLOOR_START_FACTOR,
+            max_speech: self.speech_threshold,
+            // Not the fixed silence threshold: steady noise louder than it
+            // would keep the VAD "speaking" forever.
+            max_silence: self.speech_threshold,
+        });
+        self.apply_floor();
+        self
+    }
+
+    fn apply_floor(&mut self) {
+        if let Some(floor) = self.floor {
+            self.speech_threshold = (FLOOR_START_FACTOR * floor.level)
+                .clamp(FLOOR_START_MIN, floor.max_speech.max(FLOOR_START_MIN));
+            self.silence_threshold = (FLOOR_END_FACTOR * floor.level)
+                .clamp(FLOOR_END_MIN, floor.max_silence.max(FLOOR_END_MIN))
+                .min(self.speech_threshold);
+        }
+    }
+
+    fn track_floor(&mut self, rms: f32) {
+        let speech_threshold = self.speech_threshold;
+        let speaking = self.speaking;
+        let Some(floor) = self.floor.as_mut() else {
+            return;
+        };
+        if rms < floor.level {
+            floor.level += (rms - floor.level) * FLOOR_FALL;
+        } else if speaking {
+            // Even slower, so steady noise that started a "speech" segment
+            // (a fan turned on) still becomes the background and ends it.
+            floor.level += (rms - floor.level) * FLOOR_RISE / 4.0;
+        } else if rms < speech_threshold {
+            floor.level += (rms - floor.level) * FLOOR_RISE;
+        }
+        self.apply_floor();
+    }
+
+    /// Current speech-start threshold (RMS), for diagnostics.
+    pub fn speech_threshold(&self) -> f32 {
+        self.speech_threshold
     }
 
     /// Process 16-bit PCM directly, avoiding a per-frame conversion/allocation in
@@ -76,6 +157,7 @@ impl Vad {
 
     fn process_rms(&mut self, rms: f32) -> bool {
         self.last_rms = rms;
+        self.track_floor(rms);
         if self.speaking {
             if rms < self.silence_threshold {
                 self.silent_count += 1;
@@ -122,6 +204,48 @@ impl Vad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tone(amplitude: i16) -> Vec<i16> {
+        (0..160)
+            .map(|index| {
+                if index % 2 == 0 {
+                    amplitude
+                } else {
+                    -amplitude
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn adaptive_vad_hears_a_quiet_voice_in_a_quiet_room() {
+        let mut fixed = Vad::new(0.05, 0.02, 50, 10);
+        let mut adaptive = Vad::new(0.05, 0.02, 50, 10).adaptive();
+        // Room at RMS ~0.005 for two seconds, then a voice at ~0.03.
+        for _ in 0..200 {
+            fixed.process_i16(&tone(160));
+            adaptive.process_i16(&tone(160));
+        }
+        assert!((adaptive.speech_threshold() - FLOOR_START_MIN).abs() < 1e-3);
+        let voice = tone(1_000);
+        let started_fixed = (0..20).any(|_| fixed.process_i16(&voice));
+        let started_adaptive = (0..20).any(|_| adaptive.process_i16(&voice));
+        assert!(!started_fixed);
+        assert!(started_adaptive);
+    }
+
+    #[test]
+    fn adaptive_vad_never_exceeds_the_configured_threshold() {
+        let mut vad = Vad::new(0.05, 0.02, 50, 10).adaptive();
+        // A loud fan (~0.04) for thirty seconds. It first reads as speech
+        // and takes some 15 s to become the background.
+        for _ in 0..3_000 {
+            vad.process_i16(&tone(1_300));
+        }
+        assert!(vad.speech_threshold() <= 0.05 + f32::EPSILON);
+        assert!(!vad.is_speaking());
+        assert!(!(0..100).any(|_| vad.process_i16(&tone(1_300))));
+    }
 
     #[test]
     fn test_silence_no_trigger() {
