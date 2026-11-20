@@ -8,7 +8,11 @@
     id,
     // Query suffix for the camera-aware API endpoints.
     query:(sep)=>id==='main'?'':(sep||'?')+'camera='+encodeURIComponent(id),
-    livePlaylist:()=>id==='main'?'/api/live/index.m3u8':'/api/cameras/'+encodeURIComponent(id)+'/live/index.m3u8',
+    // Base of this camera's archive API (src/archive.rs): `archive.m3u8`
+    // (live with rewind, or `?from=&to=` for a recorded range),
+    // `archive/coverage` and `archive/clip.mp4`.
+    api:(path)=>'/api/cameras/'+encodeURIComponent(id)+'/'+path,
+    livePlaylist:()=>'/api/cameras/'+encodeURIComponent(id)+'/archive.m3u8',
     drawSwitcher(){
       const box=document.querySelector('#cams');
       if(!box)return;

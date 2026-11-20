@@ -1,5 +1,32 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-20 — One recording for live, rewind and review; timeline
+
+- The recorders write a single rolling HLS archive instead of hourly MP4s
+  plus a five-minute live playlist: 2 s MPEG-TS segments in
+  `<recordings>/<date>/<HH>/<epoch>-<seq>-<run>-<duration_us>.ts`
+  (ffmpeg's `strftime` + `second_level_segment_*`), kept for
+  `BMO_RECORDING_RETENTION_HOURS`. Live view, rewind, review and downloads
+  all read the same files, and there is no half-written hourly block.
+- New `src/archive.rs` builds the playlists from the file names: the live
+  one is a sliding window of the last hour (`BMO_LIVE_DVR_SECONDS`), and
+  `?from=&to=` gives a closed playlist of any range. The sequence number
+  continues across ffmpeg restarts and each restart is an
+  `EXT-X-DISCONTINUITY`, so players keep their place.
+- `/live` can rewind up to an hour on any browser: its own slider over
+  `video.seekable`, ±30 s buttons and «Ir al directo». The old hls.js
+  settings (`liveMaxLatencyDuration`, catch-up speed) pulled any rewound
+  view back to the live edge, and Android Chrome draws no seek bar for live
+  streams.
+- `/review` is now a timeline of the last 72 h: drag it under a fixed
+  cursor, tap to jump, pinch or wheel to zoom (2 min–24 h), recorded spans
+  in teal and cats in yellow, «← Gato / Gato →», and «Descargar» exports 1–30
+  min from the cursor as MP4 (`archive/clip.mp4`, remuxed without
+  re-encoding). `?t=<unix>` opens it at that moment.
+- Old MP4 blocks stay downloadable on `/review` until retention removes
+  them; `/api/live/index.m3u8` and `/api/cameras/{id}/live/index.m3u8`
+  redirect to the new live playlist.
+
 ## 2026-11-19 — Wake word «Bimo» with Vosk; adaptive VAD
 
 - New `[wake_word] engine = "vosk"`, now the configured one: a persistent

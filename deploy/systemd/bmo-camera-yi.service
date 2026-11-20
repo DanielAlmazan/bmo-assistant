@@ -1,5 +1,5 @@
 # Second camera recorder: pulls an RTSP camera (a YI Home with yi-hack here)
-# and writes its own HLS, hourly MP4s and UDP relay, next to the CSI recorder
+# and writes its own HLS archive and UDP relay, next to the CSI recorder
 # (scripts/bmo_camera_recorder_rtsp.sh). bmo-ai shows and watches it when
 # BMO_CAMERA2_ENABLED=1 (src/cameras.rs).
 # Template: scripts/install-units.sh --with camera-yi.

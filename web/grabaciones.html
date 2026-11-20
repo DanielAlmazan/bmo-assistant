@@ -5,118 +5,238 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BMO · Grabaciones</title>
   <link rel="stylesheet" href="/theme.css">
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20"></script>
   <script src="/cameras.js"></script>
+  <script src="/timeline.js"></script>
   <style>
     .tv{padding:10px;background:var(--bmo-teal-strong);border-radius:24px;box-shadow:var(--bmo-shadow)}
     #player{display:block;width:100%;max-height:65vh;background:#050807;border-radius:16px}
+    #timeline{display:block;width:100%;height:84px;margin-top:.9rem;cursor:grab;user-select:none;-webkit-user-select:none}
+    #timeline:active{cursor:grabbing}
+    .bar{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-top:.5rem;font-variant-numeric:tabular-nums}
+    .bar .grow{flex:1}
     .event{border-left:4px solid var(--bmo-yellow);padding:.5rem .7rem;margin:.5rem 0;display:flex;flex-wrap:wrap;align-items:center;gap:.4rem}
     .block{font-variant-numeric:tabular-nums;display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;padding:.35rem 0}
     .block + .block{border-top:1px solid var(--bmo-line)}
-    .pagination{display:flex;align-items:center;justify-content:center;gap:.5rem;margin-top:1rem}
-    .pagination button{white-space:nowrap;padding:.35rem .8rem;font-size:.92rem}
-    .pagination span{white-space:nowrap;font-size:.9rem}
+    .legend{display:inline-flex;align-items:center;gap:.3rem;font-size:.85rem}
+    .legend i{display:inline-block;width:.9rem;height:.5rem;border-radius:2px}
   </style>
 </head>
 <body>
 <main class="wide">
   <h1>Grabaciones</h1>
   <nav id="cams" class="cams" aria-label="Cámara" hidden></nav>
-  <p class="lead">El archivo y sus eventos comparten el periodo de conservación configurado. Los bloques son de una hora.</p>
-  <div class="tv"><video id="player" controls playsinline></video></div>
+  <div class="tv"><video id="player" controls muted playsinline></video></div>
+  <canvas id="timeline" aria-label="Línea de tiempo: arrastra para moverte, pellizca para acercar"></canvas>
+  <div class="bar">
+    <button id="zoom-out" class="small" type="button" aria-label="Alejar">−</button>
+    <button id="zoom-in" class="small" type="button" aria-label="Acercar">+</button>
+    <button id="prev-cat" class="small" type="button">← Gato</button>
+    <button id="next-cat" class="small" type="button">Gato →</button>
+    <span class="grow"></span>
+    <button id="now" class="small" type="button">Directo</button>
+  </div>
+  <div class="bar">
+    <span class="legend"><i style="background:var(--bmo-teal-strong)"></i>grabado</span>
+    <span class="legend"><i style="background:var(--bmo-yellow)"></i>gato</span>
+    <span class="grow"></span>
+    <label for="clip-length" class="muted">Descargar desde el cursor</label>
+    <select id="clip-length"><option value="60">1 min</option><option value="300" selected>5 min</option><option value="900">15 min</option><option value="1800">30 min</option></select>
+    <a id="download" class="button small" href="#" download>Descargar</a>
+  </div>
+  <p id="status" class="muted">Cargando…</p>
   <section>
-    <h2 class="dot dot-yellow">Eventos de gatos</h2>
+    <h2 class="dot dot-yellow">Gatos</h2>
     <div id="events" class="muted">Cargando…</div>
-    <nav id="event-pagination" class="pagination" aria-label="Paginación de eventos" hidden>
-      <button id="events-previous" type="button">← Anterior</button>
-      <span id="events-page" class="muted"></span>
-      <button id="events-next" type="button">Siguiente →</button>
-    </nav>
+    <button id="more-events" class="small" type="button" hidden>Mostrar más</button>
   </section>
-  <section>
-    <h2 class="dot dot-blue">Bloques de una hora</h2>
-    <div id="blocks" class="muted">Cargando…</div>
-    <nav id="recording-pagination" class="pagination" aria-label="Paginación de grabaciones" hidden>
-      <button id="recordings-previous" type="button">← Anterior</button>
-      <span id="recordings-page" class="muted"></span>
-      <button id="recordings-next" type="button">Siguiente →</button>
-    </nav>
+  <section id="legacy" hidden>
+    <h2 class="dot dot-blue">Bloques antiguos de una hora</h2>
+    <p class="muted">Grabados antes del archivo continuo; se borran solos al cumplir el periodo de conservación.</p>
+    <div id="blocks"></div>
   </section>
 </main>
 <script>
+const player=document.querySelector('#player'),statusLine=document.querySelector('#status');
 const fmt=d=>new Date(d).toLocaleString('es-ES');
-const bytes=n=>n>1e9?(n/1e9).toFixed(2)+' GB':(n/1e6).toFixed(1)+' MB';
-const player=document.querySelector('#player');
-let blocks=[];
-let eventPage=1;
-let recordingPage=1;
-function url(path){const [date,file]=path.split('/');return '/api/recordings/'+encodeURIComponent(date)+'/'+encodeURIComponent(file)+bmoCamera.query()}
-function attr(value){return String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll("'",'&#39;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
-// «Ir al vídeo» starts this many seconds before the cat appears.
-const LEAD_SECONDS=2;
-function play(path,offset){
-  player.src=url(path);
-  const start=Math.max(0,(Number(offset)||0)-LEAD_SECONDS);
-  if(start>0){
-    // Seek once the browser knows the length (it reads the index by range).
-    player.addEventListener('loadedmetadata',()=>{
-      const end=Number.isFinite(player.duration)?player.duration-0.5:start;
-      player.currentTime=Math.max(0,Math.min(start,end));
-    },{once:true});
+const hms=ms=>new Date(ms).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const attr=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// «Ver» on a cat starts this long before it was detected.
+const LEAD_MS=3000;
+// A recorded playlist covers this much time around the requested moment.
+const VOD_BEFORE_S=120,VOD_AFTER_S=3600;
+// Closer than this to «now» plays the live playlist instead.
+const LIVE_THRESHOLD_MS=30e3;
+let coverage={spans:[],events:[],now:Date.now()},hls=null;
+// What is loaded: 'live', or 'vod' with a table mapping media time to
+// wall-clock time (one row per segment, from the playlist itself).
+let mode=null,table=[],vodEnd=0;
+
+const timeline=new BmoTimeline(document.querySelector('#timeline'),{
+  onScrub:ms=>{statusLine.textContent='Soltar para ver '+fmt(ms)},
+  onSeek:ms=>playAt(ms),
+});
+
+// --- Mapping between the player's clock and the wall clock ---------------
+function parsePlaylist(text){
+  const rows=[];let media=0,date=null,duration=0;
+  for(const line of text.split('\n')){
+    if(line.startsWith('#EXT-X-PROGRAM-DATE-TIME:'))date=Date.parse(line.slice(25));
+    else if(line.startsWith('#EXTINF:'))duration=parseFloat(line.slice(8));
+    else if(line&&!line.startsWith('#')){
+      const last=rows[rows.length-1];
+      const wall=date??(last?last.wall+last.duration*1000:0);
+      rows.push({media,wall,duration});media+=duration;date=null;
+    }
   }
+  return rows;
+}
+function mediaFor(ms){
+  for(const row of table){
+    if(ms<row.wall)return row.media;            // in a gap: the next recording
+    if(ms<row.wall+row.duration*1000)return row.media+(ms-row.wall)/1000;
+  }
+  return null;
+}
+function wallFor(media){
+  let found=table[0];
+  for(const row of table){if(row.media>media)break;found=row}
+  return found?found.wall+(media-found.media)*1000:null;
+}
+function wallNow(){
+  if(mode==='vod')return wallFor(player.currentTime);
+  if(hls&&hls.playingDate)return hls.playingDate.getTime();
+  if(player.getStartDate){const s=player.getStartDate().getTime();if(Number.isFinite(s))return s+player.currentTime*1000}
+  return Date.now();
+}
+
+// --- Loading -------------------------------------------------------------
+function load(src,start){
+  if(hls){hls.destroy();hls=null}
+  if(window.Hls&&Hls.isSupported()){
+    hls=new Hls(mode==='live'?{liveSyncDuration:5,maxBufferLength:10}:{startPosition:start??-1,maxBufferLength:20,backBufferLength:60});
+    hls.loadSource(src);hls.attachMedia(player);
+    hls.on(Hls.Events.ERROR,(_,data)=>{
+      if(!data.fatal)return;
+      if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();
+      else statusLine.textContent='No se pudo cargar el vídeo.';
+    });
+  }else if(player.canPlayType('application/vnd.apple.mpegurl')){
+    player.src=src;
+    if(start!=null)player.addEventListener('loadedmetadata',()=>{player.currentTime=start},{once:true});
+  }else{statusLine.textContent='Este navegador no soporta HLS.';return}
   player.play().catch(()=>{});
-  window.scrollTo({top:0,behavior:'smooth'});
 }
-function bindPlayButtons(){document.querySelectorAll('[data-path]').forEach(button=>button.onclick=()=>play(button.dataset.path,button.dataset.offset))}
-async function loadEvents(page=1){
-  const response=await fetch('/api/cat-events?page='+page+bmoCamera.query('&'));
-  if(!response.ok)throw new Error();
-  const result=await response.json();
-  eventPage=result.page;
-  document.querySelector('#events').innerHTML=result.events.length?result.events.map(event=>{
-    const recordingPath=result.recording_paths[event.id];
-    const offset=(result.recording_offsets||{})[event.id];
-    const end=event.ended_at?' · hasta '+fmt(event.ended_at):' · en curso o interrumpido';
-    return '<div class="event"><strong>Gato detectado</strong> · '+fmt(event.started_at)+end+' · '+Math.round(event.confidence*100)+'% '+(recordingPath?'<button class="small" data-path="'+attr(recordingPath)+'"'+(offset!=null?' data-offset="'+attr(offset)+'"':'')+'>Ir al vídeo</button>':'<span class="muted">sin bloque conservado</span>')+'</div>'
-  }).join(''):'<span class="muted">Aún no hay eventos guardados.</span>';
-  const pagination=document.querySelector('#event-pagination');
-  pagination.hidden=result.total_pages<=1;
-  document.querySelector('#events-page').textContent='Página '+result.page+' de '+Math.max(result.total_pages,1);
-  document.querySelector('#events-previous').disabled=result.page<=1;
-  document.querySelector('#events-next').disabled=result.page>=result.total_pages;
-  bindPlayButtons();
+function playLive(){
+  mode='live';table=[];
+  load(bmoCamera.livePlaylist());
+  timeline.setCursor(coverage.now);
+  statusLine.textContent='En directo.';
 }
-async function fetchRecordingPage(page){
-  const response=await fetch('/api/recordings?page='+page+bmoCamera.query('&'));
-  if(!response.ok)throw new Error();
-  return response.json();
-}
-async function loadRecordings(page=1){
-  const result=await fetchRecordingPage(page);
-  recordingPage=result.page;
-  document.querySelector('#blocks').innerHTML=result.recordings.length?result.recordings.map(block=>'<div class="block">'+fmt(block.started_at)+' · '+bytes(block.size_bytes)+' <button class="small" data-path="'+attr(block.path)+'">Reproducir</button> <a class="button small" href="'+attr(url(block.path))+'" download>Descargar</a></div>').join(''):'<span class="muted">Aún no hay bloques grabados.</span>';
-  const pagination=document.querySelector('#recording-pagination');
-  pagination.hidden=result.total_pages<=1;
-  document.querySelector('#recordings-page').textContent='Página '+result.page+' de '+Math.max(result.total_pages,1);
-  document.querySelector('#recordings-previous').disabled=result.page<=1;
-  document.querySelector('#recordings-next').disabled=result.page>=result.total_pages;
-  bindPlayButtons();
-}
-async function load(){
-  try{
-    await loadRecordings();
-    await loadEvents();
-    bindPlayButtons();
-  }catch(_){
-    document.querySelector('#events').textContent='No se pudo cargar el catálogo.';
-    document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.';
+async function playAt(ms){
+  if(ms>=Date.now()-LIVE_THRESHOLD_MS)return playLive();
+  // Already loaded: just seek.
+  if(mode==='vod'){
+    const media=mediaFor(ms);
+    if(media!=null&&ms<vodEnd-2000){player.currentTime=media;player.play().catch(()=>{});describe(ms);return}
   }
+  const from=Math.floor(ms/1000)-VOD_BEFORE_S,to=Math.min(from+VOD_BEFORE_S+VOD_AFTER_S,Math.floor(Date.now()/1000));
+  const src=bmoCamera.api('archive.m3u8')+'?from='+from+'&to='+to;
+  try{
+    const response=await fetch(src);
+    if(response.status===404){statusLine.textContent='No hay grabación en ese momento.';return}
+    if(!response.ok)throw new Error();
+    table=parsePlaylist(await response.text());
+  }catch(_){statusLine.textContent='No se pudo cargar la grabación.';return}
+  if(!table.length){statusLine.textContent='No hay grabación en ese momento.';return}
+  const last=table[table.length-1];
+  vodEnd=last.wall+last.duration*1000;
+  mode='vod';
+  load(src,mediaFor(ms)??0);
+  describe(ms);
 }
-document.querySelector('#events-previous').onclick=()=>loadEvents(eventPage-1).catch(()=>document.querySelector('#events').textContent='No se pudo cargar el catálogo.');
-document.querySelector('#events-next').onclick=()=>loadEvents(eventPage+1).catch(()=>document.querySelector('#events').textContent='No se pudo cargar el catálogo.');
-document.querySelector('#recordings-previous').onclick=()=>loadRecordings(recordingPage-1).catch(()=>document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.');
-document.querySelector('#recordings-next').onclick=()=>loadRecordings(recordingPage+1).catch(()=>document.querySelector('#blocks').textContent='No se pudo cargar el catálogo.');
+function describe(ms){
+  const inside=coverage.spans.some(([s,e])=>ms>=s&&ms<=e);
+  statusLine.textContent=(inside?'Viendo ':'Sin grabación justo ahí; siguiente tramo tras ')+fmt(ms);
+}
+// A recorded playlist ends after an hour: carry on with the next one.
+player.addEventListener('ended',()=>{if(mode==='vod')playAt(vodEnd+500)});
+player.addEventListener('timeupdate',()=>{
+  const ms=wallNow();
+  if(ms!=null)timeline.setCursor(ms);
+  updateDownload();
+});
+
+// --- Controls --------------------------------------------------------------
+document.querySelector('#zoom-in').onclick=()=>timeline.zoom(1/2);
+document.querySelector('#zoom-out').onclick=()=>timeline.zoom(2);
+document.querySelector('#now').onclick=playLive;
+function jumpCat(direction){
+  const at=timeline.center,starts=coverage.events.map(([s])=>s);
+  const target=direction<0?starts.filter(s=>s<at-LEAD_MS-5000).pop():starts.find(s=>s>at+1000);
+  if(target==null){statusLine.textContent=direction<0?'No hay gatos antes.':'No hay gatos después.';return}
+  timeline.setCursor(target-LEAD_MS);playAt(target-LEAD_MS);
+}
+document.querySelector('#prev-cat').onclick=()=>jumpCat(-1);
+document.querySelector('#next-cat').onclick=()=>jumpCat(1);
+const download=document.querySelector('#download'),clipLength=document.querySelector('#clip-length');
+function updateDownload(){
+  const from=Math.floor(timeline.center/1000),to=Math.min(from+Number(clipLength.value),Math.floor(Date.now()/1000));
+  download.href=bmoCamera.api('archive/clip.mp4')+'?from='+from+'&to='+Math.max(to,from+1);
+}
+clipLength.onchange=updateDownload;
+download.addEventListener('pointerdown',updateDownload);
+download.addEventListener('focus',updateDownload);
+
+// --- Data ------------------------------------------------------------------
+let eventsShown=10;
+async function loadCoverage(){
+  const now=Math.floor(Date.now()/1000);
+  const response=await fetch(bmoCamera.api('archive/coverage')+'?from='+(now-72*3600)+'&to='+now);
+  if(!response.ok)throw new Error();
+  const data=await response.json();
+  coverage={
+    spans:data.spans.map(s=>[Date.parse(s.start),Date.parse(s.end)]),
+    events:data.events.map(e=>[Date.parse(e.started_at),e.ended_at?Date.parse(e.ended_at):Date.parse(e.started_at)+5000,e.confidence]),
+    now:Date.parse(data.now),
+  };
+  const oldest=coverage.spans.length?coverage.spans[0][0]:coverage.now-24*3600e3;
+  timeline.setData({spans:coverage.spans,events:coverage.events,now:coverage.now,oldest});
+  renderEvents();
+}
+function renderEvents(){
+  const box=document.querySelector('#events'),list=coverage.events.slice().reverse();
+  box.innerHTML=list.length?list.slice(0,eventsShown).map(([s,e,confidence])=>
+    '<div class="event"><strong>Gato</strong> · '+fmt(s)+' – '+hms(e)+' · '+Math.round(confidence*100)+'% <button class="small" data-at="'+attr(s)+'">Ver</button></div>').join('')
+    :'<span class="muted">No hay gatos en el archivo.</span>';
+  box.querySelectorAll('[data-at]').forEach(b=>b.onclick=()=>{
+    const at=Number(b.dataset.at)-LEAD_MS;
+    timeline.setCursor(at);playAt(at);window.scrollTo({top:0,behavior:'smooth'});
+  });
+  const more=document.querySelector('#more-events');
+  more.hidden=list.length<=eventsShown;
+}
+document.querySelector('#more-events').onclick=()=>{eventsShown+=20;renderEvents()};
+// MP4 blocks from the old hourly recorder, until retention removes them.
+async function loadLegacy(){
+  const response=await fetch('/api/recordings'+bmoCamera.query());
+  if(!response.ok)return;
+  const result=await response.json();
+  if(!result.recordings.length)return;
+  const url=path=>{const [date,file]=path.split('/');return '/api/recordings/'+encodeURIComponent(date)+'/'+encodeURIComponent(file)+bmoCamera.query()};
+  document.querySelector('#blocks').innerHTML=result.recordings.map(block=>'<div class="block">'+fmt(block.started_at)+' <a class="button small" href="'+attr(url(block.path))+'" download>Descargar MP4</a></div>').join('');
+  document.querySelector('#legacy').hidden=false;
+}
+
 bmoCamera.drawSwitcher();
-load();
+loadCoverage().then(()=>{
+  const t=Number(new URLSearchParams(location.search).get('t'));
+  if(t){timeline.setCursor(t*1000-LEAD_MS);playAt(t*1000-LEAD_MS)}else playLive();
+}).catch(()=>{statusLine.textContent='No se pudo cargar el archivo.';document.querySelector('#events').textContent='No se pudo cargar el archivo.'});
+setInterval(()=>loadCoverage().catch(()=>{}),60e3);
+setInterval(()=>{if(mode==='live'&&!timeline.interacting)timeline.setData({spans:coverage.spans,events:coverage.events,now:Date.now(),oldest:coverage.spans.length?coverage.spans[0][0]:Date.now()-24*3600e3})},5e3);
+loadLegacy().catch(()=>{});
+updateDownload();
 </script>
 <script src="/nav.js" defer></script>
 </body>

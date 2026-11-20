@@ -4,7 +4,7 @@ mod catalog;
 
 use crate::settings::{RuntimeSettings, SettingsError, SettingsPatch};
 use crate::state::{AppState, BmoState};
-use crate::{config::ServerConfig, recording};
+use crate::{archive, config::ServerConfig, recording};
 use axum::{
     Router,
     body::Body,
@@ -149,6 +149,13 @@ impl AppServer {
             .route("/api/camera.mjpeg", get(camera_stream))
             .route("/api/cameras", get(list_cameras))
             .route("/api/cameras/{id}/live/{file}", get(camera_live_file))
+            .route("/api/cameras/{id}/archive.m3u8", get(archive_playlist))
+            .route("/api/cameras/{id}/archive/coverage", get(archive_coverage))
+            .route("/api/cameras/{id}/archive/clip.mp4", get(archive_clip))
+            .route(
+                "/api/cameras/{id}/archive/{date}/{hour}/{file}",
+                get(archive_segment),
+            )
             .route("/api/cameras/{id}/camera.mjpeg", get(camera_id_stream))
             .route("/directo-yi", get(second_camera_page))
             .route(
@@ -163,7 +170,6 @@ impl AppServer {
             .route_service("/dispositivos", self.page("dispositivos.html"))
             .route_service("/ajustes", self.page("ajustes.html"))
             .route_service("/camaras", self.page("camaras.html"))
-            .nest_service("/api/live", ServeDir::new("data/live"))
             .with_state(state)
             // Phones keep pages without this and would run an old chat
             // client; `no-cache` still revalidates cheaply via Last-Modified.
@@ -228,62 +234,97 @@ async fn list_cameras(State(state): State<Arc<AppState>>) -> Json<Vec<CameraInfo
     )
 }
 
-/// Live HLS of any camera: its playlist (never cached) or one of its
-/// `segment-N.ts` files, which the playlist names relative to itself.
+/// The live view used to read the recorder's own short playlist; it now
+/// comes from the archive, so old URLs (bookmarks, cached pages) redirect.
 async fn camera_live_file(
     State(state): State<Arc<AppState>>,
     Path((id, file)): Path<(String, String)>,
-) -> Result<Response, StatusCode> {
+) -> Result<Redirect, StatusCode> {
     let camera = camera_for(&state, Some(&id))?;
-    if file == "index.m3u8" {
-        return read_playlist(&camera.live_dir.join("index.m3u8")).await;
-    }
-    if !is_live_segment(&file) {
+    if file != "index.m3u8" {
         return Err(StatusCode::NOT_FOUND);
     }
-    let request = axum::http::Request::builder()
-        .uri("/segment.ts")
-        .body(Body::empty())
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-    let response = ServeFile::new(camera.live_dir.join(file))
-        .oneshot(request)
-        .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-    Ok(response.map(Body::new))
+    Ok(Redirect::temporary(&format!(
+        "/api/cameras/{}/archive.m3u8",
+        camera.id
+    )))
 }
 
-/// `segment-<digits>.ts`, the only names the recorders give HLS segments.
-fn is_live_segment(file: &str) -> bool {
-    file.strip_prefix("segment-")
-        .and_then(|rest| rest.strip_suffix(".ts"))
-        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+async fn live_playlist() -> Redirect {
+    Redirect::temporary("/api/cameras/main/archive.m3u8")
 }
 
-async fn live_playlist() -> Result<Response, StatusCode> {
-    read_playlist(std::path::Path::new("data/live/index.m3u8")).await
+/// `from`/`to` in Unix seconds; `window` in seconds for the live playlist.
+#[derive(Debug, Deserialize)]
+struct ArchiveQuery {
+    from: Option<i64>,
+    to: Option<i64>,
+    window: Option<i64>,
 }
 
-async fn read_playlist(path: &std::path::Path) -> Result<Response, StatusCode> {
-    const MAX_PLAYLIST_BYTES: u64 = 256 * 1024;
-    let file = tokio::fs::File::open(path).await.map_err(|error| {
-        tracing::warn!(%error, "failed to open live playlist");
-        StatusCode::NOT_FOUND
-    })?;
-    let mut playlist = Vec::new();
-    file.take(MAX_PLAYLIST_BYTES + 1)
-        .read_to_end(&mut playlist)
+fn unix_time(seconds: i64) -> Result<chrono::DateTime<chrono::Utc>, StatusCode> {
+    chrono::DateTime::from_timestamp(seconds, 0).ok_or(StatusCode::BAD_REQUEST)
+}
+
+/// `[from, to]` from a query, rejecting reversed or over-long ranges.
+fn archive_range(
+    query: &ArchiveQuery,
+    max_seconds: i64,
+) -> Result<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>), StatusCode> {
+    let (Some(from), Some(to)) = (query.from, query.to) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    if to <= from || to - from > max_seconds {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok((unix_time(from)?, unix_time(to)?))
+}
+
+/// Scan a camera's archive off the async workers.
+async fn scan_archive(
+    root: std::path::PathBuf,
+    from: chrono::DateTime<chrono::Utc>,
+    to: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<archive::Segment>, StatusCode> {
+    tokio::task::spawn_blocking(move || archive::scan(&root, from, to))
         .await
         .map_err(|error| {
-            tracing::warn!(%error, "failed to read live playlist");
+            tracing::warn!(%error, "archive scan task failed");
             StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    if playlist.len() as u64 > MAX_PLAYLIST_BYTES {
-        tracing::warn!(
-            playlist_bytes = playlist.len(),
-            "live playlist exceeds safety limit"
-        );
-        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        })?
+        .map_err(|error| {
+            tracing::warn!(%error, "failed to scan the recording archive");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}
+
+/// HLS playlist of a camera's archive. Without `from`/`to` it is the live
+/// playlist: a sliding window of the last `window` seconds (at most
+/// `BMO_LIVE_DVR_SECONDS`, one hour by default) that players can rewind
+/// through. With them it is a closed (VOD) playlist of that range.
+async fn archive_playlist(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(query): Query<ArchiveQuery>,
+) -> Result<Response, StatusCode> {
+    let camera = camera_for(&state, Some(&id))?;
+    let vod = query.from.is_some() || query.to.is_some();
+    let (from, to) = if vod {
+        archive_range(&query, archive::MAX_VOD_SECONDS)?
+    } else {
+        let limit = archive::live_window_seconds();
+        let window = query.window.unwrap_or(limit).clamp(60, limit);
+        let now = chrono::Utc::now();
+        (now - chrono::Duration::seconds(window), now + chrono::Duration::minutes(1))
+    };
+    let mut segments = scan_archive(camera.archive_root, from, to).await?;
+    if !vod {
+        segments = archive::contiguous_tail(segments);
     }
+    if segments.is_empty() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let playlist = archive::render_playlist(&segments, "archive/", vod);
     let mut response = Response::new(Body::from(playlist));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -293,6 +334,194 @@ async fn read_playlist(path: &std::path::Path) -> Result<Response, StatusCode> {
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-cache, must-revalidate"),
     );
+    Ok(response)
+}
+
+/// One archive segment. Segments never change once written, so browsers
+/// may keep them while scrubbing back and forth.
+async fn archive_segment(
+    State(state): State<Arc<AppState>>,
+    Path((id, date, hour, file)): Path<(String, String, String, String)>,
+) -> Result<Response, StatusCode> {
+    let camera = camera_for(&state, Some(&id))?;
+    let path = archive::segment_file(&camera.archive_root, &date, &hour, &file)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let request = axum::http::Request::builder()
+        .uri("/segment.ts")
+        .body(Body::empty())
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let mut response = ServeFile::new(path)
+        .oneshot(request)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    if response.status().is_success() {
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("video/mp2t"),
+        );
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=86400, immutable"),
+        );
+    }
+    Ok(response.map(Body::new))
+}
+
+/// Recorded spans of a camera for the timeline.
+#[derive(Debug, Serialize)]
+struct CoverageResponse {
+    spans: Vec<archive::Span>,
+    /// Cat events that overlap the range, oldest first.
+    events: Vec<recording::CatEvent>,
+    /// Server time, so the page draws «now» with the Pi's clock.
+    now: chrono::DateTime<chrono::Utc>,
+    /// How far back the live playlist reaches, in seconds.
+    live_window_seconds: i64,
+}
+
+/// Continuous recording spans in `[from, to]` (the last 24 h by default).
+async fn archive_coverage(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(query): Query<ArchiveQuery>,
+) -> Result<Json<CoverageResponse>, StatusCode> {
+    let camera = camera_for(&state, Some(&id))?;
+    let now = chrono::Utc::now();
+    let (from, to) = if query.from.is_none() && query.to.is_none() {
+        (now - chrono::Duration::hours(24), now)
+    } else {
+        archive_range(&query, archive::MAX_COVERAGE_SECONDS)?
+    };
+    let segments = scan_archive(camera.archive_root, from, to).await?;
+    let event_root = camera.event_root;
+    let mut events = tokio::task::spawn_blocking(move || {
+        recording::list_retained_cat_events(&event_root, now, recording::retention_hours())
+    })
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "cat event catalogue task failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .map_err(|error| {
+        tracing::warn!(%error, "failed to list cat events");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    events.retain(|event| event.started_at <= to && event.ended_at.unwrap_or(now) >= from);
+    events.reverse();
+    Ok(Json(CoverageResponse {
+        spans: archive::coverage(&segments),
+        events,
+        now,
+        live_window_seconds: archive::live_window_seconds(),
+    }))
+}
+
+/// One line of an ffmpeg concat list read from a pipe: `file:` so the
+/// path is not taken relative to `pipe:`, quoted as the demuxer expects.
+fn concat_line(path: &std::path::Path) -> String {
+    format!(
+        "file 'file:{}'\n",
+        path.to_string_lossy().replace('\'', r"'\''")
+    )
+}
+
+/// Download `[from, to]` (at most 30 min) as one MP4, remuxed on the fly
+/// by ffmpeg without re-encoding.
+async fn archive_clip(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(query): Query<ArchiveQuery>,
+) -> Result<Response, StatusCode> {
+    let camera = camera_for(&state, Some(&id))?;
+    let (from, to) = archive_range(&query, archive::MAX_CLIP_SECONDS)?;
+    let root = std::path::absolute(&camera.archive_root).map_err(|error| {
+        tracing::warn!(%error, "archive root has no absolute path");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let segments = scan_archive(root.clone(), from, to).await?;
+    if segments.is_empty() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let list: String = segments
+        .iter()
+        .map(|segment| concat_line(&root.join(&segment.path)))
+        .collect();
+    let ffmpeg_bin = std::env::var("BMO_FFMPEG").unwrap_or_else(|_| "/usr/bin/ffmpeg".to_string());
+    let mut child = tokio::process::Command::new(&ffmpeg_bin)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            "pipe:0",
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-bsf:a",
+            "aac_adtstoasc",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            tracing::error!(%error, "failed to start the clip remuxer");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        tracing::error!("clip remuxer has no pipes");
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    tokio::spawn(async move {
+        if let Err(error) = stdin.write_all(list.as_bytes()).await {
+            tracing::warn!(%error, "failed to send the clip list to ffmpeg");
+        }
+    });
+    // The child rides along with the stream: a client that disconnects
+    // drops the body, which kills ffmpeg (`kill_on_drop`).
+    let body = futures::stream::unfold(Some((stdout, child)), |state| async move {
+        let (mut stdout, child) = state?;
+        let mut buffer = vec![0_u8; 64 * 1024];
+        match stdout.read(&mut buffer).await {
+            Ok(0) => None,
+            Ok(read) => {
+                buffer.truncate(read);
+                Some((Ok::<_, std::io::Error>(Bytes::from(buffer)), Some((stdout, child))))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "clip remuxer output failed");
+                Some((Err(error), None))
+            }
+        }
+    });
+    let name = from
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d_%H-%M-%S");
+    let disposition = HeaderValue::from_str(&format!(
+        "attachment; filename=\"bmo-{}-{name}.mp4\"",
+        camera.id
+    ))
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut response = Response::new(Body::from_stream(body));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_DISPOSITION, disposition);
     Ok(response)
 }
 
@@ -1022,12 +1251,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_segments_are_the_only_files_served() {
-        assert!(is_live_segment("segment-1794957285.ts"));
-        assert!(!is_live_segment("segment-.ts"));
-        assert!(!is_live_segment("segment-12.ts.tmp"));
-        assert!(!is_live_segment("../index.m3u8"));
-        assert!(!is_live_segment("segment-1/../../x.ts"));
+    fn concat_lines_quote_single_quotes() {
+        assert_eq!(
+            concat_line(std::path::Path::new("/d/it's/a.ts")),
+            "file 'file:/d/it'\\''s/a.ts'\n"
+        );
+    }
+
+    #[test]
+    fn archive_ranges_must_be_ordered_and_bounded() {
+        let query = |from, to| ArchiveQuery { from, to, window: None };
+        assert!(archive_range(&query(Some(100), Some(200)), 3600).is_ok());
+        assert!(archive_range(&query(Some(200), Some(100)), 3600).is_err());
+        assert!(archive_range(&query(Some(0), Some(3601)), 3600).is_err());
+        assert!(archive_range(&query(Some(100), None), 3600).is_err());
     }
 
     fn get_request(uri: &str) -> axum::http::Request<Body> {
@@ -1050,6 +1287,9 @@ mod tests {
             "/api/recordings?camera=garaje",
             "/api/cat-events?camera=garaje",
             "/api/cameras/garaje/live/index.m3u8",
+            "/api/cameras/garaje/archive.m3u8",
+            "/api/cameras/garaje/archive/coverage",
+            "/api/cameras/garaje/archive/2026-11-20/10/1-2-3-2000000.ts",
             "/api/cameras/garaje/camera.mjpeg",
             "/api/recordings/2026-11-18/00-00-00.mp4?camera=garaje",
         ] {

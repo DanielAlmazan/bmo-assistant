@@ -1,1 +1,148 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BMO · Directo</title><link rel="stylesheet" href="/theme.css"><style>.tv{padding:10px;background:var(--bmo-teal-strong);border-radius:24px;box-shadow:var(--bmo-shadow)}video{display:block;width:100%;background:#050807;border-radius:16px}.controls{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-top:1rem}.ptt{border:0;border-radius:999px;padding:1rem 1.4rem;background:var(--bmo-red);color:#fff;font-weight:700;font-size:1rem;touch-action:none;user-select:none;cursor:pointer}.ptt.recording{background:#b8322b;transform:scale(.98)}.ptt:disabled{opacity:.55;cursor:not-allowed}</style><script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20"></script><script src="/cameras.js"></script></head><body><main class="wide"><nav id="cams" class="cams" aria-label="Cámara" hidden></nav><div class="tv"><video id="live" controls autoplay muted playsinline></video></div><div class="controls"><button id="sound" type="button">Activar sonido</button><button id="go-live" type="button">Ir al directo</button><button id="ptt" class="ptt" type="button">🎙️ Mantén para hablar</button></div><p id="ptt-status" class="muted">El directo se silenciará mientras grabas.</p><p id="status" class="muted">Conectando al directo…</p></main><script>const video=document.querySelector('#live'),url=bmoCamera.livePlaylist(),status=document.querySelector('#status'),sound=document.querySelector('#sound'),goLive=document.querySelector('#go-live'),ptt=document.querySelector('#ptt'),pttStatus=document.querySelector('#ptt-status');let recorder=null,stream=null,chunks=[],pressed=false,wasMuted=true,limit=null;function seekToLive(){if(video.seekable.length)video.currentTime=Math.max(0,video.seekable.end(video.seekable.length-1)-1.5)}goLive.onclick=seekToLive;sound.onclick=()=>{video.muted=false;video.play().catch(()=>{});sound.textContent='Sonido activado'};async function startTalking(event){event.preventDefault();if(recorder||ptt.disabled)return;pressed=true;wasMuted=video.muted;video.muted=true;ptt.classList.add('recording');ptt.textContent='🔴 Hablando… suelta para enviar';pttStatus.textContent='Grabando; el directo está silenciado.';try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});const preferred=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(MediaRecorder.isTypeSupported);recorder=preferred?new MediaRecorder(stream,{mimeType:preferred}):new MediaRecorder(stream);chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=sendRecording;recorder.start(250);limit=setTimeout(stopTalking,20000);if(!pressed)stopTalking()}catch(error){resetTalking();pttStatus.textContent=window.isSecureContext?'No se pudo acceder al micrófono.':'El micrófono web requiere HTTPS.'}}function stopTalking(event){if(event)event.preventDefault();pressed=false;if(recorder&&recorder.state==='recording')recorder.stop();else if(!recorder)resetTalking()}function resetTalking(){clearTimeout(limit);limit=null;if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;recorder=null;video.muted=wasMuted;ptt.classList.remove('recording');ptt.disabled=false;ptt.textContent='🎙️ Mantén para hablar'}async function sendRecording(){const mime=recorder.mimeType||'audio/webm',blob=new Blob(chunks,{type:mime});ptt.disabled=true;pttStatus.textContent='Enviando a BMO…';resetTalking();ptt.disabled=true;try{const response=await fetch('/api/walkie-talkie',{method:'POST',headers:{'Content-Type':mime},body:blob});if(!response.ok)throw new Error();pttStatus.textContent='Mensaje reproducido por HDMI.'}catch(_){pttStatus.textContent='No se pudo reproducir el mensaje.'}finally{ptt.disabled=false}}ptt.addEventListener('pointerdown',startTalking);window.addEventListener('pointerup',stopTalking);window.addEventListener('pointercancel',stopTalking);ptt.addEventListener('contextmenu',event=>event.preventDefault());ptt.addEventListener('keydown',event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat)startTalking(event)});ptt.addEventListener('keyup',event=>{if(event.key===' '||event.key==='Enter')stopTalking(event)});if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=url;video.addEventListener('loadedmetadata',()=>{seekToLive()},{once:true});status.textContent='Directo con baja latencia.'}else if(window.Hls&&Hls.isSupported()){const hls=new Hls({lowLatencyMode:true,liveSyncDuration:1.5,liveMaxLatencyDuration:5,maxLiveSyncPlaybackRate:1.2,maxBufferLength:4,backBufferLength:30});hls.loadSource(url);hls.attachMedia(video);hls.on(Hls.Events.MANIFEST_PARSED,()=>{seekToLive();status.textContent='Directo con baja latencia.';video.play().catch(()=>{})});hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)status.textContent='No se pudo conectar al directo.'})}else{status.textContent='Este navegador no soporta HLS.';}bmoCamera.drawSwitcher();</script><script src="/nav.js" defer></script></body></html>
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BMO · Directo</title>
+  <link rel="stylesheet" href="/theme.css">
+  <style>
+    .tv{padding:10px;background:var(--bmo-teal-strong);border-radius:24px;box-shadow:var(--bmo-shadow)}
+    video{display:block;width:100%;background:#050807;border-radius:16px}
+    .dvr{display:flex;gap:.5rem;align-items:center;margin-top:.9rem}
+    .dvr input[type=range]{flex:1;min-width:0;accent-color:var(--bmo-teal);height:2rem}
+    .dvr-info{display:flex;justify-content:space-between;align-items:center;gap:.6rem;flex-wrap:wrap;margin-top:.3rem;font-variant-numeric:tabular-nums}
+    .live-badge{display:inline-flex;align-items:center;gap:.35rem;font-weight:600}
+    .live-badge::before{content:"";width:.6rem;height:.6rem;border-radius:50%;background:var(--bmo-muted)}
+    .live-badge.on::before{background:var(--bmo-red)}
+    .controls{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-top:1rem}
+    .ptt{border:0;border-radius:999px;padding:1rem 1.4rem;background:var(--bmo-red);color:#fff;font-weight:700;font-size:1rem;touch-action:none;user-select:none;cursor:pointer}
+    .ptt.recording{background:#b8322b;transform:scale(.98)}
+    .ptt:disabled{opacity:.55;cursor:not-allowed}
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20"></script>
+  <script src="/cameras.js"></script>
+</head>
+<body>
+<main class="wide">
+  <nav id="cams" class="cams" aria-label="Cámara" hidden></nav>
+  <div class="tv"><video id="live" controls autoplay muted playsinline></video></div>
+  <div class="dvr">
+    <button id="back" class="small" type="button" aria-label="Retroceder 30 segundos">−30 s</button>
+    <input id="seek" type="range" min="0" max="1" step="1" value="1" aria-label="Retroceder en el directo">
+    <button id="forward" class="small" type="button" aria-label="Avanzar 30 segundos">+30 s</button>
+  </div>
+  <div class="dvr-info">
+    <span id="position" class="live-badge">Conectando…</span>
+    <span><a id="review" class="button small" href="/review">Línea de tiempo</a> <button id="go-live" class="small" type="button">Ir al directo</button></span>
+  </div>
+  <div class="controls">
+    <button id="sound" type="button">Activar sonido</button>
+    <button id="ptt" class="ptt" type="button">🎙️ Mantén para hablar</button>
+  </div>
+  <p id="ptt-status" class="muted">El directo se silenciará mientras grabas.</p>
+  <p id="status" class="muted">Conectando al directo…</p>
+</main>
+<script>
+const video=document.querySelector('#live'),url=bmoCamera.livePlaylist(),status=document.querySelector('#status'),sound=document.querySelector('#sound'),ptt=document.querySelector('#ptt'),pttStatus=document.querySelector('#ptt-status');
+const seek=document.querySelector('#seek'),position=document.querySelector('#position');
+document.querySelector('#review').href='/review'+bmoCamera.query();
+
+// --- Live view with rewind ---------------------------------------------
+// The playlist is a sliding window over the archive (one hour by default),
+// so any browser can go back through it. Native controls only draw a seek
+// bar for live streams on some browsers (none on Android Chrome), hence our
+// own slider over `video.seekable`.
+const LIVE_LAG=5;            // seconds behind the newest segment we call «live»
+let hls=null,dragging=false,startAt=Number(new URLSearchParams(location.search).get('t'))||0;
+function windowRange(){
+  const s=video.seekable;
+  return s.length?{start:s.start(0),end:s.end(s.length-1)}:null;
+}
+function liveEdge(range){
+  const sync=hls&&Number.isFinite(hls.liveSyncPosition)?hls.liveSyncPosition:range.end-LIVE_LAG;
+  return Math.max(range.start,Math.min(sync,range.end));
+}
+// Wall-clock time of the frame on screen, when the player knows it.
+function playingDate(){
+  if(hls&&hls.playingDate)return hls.playingDate.getTime();
+  if(video.getStartDate){const start=video.getStartDate().getTime();if(Number.isFinite(start))return start+video.currentTime*1000}
+  const range=windowRange();
+  return range?Date.now()-(liveEdge(range)-video.currentTime+LIVE_LAG)*1000:Date.now();
+}
+const clock=ms=>new Date(ms).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+function behindText(seconds){
+  const s=Math.round(seconds),m=Math.floor(s/60);
+  return m?'−'+m+' min '+String(s%60).padStart(2,'0')+' s':'−'+s+' s';
+}
+function seekTo(time){
+  const range=windowRange();
+  if(range)video.currentTime=Math.max(range.start,Math.min(time,liveEdge(range)));
+  video.play().catch(()=>{});
+}
+function seekToLive(){const range=windowRange();if(range)seekTo(liveEdge(range))}
+function seekToDate(ms){seekTo(video.currentTime-(playingDate()-ms)/1000)}
+function render(){
+  const range=windowRange();
+  if(!range)return;
+  const edge=liveEdge(range);
+  seek.max=Math.max(1,Math.round(edge-range.start));
+  if(!dragging)seek.value=Math.round(video.currentTime-range.start);
+  const behind=edge-(dragging?range.start+Number(seek.value):video.currentTime);
+  const live=behind<3;
+  position.classList.toggle('on',live&&!video.paused);
+  position.textContent=live?'En directo':behindText(behind)+' · '+clock(dragging?Date.now()-(behind+LIVE_LAG)*1000:playingDate());
+}
+seek.addEventListener('input',()=>{dragging=true;render()});
+seek.addEventListener('change',()=>{const range=windowRange();dragging=false;if(range)seekTo(range.start+Number(seek.value))});
+document.querySelector('#back').onclick=()=>seekTo(video.currentTime-30);
+document.querySelector('#forward').onclick=()=>seekTo(video.currentTime+30);
+document.querySelector('#go-live').onclick=seekToLive;
+video.addEventListener('timeupdate',render);
+setInterval(render,1000);
+let started=false;
+function onReady(){
+  if(started)return;
+  started=true;
+  status.textContent='Puedes retroceder hasta una hora.';
+  if(startAt)video.addEventListener('playing',()=>seekToDate(startAt*1000),{once:true});
+  else seekToLive();
+  video.play().catch(()=>{});
+}
+sound.onclick=()=>{video.muted=false;video.play().catch(()=>{});sound.textContent='Sonido activado'};
+if(window.Hls&&Hls.isSupported()){
+  // No catch-up speed or max latency: either would drag a rewound view
+  // back to the live edge.
+  hls=new Hls({liveSyncDuration:LIVE_LAG,maxBufferLength:10,backBufferLength:90});
+  hls.loadSource(url);
+  hls.attachMedia(video);
+  hls.on(Hls.Events.LEVEL_LOADED,onReady);
+  hls.on(Hls.Events.ERROR,(_,data)=>{
+    if(!data.fatal)return;
+    if(data.type===Hls.ErrorTypes.NETWORK_ERROR){status.textContent='Reconectando con el directo…';setTimeout(()=>hls.startLoad(),3000)}
+    else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hls.recoverMediaError();
+    else status.textContent='No se pudo conectar al directo.';
+  });
+}else if(video.canPlayType('application/vnd.apple.mpegurl')){
+  video.src=url;
+  video.addEventListener('loadedmetadata',onReady,{once:true});
+}else{
+  status.textContent='Este navegador no soporta HLS.';
+}
+
+// --- Walkie-talkie -----------------------------------------------------
+let recorder=null,stream=null,chunks=[],pressed=false,wasMuted=true,limit=null;
+async function startTalking(event){event.preventDefault();if(recorder||ptt.disabled)return;pressed=true;wasMuted=video.muted;video.muted=true;ptt.classList.add('recording');ptt.textContent='🔴 Hablando… suelta para enviar';pttStatus.textContent='Grabando; el directo está silenciado.';try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});const preferred=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(MediaRecorder.isTypeSupported);recorder=preferred?new MediaRecorder(stream,{mimeType:preferred}):new MediaRecorder(stream);chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=sendRecording;recorder.start(250);limit=setTimeout(stopTalking,20000);if(!pressed)stopTalking()}catch(error){resetTalking();pttStatus.textContent=window.isSecureContext?'No se pudo acceder al micrófono.':'El micrófono web requiere HTTPS.'}}
+function stopTalking(event){if(event)event.preventDefault();pressed=false;if(recorder&&recorder.state==='recording')recorder.stop();else if(!recorder)resetTalking()}
+function resetTalking(){clearTimeout(limit);limit=null;if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;recorder=null;video.muted=wasMuted;ptt.classList.remove('recording');ptt.disabled=false;ptt.textContent='🎙️ Mantén para hablar'}
+async function sendRecording(){const mime=recorder.mimeType||'audio/webm',blob=new Blob(chunks,{type:mime});ptt.disabled=true;pttStatus.textContent='Enviando a BMO…';resetTalking();ptt.disabled=true;try{const response=await fetch('/api/walkie-talkie',{method:'POST',headers:{'Content-Type':mime},body:blob});if(!response.ok)throw new Error();pttStatus.textContent='Mensaje reproducido por HDMI.'}catch(_){pttStatus.textContent='No se pudo reproducir el mensaje.'}finally{ptt.disabled=false}}
+ptt.addEventListener('pointerdown',startTalking);
+window.addEventListener('pointerup',stopTalking);
+window.addEventListener('pointercancel',stopTalking);
+ptt.addEventListener('contextmenu',event=>event.preventDefault());
+ptt.addEventListener('keydown',event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat)startTalking(event)});
+ptt.addEventListener('keyup',event=>{if(event.key===' '||event.key==='Enter')stopTalking(event)});
+bmoCamera.drawSwitcher();
+</script>
+<script src="/nav.js" defer></script>
+</body>
+</html>

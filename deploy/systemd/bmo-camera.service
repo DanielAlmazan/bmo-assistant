@@ -1,4 +1,4 @@
-# Camera recorder: owns the CSI camera; HLS live view, hourly MP4s and the
+# Camera recorder: owns the CSI camera; rolling HLS archive (live, rewind, review) and the
 # UDP relay that vision reads (scripts/bmo_camera_recorder.sh).
 # Template: scripts/install-units.sh --with camera.
 # Per-house values go in .env, which wins over the defaults below:

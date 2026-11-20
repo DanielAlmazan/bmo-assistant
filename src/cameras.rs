@@ -40,9 +40,12 @@ pub struct Camera {
     pub id: String,
     /// Human-readable name shown to users.
     pub name: String,
-    /// Folder holding the live HLS playlist and its segments.
+    /// Folder of the recorder's own short HLS playlist, now only a heartbeat
+    /// (the live view is served from the archive).
     pub live_dir: PathBuf,
-    /// Root of the hourly MP4 archive (`<date>/<HH-MM-SS>.mp4`).
+    /// Root of the recording archive: HLS segments under `<date>/<HH>/`
+    /// (see [`crate::archive`]), plus MP4 blocks left by the old hourly
+    /// recorder until they expire.
     pub archive_root: PathBuf,
     /// Folder holding this camera's `cat-events.json`.
     pub event_root: PathBuf,
