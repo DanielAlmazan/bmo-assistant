@@ -57,7 +57,10 @@
     const viewport = window.visualViewport;
     const follow = () => {
       if (!viewport) return;
-      keyboard = window.innerHeight - viewport.height > 120 ? { top: viewport.offsetTop, height: viewport.height } : null;
+      const open = window.innerHeight - viewport.height > 120;
+      // The keyboard going down brings the face back.
+      if (keyboard && !open) expanded = false;
+      keyboard = open ? { top: viewport.offsetTop, height: viewport.height } : null;
     };
     viewport?.addEventListener('resize', follow);
     viewport?.addEventListener('scroll', follow);
@@ -84,6 +87,8 @@
 
   function send(message = text) {
     if (bmo.send(message) && message === text) text = '';
+    // Sending hides the keyboard, so the face shows while BMO answers.
+    input.blur();
   }
 </script>
 
