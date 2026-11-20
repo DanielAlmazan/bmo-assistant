@@ -27,6 +27,7 @@ node_modules/
 /data/comandos.json.tmp
 # Local backups of the catalogue and experiment configs
 /data/comandos.json.bak*
+/data/settings.json.bak*
 /data/config.*-test.toml
 # Local backups of .env (contain secrets)
 /data/.env.bak*
@@ -38,6 +39,8 @@ node_modules/
 /data/recording-benchmark/
 /data/recordings/
 /data/recordings_yi/
+# Local audio clips
+/data/audio/
 # HA Supervised deprecated per TODO
 /data/homeassistant/
 # eWeLink cloud API closed per TODO
