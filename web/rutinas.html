@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BMO · Rutinas</title>
   <link rel="stylesheet" href="/theme.css">
+  <script src="/theme.js"></script>
   <style>
     main { margin-top: .6rem; }
     /* Screen header: left action, centred title, right action (Alexa style). */
@@ -16,7 +17,7 @@
     .link:disabled { color: var(--bmo-muted); text-decoration: none; }
     .iconbtn { background: none; border: 0; padding: .35rem; color: var(--bmo-text); border-radius: 10px; }
     .iconbtn svg { width: 24px; height: 24px; }
-    .fab { width: 2.7rem; height: 2.7rem; padding: 0; justify-content: center; background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; }
+    .fab { width: 2.7rem; height: 2.7rem; padding: 0; justify-content: center; background: var(--bmo-primary); border-color: var(--bmo-primary); color: var(--bmo-on-primary); }
     .fab svg { width: 24px; height: 24px; }
 
     /* Rows */
@@ -56,7 +57,7 @@
     .search input { flex: 1; border-radius: 999px; padding: .6rem .9rem; }
     .search .iconbtn[aria-pressed="true"] { color: var(--bmo-teal); background: var(--bmo-surface-2); }
     .filters { display: flex; flex-wrap: wrap; gap: .4rem; margin: .3rem 0 .8rem; }
-    .filters button[aria-pressed="true"] { background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; }
+    .filters button[aria-pressed="true"] { background: var(--bmo-primary); border-color: var(--bmo-primary); color: var(--bmo-on-primary); }
     .filters select { border-radius: 999px; }
     .count { color: var(--bmo-muted); font-size: .85rem; margin: .2rem .2rem .4rem; }
 
@@ -100,7 +101,7 @@
     .t-pi { --c: var(--bmo-red); } .t-source { --c: var(--bmo-blue); }
     /* "Escucha a BMO desde" and its bottom sheet (Alexa style). */
     .speak-on .row-btn { border: 0; }
-    .pill { background: var(--bmo-teal-strong); color: #fff; padding: .5rem .85rem; border-radius: 10px; font-weight: 600; }
+    .pill { background: var(--bmo-container); color: var(--bmo-on-container); padding: .5rem .85rem; border-radius: 10px; font-weight: 600; }
     .sheet-back { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-end; background: rgba(0, 0, 0, .55); }
     .sheet { width: min(100%, 760px); margin: 0 auto; background: var(--bmo-surface); border-radius: 18px 18px 0 0; padding: .3rem 0 1.4rem; }
     .sheet-head { display: flex; justify-content: space-between; align-items: center; padding: .8rem 1rem .4rem; }

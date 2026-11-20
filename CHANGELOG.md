@@ -1,5 +1,24 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-20 — Web redesign, part 1: theme, navigation, BMO page
+
+- New look for every page (`web/theme.css`): colours seeded from BMO's
+  body teal `#5FC4AE`, his console buttons as category accents (yellow
+  lights, blue plugs and routines, red cameras and danger, green chat),
+  light and dark themes that follow the system, Inter for text and Nunito
+  for titles (served from `web/fonts`, SIL OFL). Buttons, inputs, switches,
+  chips and a segmented control were restyled with 44 px touch targets.
+- `web/theme.js` applies the «Tema» choice (Sistema / Claro / Oscuro, new
+  in `/ajustes`, stored per device) before the page paints.
+- `web/nav.js` replaces the side drawer with a five-tab bottom bar (BMO,
+  Casa, Rutinas, Cámaras, Ajustes; a left rail from 900 px wide). The
+  camera pages share the Cámaras tab and get a Directo / Grabaciones /
+  Avisos switch.
+- `/` is now the BMO page: the face inside BMO's screen, subtitles under
+  it, a state pill, the chat as a sheet with bubbles («✓» reads «Hecho»)
+  and suggestions, and a «Suena aquí / Suena en BMO» toggle remembered per
+  device (`?audio=` still wins).
+
 ## 2026-11-20 — Matter devices, shared with Alexa
 
 - New Matter backend (`src/domotics/matter.rs`): BMO is a client of a local

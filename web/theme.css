@@ -1,53 +1,147 @@
 /*
- * Shared look of every BMO page (except the face itself).
+ * Shared look of every BMO page.
  *
- * A light nod to BMO from Adventure Time, not a costume: the teal of
- * his body for surfaces, the pale green of his screen for highlighted
- * panels, and his button colours (yellow, red, blue, green) as accents.
- * Rounded corners and a rounded system font; no cartoon fonts.
+ * Seed colour: the teal of BMO's body (Adventure Time), #5FC4AE, with a
+ * tonal ramp derived from it. His console buttons are the accents and
+ * each one marks a category, never decoration: yellow = lights, blue =
+ * plugs and routines, red = cameras and danger, green = chat and
+ * confirmation. The pale green of his screen is for summaries.
+ * Display type is Nunito (rounded, a nod to BMO), body type Inter; both
+ * are served from web/fonts (SIL OFL 1.1, licences beside them).
  *
- * Dark is the default (the pages are used at night next to a camera);
- * a light theme follows the system setting.
+ * The theme follows the system. `data-theme="light|dark"` on <html>
+ * (set by /theme.js from the «Tema» setting) overrides it.
+ * Design reference: the «BMO Hogar» canvas.
  */
-:root {
-  color-scheme: dark;
-  --bmo-bg: #0e1a19;
-  --bmo-surface: #142725;
-  --bmo-surface-2: #1b3431;
-  --bmo-line: #2b4c47;
-  --bmo-text: #e6f3ef;
-  --bmo-muted: #9fc0b7;
-  --bmo-teal: #5fc4ae;        /* body */
-  --bmo-teal-strong: #2f9c86;
-  --bmo-screen: #c9e4c3;      /* screen */
-  --bmo-screen-ink: #17302a;
-  --bmo-yellow: #f2c94c;      /* D-pad */
-  --bmo-red: #e8645a;         /* big round button */
-  --bmo-blue: #5aa6e0;        /* triangle */
-  --bmo-green: #7ccf72;       /* small round button */
-  --bmo-danger-bg: #3a1c1e;
-  --bmo-warn-bg: #3a2f14;
-  --bmo-radius: 18px;
-  --bmo-radius-sm: 10px;
-  --bmo-shadow: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 8px 24px rgba(0, 0, 0, .25);
-  --bmo-font: ui-rounded, "SF Pro Rounded", "Nunito", "Varela Round", system-ui, -apple-system, "Segoe UI", sans-serif;
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/inter-latin.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Nunito";
+  font-style: normal;
+  font-weight: 700 800;
+  font-display: swap;
+  src: url("/fonts/nunito-latin.woff2") format("woff2");
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --bmo-bg: #e7f3ef;
-    --bmo-surface: #ffffff;
-    --bmo-surface-2: #f1f8f5;
-    --bmo-line: #c5ddd5;
-    --bmo-text: #15302a;
-    --bmo-muted: #4f6f66;
-    --bmo-teal: #2f9c86;
-    --bmo-teal-strong: #23806d;
-    --bmo-danger-bg: #fde8e6;
-    --bmo-warn-bg: #fdf3d6;
-    --bmo-shadow: 0 6px 18px rgba(20, 60, 50, .08);
+:root {
+  color-scheme: light;
+  /* Light theme */
+  --bmo-bg: #f3f8f6;
+  --bmo-surface: #ffffff;
+  --bmo-surface-2: #e7f1ed;
+  --bmo-line: #d2e3dc;
+  --bmo-line-strong: #7e9a93;
+  --bmo-text: #10241f;
+  --bmo-muted: #4c6862;
+  --bmo-primary: #1e7a68;
+  --bmo-on-primary: #ffffff;
+  --bmo-container: #cfefe5;
+  --bmo-on-container: #0a3a30;
+  --bmo-screen: #d3ebcb;
+  --bmo-screen-ink: #16352b;
+  --bmo-body: #5fc4ae;
+  --bmo-body-deep: #3fa893;
+  --bmo-body-ink: #04211b;
+  --bmo-danger: #b3261e;
+  --bmo-danger-bg: #fbe7e5;
+  --bmo-warn-ink: #5c4300;
+  --bmo-warn-bg: #fdf1cf;
+  --bmo-ok-ink: #1f5a1d;
+  --bmo-ok-bg: #ddf2d6;
+  /* Category containers: background, text, icon */
+  --bmo-yellow-bg: #fcefc4; --bmo-yellow-ink: #3d2e00; --bmo-yellow-icon: #7a5a00;
+  --bmo-blue-bg: #dcebfa; --bmo-blue-ink: #0f3557; --bmo-blue-icon: #1f5f99;
+  --bmo-red-bg: #fbe1de; --bmo-red-ink: #5c1611; --bmo-red-icon: #a63a30;
+  --bmo-green-bg: #ddf2d6; --bmo-green-ink: #173d15; --bmo-green-icon: #2f6b2a;
+  --bmo-shadow: 0 1px 2px rgba(16, 36, 31, .06), 0 4px 14px rgba(16, 36, 31, .06);
+  --bmo-shadow-sm: 0 1px 2px rgba(16, 36, 31, .08), 0 2px 8px rgba(16, 36, 31, .06);
+
+  /* The console buttons themselves (marks, dots, photos' badges) */
+  --bmo-yellow: #f2c94c;
+  --bmo-red: #e5574c;
+  --bmo-blue: #3b8fd0;
+  --bmo-green: #5db65a;
+
+  /* Old names kept for pages not redesigned yet */
+  --bmo-teal: var(--bmo-primary);
+  --bmo-teal-strong: var(--bmo-primary);
+
+  --bmo-radius: 20px;
+  --bmo-radius-sm: 14px;
+  --bmo-font: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --bmo-font-display: "Nunito", ui-rounded, "SF Pro Rounded", var(--bmo-font);
+  --bmo-tabbar-h: 72px;
+}
+
+/* Dark theme: when the system asks for it (unless forced light), or forced. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bmo-bg: #0b1513;
+    --bmo-surface: #12201d;
+    --bmo-surface-2: #192b27;
+    --bmo-line: #263d37;
+    --bmo-line-strong: #5e7b74;
+    --bmo-text: #e2f0eb;
+    --bmo-muted: #9bb7af;
+    --bmo-primary: #6ed2bb;
+    --bmo-on-primary: #00382e;
+    --bmo-container: #1c463c;
+    --bmo-on-container: #bfefe2;
+    --bmo-screen: #1d3a30;
+    --bmo-screen-ink: #d3ebcb;
+    --bmo-body: #2c7f6e;
+    --bmo-body-deep: #1e6153;
+    --bmo-body-ink: #e9f8f3;
+    --bmo-danger: #ffb4ab;
+    --bmo-danger-bg: #3b1a18;
+    --bmo-warn-ink: #f7e3a1;
+    --bmo-warn-bg: #3a2f12;
+    --bmo-ok-ink: #9ad98f;
+    --bmo-ok-bg: #1c3519;
+    --bmo-yellow-bg: #3a3012; --bmo-yellow-ink: #f7e3a1; --bmo-yellow-icon: #f2c94c;
+    --bmo-blue-bg: #16324a; --bmo-blue-ink: #cfe4f8; --bmo-blue-icon: #8cc4f0;
+    --bmo-red-bg: #3b1d1a; --bmo-red-ink: #fbd5d0; --bmo-red-icon: #f4a097;
+    --bmo-green-bg: #1c3519; --bmo-green-ink: #d3f0cc; --bmo-green-icon: #9ad98f;
+    --bmo-shadow: none;
+    --bmo-shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
   }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bmo-bg: #0b1513;
+  --bmo-surface: #12201d;
+  --bmo-surface-2: #192b27;
+  --bmo-line: #263d37;
+  --bmo-line-strong: #5e7b74;
+  --bmo-text: #e2f0eb;
+  --bmo-muted: #9bb7af;
+  --bmo-primary: #6ed2bb;
+  --bmo-on-primary: #00382e;
+  --bmo-container: #1c463c;
+  --bmo-on-container: #bfefe2;
+  --bmo-screen: #1d3a30;
+  --bmo-screen-ink: #d3ebcb;
+  --bmo-body: #2c7f6e;
+  --bmo-body-deep: #1e6153;
+  --bmo-body-ink: #e9f8f3;
+  --bmo-danger: #ffb4ab;
+  --bmo-danger-bg: #3b1a18;
+  --bmo-warn-ink: #f7e3a1;
+  --bmo-warn-bg: #3a2f12;
+  --bmo-ok-ink: #9ad98f;
+  --bmo-ok-bg: #1c3519;
+  --bmo-yellow-bg: #3a3012; --bmo-yellow-ink: #f7e3a1; --bmo-yellow-icon: #f2c94c;
+  --bmo-blue-bg: #16324a; --bmo-blue-ink: #cfe4f8; --bmo-blue-icon: #8cc4f0;
+  --bmo-red-bg: #3b1d1a; --bmo-red-ink: #fbd5d0; --bmo-red-icon: #f4a097;
+  --bmo-green-bg: #1c3519; --bmo-green-ink: #d3f0cc; --bmo-green-icon: #9ad98f;
+  --bmo-shadow: none;
+  --bmo-shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
 }
 
 * { box-sizing: border-box; }
@@ -59,27 +153,30 @@ body {
   min-height: 100vh;
   background: var(--bmo-bg);
   color: var(--bmo-text);
-  font: 16px/1.45 var(--bmo-font);
+  font: 16px/1.5 var(--bmo-font);
+  -webkit-font-smoothing: antialiased;
 }
 
 main {
   width: min(100% - 32px, 760px);
-  margin: 1.5rem auto 3rem;
+  margin: 1.25rem auto 2.5rem;
 }
 main.wide { width: min(100% - 32px, 1080px); }
 
-h1 { font-size: 1.6rem; margin: .4rem 0 .3rem; letter-spacing: -.01em; }
-h2 { font-size: 1.08rem; margin: 0 0 .7rem; }
-h3 { font-size: 1rem; margin: 0 0 .4rem; }
+h1 { font: 800 2rem/1.15 var(--bmo-font-display); margin: .5rem 0 .4rem; letter-spacing: -.01em; }
+h2 { font: 800 1.25rem/1.3 var(--bmo-font-display); margin: 0 0 .7rem; }
+h3 { font-size: 1rem; font-weight: 600; margin: 0 0 .4rem; }
 p { margin: .4rem 0; }
-a { color: var(--bmo-teal); }
+a { color: var(--bmo-primary); }
 code { font-size: .9em; background: var(--bmo-surface-2); padding: .05em .35em; border-radius: 6px; }
 
 .lead { color: var(--bmo-muted); margin-bottom: 1.2rem; }
 .muted { color: var(--bmo-muted); }
-.hint { display: block; color: var(--bmo-muted); font-size: .85rem; margin-top: .15rem; }
+.hint { display: block; color: var(--bmo-muted); font-size: .875rem; margin-top: .2rem; }
+/* Small caps label above a group ("ORIGEN", "VOZ") */
+.eyebrow { font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--bmo-primary); margin: 0 0 .5rem .25rem; }
 
-/* Cards: BMO's body. */
+/* Cards */
 .card, main > section {
   background: var(--bmo-surface);
   border: 1px solid var(--bmo-line);
@@ -89,105 +186,129 @@ code { font-size: .9em; background: var(--bmo-surface-2); padding: .05em .35em; 
   box-shadow: var(--bmo-shadow);
 }
 
-/* A panel in BMO's screen colour, for the thing that matters most on a page. */
+/* A panel in BMO's screen colour, for the summary of a page. */
 .screen {
   background: var(--bmo-screen);
   color: var(--bmo-screen-ink);
-  border-radius: var(--bmo-radius);
-  padding: 1rem 1.1rem;
-  box-shadow: 0 0 0 4px var(--bmo-teal-strong) inset;
+  border: 0;
+  border-radius: 24px;
+  padding: 1rem 1.2rem;
+  box-shadow: none;
 }
-.screen .muted, .screen .hint { color: #46675d; }
+.screen .muted, .screen .hint { color: inherit; opacity: .85; }
 
 /* Section titles carry a small dot in one of BMO's button colours. */
 .dot::before {
   content: "";
   display: inline-block;
-  width: .62em;
-  height: .62em;
+  width: .55em;
+  height: .55em;
   margin-right: .5em;
   border-radius: 50%;
-  background: var(--dot, var(--bmo-teal));
-  vertical-align: .05em;
+  background: var(--dot, var(--bmo-body));
+  vertical-align: .1em;
 }
 .dot-yellow { --dot: var(--bmo-yellow); }
 .dot-red { --dot: var(--bmo-red); }
 .dot-blue { --dot: var(--bmo-blue); }
 .dot-green { --dot: var(--bmo-green); }
 
-/* Controls */
+/* Buttons: pill, 44 px touch target. */
 button, .button {
-  font: inherit;
+  font: 600 .95rem/1 var(--bmo-font);
   color: var(--bmo-text);
-  background: var(--bmo-surface-2);
-  border: 1px solid var(--bmo-line);
+  background: transparent;
+  border: 1px solid var(--bmo-line-strong);
   border-radius: 999px;
-  padding: .5rem .95rem;
+  min-height: 44px;
+  padding: 0 1.1rem;
   cursor: pointer;
   text-decoration: none;
   display: inline-flex;
   align-items: center;
-  gap: .4rem;
+  justify-content: center;
+  gap: .45rem;
   transition: background .15s, border-color .15s, transform .08s;
 }
-button:hover, .button:hover { border-color: var(--bmo-teal); }
+button:hover, .button:hover { background: var(--bmo-surface-2); }
 button:active, .button:active { transform: scale(.98); }
 button:disabled { opacity: .45; cursor: default; transform: none; }
-button.primary { background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; font-weight: 600; }
-button.danger { color: var(--bmo-red); }
-button.small, .button.small { padding: .3rem .7rem; font-size: .9rem; }
-:focus-visible { outline: 2px solid var(--bmo-teal); outline-offset: 2px; }
+button.primary, .button.primary { background: var(--bmo-primary); border-color: var(--bmo-primary); color: var(--bmo-on-primary); }
+button.primary:hover, .button.primary:hover { filter: brightness(1.06); }
+button.tonal, .button.tonal { background: var(--bmo-container); border-color: transparent; color: var(--bmo-on-container); }
+button.danger, .button.danger { color: var(--bmo-danger); border-color: transparent; }
+button.danger:hover { background: var(--bmo-danger-bg); }
+button.small, .button.small { min-height: 36px; padding: 0 .8rem; font-size: .875rem; }
+button.icon, .button.icon { width: 44px; padding: 0; border-color: transparent; }
+button svg, .button svg { width: 20px; height: 20px; flex: none; }
+:focus-visible { outline: 2px solid var(--bmo-primary); outline-offset: 2px; }
+
+/* Segmented control: <div class="segmented" role="radiogroup"><button aria-checked="true">… */
+.segmented { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; padding: 4px; background: var(--bmo-surface-2); border-radius: 14px; }
+.segmented > button, .segmented > .button { min-height: 40px; border: 0; border-radius: 10px; background: transparent; color: var(--bmo-muted); font-weight: 500; padding: 0 .5rem; }
+.segmented > [aria-checked="true"], .segmented > [aria-pressed="true"], .segmented > [aria-current="page"] { background: var(--bmo-surface); color: var(--bmo-text); font-weight: 600; box-shadow: var(--bmo-shadow-sm); }
 
 /* Camera switcher (/live, /review), shown only with a second camera */
-.cams { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .8rem; }
-.cams .button[aria-current="page"] { background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; font-weight: 600; }
+.cams { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; margin: 0 0 .8rem; background: var(--bmo-surface-2); border-radius: 14px; }
+.cams .button { flex: 1; border: 0; border-radius: 10px; color: var(--bmo-muted); font-weight: 500; }
+.cams .button[aria-current="page"] { background: var(--bmo-surface); color: var(--bmo-text); font-weight: 600; box-shadow: var(--bmo-shadow-sm); }
 
-input[type=text], input[type=time], input[type=search], select, textarea {
-  font: inherit;
+input[type=text], input[type=time], input[type=search], input[type=number], select, textarea {
+  font: 400 1rem var(--bmo-font);
   color: var(--bmo-text);
-  background: var(--bmo-surface-2);
-  border: 1px solid var(--bmo-line);
+  background: var(--bmo-surface);
+  border: 1px solid var(--bmo-line-strong);
   border-radius: var(--bmo-radius-sm);
-  padding: .45rem .6rem;
+  min-height: 48px;
+  padding: .55rem .9rem;
   min-width: 0;
 }
 textarea { width: 100%; resize: vertical; }
-input:focus, select:focus, textarea:focus { border-color: var(--bmo-teal); outline: none; }
+input:focus, select:focus, textarea:focus { border-color: var(--bmo-primary); box-shadow: 0 0 0 1px var(--bmo-primary); outline: none; }
 input:disabled, select:disabled { opacity: .45; }
+input[type=range] { accent-color: var(--bmo-primary); }
+input[type=radio], input[type=checkbox] { accent-color: var(--bmo-primary); width: 20px; height: 20px; }
 
 /* Toggle switch: <span class="switch"><input type="checkbox"><span></span></span> */
-.switch { position: relative; width: 3.1rem; height: 1.75rem; flex: none; }
+.switch { position: relative; width: 52px; height: 32px; flex: none; }
 .switch input { opacity: 0; width: 100%; height: 100%; margin: 0; position: absolute; cursor: pointer; z-index: 1; }
-.switch span { position: absolute; inset: 0; background: var(--bmo-line); border-radius: 999px; transition: background .15s; }
-.switch span::after { content: ""; position: absolute; width: 1.35rem; height: 1.35rem; left: .2rem; top: .2rem; background: #fff; border-radius: 50%; transition: transform .15s; }
-.switch input:checked + span { background: var(--bmo-teal-strong); }
-.switch input:checked + span::after { transform: translateX(1.35rem); }
-.switch input:focus-visible + span { outline: 2px solid var(--bmo-teal); outline-offset: 2px; }
+.switch span { position: absolute; inset: 0; background: var(--bmo-surface-2); border: 2px solid var(--bmo-line-strong); border-radius: 999px; transition: background .15s, border-color .15s; }
+.switch span::after { content: ""; position: absolute; width: 16px; height: 16px; left: 6px; top: 6px; background: var(--bmo-line-strong); border-radius: 50%; transition: transform .15s, width .15s, height .15s, top .15s, left .15s, background .15s; }
+.switch input:checked + span { background: var(--bmo-primary); border-color: var(--bmo-primary); }
+.switch input:checked + span::after { width: 24px; height: 24px; top: 2px; left: 2px; transform: translateX(20px); background: var(--bmo-on-primary); }
+.switch input:focus-visible + span { outline: 2px solid var(--bmo-primary); outline-offset: 2px; }
 
 /* Rows of label + control */
-.row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem 0; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .7rem 0; min-height: 44px; }
 .row + .row { border-top: 1px solid var(--bmo-line); }
 .row > label { flex: 1; }
 
-/* Chips: aliases, phrases */
-.chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+/* Chips: aliases, phrases, filters */
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; }
 .chip {
   display: inline-flex; align-items: center; gap: .3rem;
-  background: var(--bmo-surface-2); border: 1px solid var(--bmo-line);
-  border-radius: 999px; padding: .15rem .6rem; font-size: .88rem;
+  background: var(--bmo-surface-2); border: 0;
+  border-radius: 10px; padding: .3rem .7rem; font-size: .875rem; font-weight: 500;
 }
-.chip.kind-light { border-color: var(--bmo-yellow); }
-.chip.kind-switch { border-color: var(--bmo-blue); }
-.chip.kind-plug { border-color: var(--bmo-green); }
-.chip.kind-other { border-color: var(--bmo-muted); }
-.chip.wifi { border-style: dashed; }
+.chip.kind-light { background: var(--bmo-yellow-bg); color: var(--bmo-yellow-ink); }
+.chip.kind-switch { background: var(--bmo-yellow-bg); color: var(--bmo-yellow-ink); }
+.chip.kind-plug { background: var(--bmo-blue-bg); color: var(--bmo-blue-ink); }
+.chip.kind-other { background: var(--bmo-surface-2); }
+.chip.wifi { outline: 1px dashed var(--bmo-line-strong); }
 
-.notice { border-radius: var(--bmo-radius-sm); padding: .7rem .9rem; }
-.notice.warn { background: var(--bmo-warn-bg); border: 1px solid var(--bmo-yellow); }
-.notice.error { background: var(--bmo-danger-bg); border: 1px solid var(--bmo-red); }
+.badge { display: inline-flex; align-items: center; gap: .3rem; border-radius: 8px; padding: .1rem .5rem; font-size: .75rem; font-weight: 600; background: var(--bmo-surface-2); color: var(--bmo-muted); }
+.badge.on { background: var(--bmo-container); color: var(--bmo-on-container); }
+
+.notice { border-radius: 16px; padding: .8rem 1rem; }
+.notice.warn { background: var(--bmo-warn-bg); color: var(--bmo-warn-ink); }
+.notice.error { background: var(--bmo-danger-bg); color: var(--bmo-danger); }
+.notice.ok { background: var(--bmo-ok-bg); color: var(--bmo-ok-ink); }
 
 .status { min-height: 1.4em; color: var(--bmo-muted); }
-.status.error { color: var(--bmo-red); }
+.status.error { color: var(--bmo-danger); }
+
+/* Visually hidden, still read by screen readers */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }

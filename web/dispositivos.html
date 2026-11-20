@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BMO · Dispositivos</title>
   <link rel="stylesheet" href="/theme.css">
+  <script src="/theme.js"></script>
   <style>
     .item + .item { border-top: 1px solid var(--bmo-line); }
     .item > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; padding: .75rem 1.6rem .75rem 0; position: relative; }
@@ -21,7 +22,7 @@
     .members { display: flex; flex-wrap: wrap; gap: .35rem .9rem; }
     .members label { display: inline-flex; align-items: center; gap: .35rem; font-size: .94rem; }
     .badge { font-size: .75rem; padding: .1rem .5rem; border-radius: 999px; background: var(--bmo-surface-2); border: 1px solid var(--bmo-line); color: var(--bmo-muted); }
-    .badge.on { background: var(--bmo-teal-strong); border-color: var(--bmo-teal-strong); color: #fff; }
+    .badge.on { background: var(--bmo-primary); border-color: var(--bmo-primary); color: var(--bmo-on-primary); }
     .switch-row { margin: 0 0 .7rem; }
     button.switch { min-width: 8rem; font-weight: 600; }
     .badge.wifi { border-style: dashed; color: var(--bmo-blue); border-color: var(--bmo-blue); }
@@ -31,7 +32,7 @@
     #try-result:empty { display: none; }
     #try-result ol { margin: .3rem 0; padding-left: 1.3rem; }
     .screen input[type=text] { background: #eef8eb; color: var(--bmo-screen-ink); border-color: #8fbf9f; }
-    .screen button { background: var(--bmo-teal-strong); color: #fff; border-color: var(--bmo-teal-strong); }
+    .screen button { background: var(--bmo-primary); color: var(--bmo-on-primary); border-color: var(--bmo-primary); }
     .empty { color: var(--bmo-muted); font-style: italic; }
     #status { position: sticky; bottom: 0; padding: .5rem 0; background: var(--bmo-bg); }
   </style>

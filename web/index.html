@@ -2,39 +2,85 @@
 <html lang="es">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>BMO</title>
+    <link rel="stylesheet" href="/theme.css">
+    <script src="/theme.js"></script>
     <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        html, body { width: 100%; height: 100%; overflow: hidden; background: #C9E4C3; }
-        #face { display: block; width: 100%; height: 100%; background: #C9E4C3; }
-        #chat-ui { display: none; position: fixed; bottom: 0; left: 0; right: 0; }
-        body.chat-open #chat-ui { display: block; }
-        #chat-bar { display: flex; gap: 8px; padding: 12px; background: rgba(0,0,0,0.6); }
-        #chat-input { flex: 1; padding: 10px; border: 2px solid #4a6a4a; border-radius: 8px; background: #1a1a1a; color: #4ADE80; font-family: monospace; font-size: 16px; outline: none; }
-        #chat-input:focus { border-color: #40E0D0; }
-        #chat-send { padding: 10px 20px; background: #2D6A2D; border: 2px solid #4ADE80; border-radius: 8px; color: #4ADE80; font-family: monospace; font-size: 16px; }
-        #chat-send:disabled { opacity: .55; cursor: wait; }
-        #chat-status { padding: 0 12px 8px; background: rgba(0,0,0,0.6); color: #c9d1d9; font: 12px monospace; }
-        #chat-log { padding: 8px 12px; max-height: 25vh; overflow-y: auto; background: rgba(0,0,0,0.5); font-family: monospace; font-size: 14px; color: #c9d1d9; }
-        .user::before { content: 'Tú: '; color: #60A5FA; }
-        .bmo::before { content: 'BMO: '; color: #4ADE80; }
-        .user, .bmo { margin-bottom: 4px; }
+        /* The BMO page, as in the «BMO Hogar» design: BMO's body colour
+           around his screen (the live face), the subtitle under it, and
+           the conversation as a sheet below. Side by side from 900 px. */
+        html, body { height: 100%; }
+        body { background: var(--bmo-body); overflow: hidden; }
+        .bmo-page { height: calc(100dvh - var(--bmo-tabbar-h) - env(safe-area-inset-bottom)); display: flex; flex-direction: column; }
+        .face-area { padding: max(12px, env(safe-area-inset-top)) 20px 16px; display: flex; flex-direction: column; align-items: center; gap: 12px; flex: none; }
+        .face-top { align-self: stretch; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+        .pill-status { min-height: 32px; padding: 0 12px; border-radius: 16px; background: var(--bmo-body-deep); color: var(--bmo-body-ink); font-size: .8125rem; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; }
+        .pill-status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--state-dot, #7e9a93); }
+        .audio-target { min-height: 36px; border: 0; background: var(--bmo-body-deep); color: var(--bmo-body-ink); font-size: .8125rem; padding: 0 12px; }
+        .audio-target:hover { background: var(--bmo-body-deep); filter: brightness(1.08); }
+        .face-screen { width: min(100%, 720px, calc((38dvh) * 16 / 9)); aspect-ratio: 16 / 9; border-radius: 28px; background: #C9E4C3; box-shadow: inset 0 0 0 6px var(--bmo-body-deep); padding: 6px; overflow: hidden; }
+        #face { display: block; width: 100%; height: 100%; border-radius: 22px; }
+        body #bmo-subtitle { position: static; min-height: 1.4em; max-width: min(100%, 640px); margin: 0 auto; padding: 0; background: none; color: var(--bmo-body-ink); font: 700 1.125rem/1.35 var(--bmo-font-display); text-align: center; opacity: 1; }
+        body #bmo-subtitle:not(.on) { visibility: hidden; }
+        body #bmo-subtitle.heard { color: var(--bmo-body-ink); opacity: .85; }
+        .sheet { flex: 1; min-height: 0; background: var(--bmo-bg); border-radius: 28px 28px 0 0; display: flex; flex-direction: column; padding: 10px 16px 12px; gap: 10px; }
+        .sheet::before { content: ""; align-self: center; width: 40px; height: 4px; border-radius: 2px; background: var(--bmo-line); flex: none; }
+        #chat-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 0; overscroll-behavior: contain; }
+        .msg { max-width: 82%; padding: 10px 14px; font-size: 1rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .msg.user { align-self: flex-end; background: var(--bmo-primary); color: var(--bmo-on-primary); border-radius: 20px 20px 6px 20px; }
+        .msg.bmo { align-self: flex-start; background: var(--bmo-surface); color: var(--bmo-text); border-radius: 20px 20px 20px 6px; box-shadow: var(--bmo-shadow); }
+        .msg.done { display: inline-flex; align-items: center; gap: 8px; }
+        .msg.done .check { width: 22px; height: 22px; border-radius: 50%; background: var(--bmo-ok-bg); color: var(--bmo-ok-ink); display: grid; place-items: center; flex: none; }
+        .msg.done .check svg { width: 14px; height: 14px; }
+        .empty-chat { margin: auto; text-align: center; color: var(--bmo-muted); font-size: .9375rem; max-width: 280px; }
+        .suggestions { display: flex; gap: 8px; overflow-x: auto; flex: none; scrollbar-width: none; }
+        .suggestions button { flex: none; min-height: 36px; border-radius: 18px; border: 1px solid var(--bmo-line); background: var(--bmo-surface); font-weight: 500; font-size: .875rem; }
+        #chat-bar { display: flex; gap: 8px; align-items: center; flex: none; }
+        #chat-input { flex: 1; min-height: 52px; border-radius: 26px; padding: 0 20px; }
+        #chat-send { width: 52px; min-height: 52px; padding: 0; border: 0; background: var(--bmo-primary); color: var(--bmo-on-primary); flex: none; }
+        #chat-send svg { width: 22px; height: 22px; }
+        #chat-status { font-size: .8125rem; color: var(--bmo-muted); min-height: 1.2em; padding: 0 8px; flex: none; }
+        #chat-status:empty { display: none; }
+        @media (min-width: 900px) {
+            .bmo-page { height: 100dvh; flex-direction: row; }
+            .face-area { flex: 1.3; justify-content: center; padding: 32px; }
+            .face-screen { width: min(100%, 860px); }
+            .sheet { flex: 1; max-width: 520px; border-radius: 28px 0 0 28px; padding: 20px; }
+            .sheet::before { display: none; }
+        }
     </style>
 </head>
 <body>
-    <svg id="face" role="img" aria-label="Cara de BMO" xmlns="http://www.w3.org/2000/svg"></svg>
-    <script src="/face.js"></script>
-
-
-    <div id="chat-ui">
-        <div id="chat-log"></div>
-        <div id="chat-bar">
-            <input type="text" id="chat-input" placeholder="Habla con BMO...">
-            <button id="chat-send" type="button" disabled>Enviar</button>
-        </div>
-        <div id="chat-status" role="status">Conectando con BMO…</div>
+    <div class="bmo-page">
+        <section class="face-area" aria-label="Cara de BMO">
+            <div class="face-top">
+                <span class="pill-status" id="state-pill" role="status">Conectando…</span>
+                <button type="button" class="audio-target" id="audio-target"></button>
+            </div>
+            <div class="face-screen">
+                <svg id="face" role="img" aria-label="Cara de BMO" xmlns="http://www.w3.org/2000/svg"></svg>
+            </div>
+            <div id="subtitle-slot"></div>
+        </section>
+        <section class="sheet" aria-label="Conversación">
+            <div id="chat-log" aria-live="polite">
+                <p class="empty-chat" id="empty-chat">Escribe a BMO o háblale por su micrófono diciendo «Bimo».</p>
+            </div>
+            <div class="suggestions" role="group" aria-label="Sugerencias">
+                <button type="button" data-say="¿Qué hora es?">¿Qué hora es?</button>
+                <button type="button" data-say="¿Va a llover mañana?">¿Va a llover mañana?</button>
+                <button type="button" data-say="¿Qué hay encendido?">¿Qué hay encendido?</button>
+            </div>
+            <div id="chat-bar">
+                <label for="chat-input" class="sr-only">Mensaje para BMO</label>
+                <input type="text" id="chat-input" placeholder="Escribe a BMO…" autocomplete="off" enterkeyhint="send">
+                <button id="chat-send" type="button" aria-label="Enviar" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+            </div>
+            <div id="chat-status"></div>
+        </section>
     </div>
+    <script src="/face.js"></script>
 
     <script>
         const WS_URL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
@@ -46,7 +92,49 @@
         const bmoFace = window.BmoFace || { setState() {}, speak() {} };
         // `?audio=bmo` keeps replies on the Pi's speaker; by default the
         // device you chat from plays them.
-        const CLIENT_AUDIO = new URLSearchParams(location.search).get('audio') !== 'bmo';
+        // `?audio=client|bmo` wins; otherwise the last choice on this
+        // device (the button over the face), and this device by default.
+        const AUDIO_KEY = 'bmo-audio';
+        const queryAudio = new URLSearchParams(location.search).get('audio');
+        let CLIENT_AUDIO = queryAudio ? queryAudio !== 'bmo' : (() => {
+            try { return localStorage.getItem(AUDIO_KEY) !== 'bmo'; } catch { return true; }
+        })();
+        const audioTarget = document.getElementById('audio-target');
+        function paintAudioTarget() {
+            audioTarget.textContent = CLIENT_AUDIO ? 'Suena aquí' : 'Suena en BMO';
+            audioTarget.setAttribute('aria-label', CLIENT_AUDIO
+                ? 'Las respuestas suenan en este dispositivo. Cambiar al altavoz de BMO'
+                : 'Las respuestas suenan en el altavoz de BMO. Cambiar a este dispositivo');
+        }
+        audioTarget.addEventListener('click', () => {
+            CLIENT_AUDIO = !CLIENT_AUDIO;
+            try { localStorage.setItem(AUDIO_KEY, CLIENT_AUDIO ? 'client' : 'bmo'); } catch { /* this page only */ }
+            paintAudioTarget();
+        });
+        paintAudioTarget();
+
+        // Face subtitles go under the screen, not over it.
+        const subtitleEl = document.getElementById('bmo-subtitle');
+        if (subtitleEl) document.getElementById('subtitle-slot').replaceWith(subtitleEl);
+
+        // State pill over the face.
+        const statePill = document.getElementById('state-pill');
+        const STATE_LABELS = {
+            idle: ['En reposo · di «Bimo»', '#7e9a93'],
+            listening: ['Te escucho…', 'var(--bmo-green)'],
+            thinking: ['Pensando…', 'var(--bmo-yellow)'],
+            speaking: ['Hablando', 'var(--bmo-blue)'],
+            offline: ['Sin conexión', 'var(--bmo-red)'],
+        };
+        function showState(name) {
+            const [label, dot] = STATE_LABELS[name] || STATE_LABELS.idle;
+            statePill.textContent = label;
+            statePill.style.setProperty('--state-dot', dot);
+        }
+        function setFace(name) {
+            bmoFace.setState(name);
+            showState(name);
+        }
         // Give up on a reply that never finishes (lost speak_end).
         const REPLY_WATCHDOG_MS = 120000;
         let ws;
@@ -166,7 +254,7 @@
             player.current = null;
             player.busy = false;
             player.ended = null;
-            bmoFace.setState('idle');
+            setFace('idle');
         }
 
         function playNext() {
@@ -175,7 +263,7 @@
             if (!item) {
                 if (player.ended !== null) finishReply();
                 // Otherwise the next sentence is still being generated.
-                else bmoFace.setState('thinking');
+                else setFace('thinking');
                 return;
             }
             const duration = Number(item.timeline.duration_ms) || 0;
@@ -234,15 +322,27 @@
             if (!player.current && player.queue.length === 0) finishReply();
         }
 
+        const CHECK = '<span class="check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg></span>';
         function addLog(who, text) {
+            const empty = document.getElementById('empty-chat');
+            if (empty) empty.remove();
             const d = document.createElement('div');
-            d.className = who; d.textContent = text;
+            d.className = `msg ${who}`;
+            // A silent ✓ (device orders) reads as «Hecho» with a check.
+            const done = who === 'bmo' && /^✓/.test(text);
+            if (done) {
+                d.classList.add('done');
+                d.innerHTML = CHECK;
+                d.append(text.replace(/^✓\s*/, '') || 'Hecho');
+            } else {
+                d.textContent = text;
+            }
             chatLog.appendChild(d);
             chatLog.scrollTop = chatLog.scrollHeight;
         }
 
-        function sendChat() {
-            const t = chatInput.value.trim();
+        function sendChat(text) {
+            const t = (typeof text === 'string' ? text : chatInput.value).trim();
             if (!t) return;
             if (!ws || ws.readyState !== WebSocket.OPEN) {
                 chatStatus.textContent = 'Sin conexión con BMO; reintentando…';
@@ -251,12 +351,15 @@
             addLog('user', t);
             unlockAudio();
             if (CLIENT_AUDIO) beginReply();
-            bmoFace.setState('thinking');
+            setFace('thinking');
             ws.send(JSON.stringify({ action: 'chat', message: t, audio: CLIENT_AUDIO ? 'client' : 'bmo' }));
             chatInput.value = '';
         }
 
-        chatSend.onclick = sendChat;
+        chatSend.onclick = () => sendChat();
+        for (const chip of document.querySelectorAll('[data-say]')) {
+            chip.addEventListener('click', () => sendChat(chip.dataset.say));
+        }
         chatInput.onkeydown = (e) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
@@ -264,23 +367,8 @@
             }
         };
 
-        // Open/close the chat overlay. Used by the Chat button in /nav.js,
-        // a double tap on the face, the C key and the `/#chat` link.
-        window.bmoToggleChat = function (force) {
-            const open = document.body.classList.toggle('chat-open', force);
-            if (open) chatInput.focus();
-            const button = document.querySelector('.bmo-nav a[aria-pressed]');
-            if (button) button.setAttribute('aria-pressed', String(open));
-            return open;
-        };
-        face.addEventListener('dblclick', () => window.bmoToggleChat());
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'c' && !e.ctrlKey && !e.metaKey && document.activeElement === document.body) {
-                window.bmoToggleChat();
-            }
-        });
         if (location.hash === '#chat') {
-            window.bmoToggleChat(true);
+            chatInput.focus();
             history.replaceState(null, '', '/');
         }
 
@@ -290,7 +378,8 @@
             ws = new WebSocket(WS_URL);
             ws.binaryType = 'arraybuffer';
             ws.onopen = () => {
-                chatStatus.textContent = 'Conectado';
+                chatStatus.textContent = '';
+                showState('idle');
                 chatSend.disabled = false;
             };
             ws.onmessage = (e) => {
@@ -301,7 +390,7 @@
                 const d = JSON.parse(e.data);
                 if (d.type === 'state') {
                     // Our own reply drives the face from the audio queue.
-                    if (!player.busy) bmoFace.setState(String(d.state || '').toLowerCase());
+                    if (!player.busy) setFace(String(d.state || '').toLowerCase());
                 } else if (d.type === 'speak_audio') {
                     onSpeakAudio(d);
                 } else if (d.type === 'speak_end') {
@@ -321,7 +410,7 @@
                     player.ended = null;
                     finishReply();
                 }
-                bmoFace.setState('offline');
+                setFace('offline');
                 chatStatus.textContent = 'Sin conexión; reintentando…';
                 chatSend.disabled = true;
                 setTimeout(connect, 3000);
@@ -332,6 +421,6 @@
         }
         connect();
     </script>
-    <script src="/nav.js" data-variant="floating" defer></script>
+    <script src="/nav.js" data-variant="face" defer></script>
 </body>
 </html>

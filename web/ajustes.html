@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BMO · Ajustes</title>
   <link rel="stylesheet" href="/theme.css">
+  <script src="/theme.js"></script>
   <style>
     .times{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
     /* Volume: label and level on top, a full-width slider below. */
@@ -26,6 +27,18 @@
   <h1>Ajustes</h1>
   <p class="lead">Cómo te confirma BMO las órdenes y cómo se porta su pantalla. Los cambios se aplican al momento, sin reiniciar.</p>
   <p class="notice">La detección de gatos y sus avisos están ahora en <a href="/camaras">Cámaras</a>, con ajustes para cada cámara.</p>
+
+  <section>
+    <h2 class="dot">Apariencia</h2>
+    <div class="row stack">
+      <span id="theme-label">Tema<span class="hint">Solo en este dispositivo. «Sistema» sigue el modo claro u oscuro del móvil.</span></span>
+      <div class="segmented" role="radiogroup" aria-labelledby="theme-label" id="theme-choice">
+        <button type="button" role="radio" data-theme-value="system">Sistema</button>
+        <button type="button" role="radio" data-theme-value="light">Claro</button>
+        <button type="button" role="radio" data-theme-value="dark">Oscuro</button>
+      </div>
+    </div>
+  </section>
 
   <section>
     <h2 class="dot dot-blue">Voz</h2>
@@ -206,6 +219,18 @@ $('volume').addEventListener('change', async e => {
 });
 load();
 loadVolume();
+</script>
+<script>
+// «Tema»: per device, applied at once (theme.js).
+(() => {
+  const buttons = [...document.querySelectorAll('[data-theme-value]')];
+  const paint = () => {
+    const current = window.bmoTheme ? window.bmoTheme.get() : 'system';
+    for (const b of buttons) b.setAttribute('aria-checked', String(b.dataset.themeValue === current));
+  };
+  for (const b of buttons) b.addEventListener('click', () => { window.bmoTheme && window.bmoTheme.set(b.dataset.themeValue); paint(); });
+  paint();
+})();
 </script>
 <script src="/nav.js" defer></script>
 </body>
