@@ -165,6 +165,11 @@ pub struct DeviceEntry {
     /// Zigbee2MQTT friendly name (what MQTT topics use), or the Wi-Fi
     /// backend's name for the device.
     pub name: String,
+    /// Its own name in BMO («Luz pasillo»): what the web shows and the
+    /// first name BMO understands, for devices whose backend name is
+    /// generic ("Outlet_2 (11)"). `None` shows `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Other ways to call it ("monitor", "luz de la entrada").
     #[serde(default)]
     pub aliases: Vec<String>,
@@ -178,6 +183,18 @@ pub struct DeviceEntry {
     /// How to reach it.
     #[serde(default, skip_serializing_if = "Backend::is_zigbee")]
     pub backend: Backend,
+    /// The backend's stable id for the device (Matter's UniqueID), saved
+    /// with the entry so it follows the device when its `name` changes
+    /// ([`Catalog::follow_renames`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+}
+
+impl DeviceEntry {
+    /// Every phrase that names it besides `name`: its label, then aliases.
+    pub fn phrases(&self) -> impl Iterator<Item = &String> {
+        self.label.iter().chain(&self.aliases)
+    }
 }
 
 /// One step of a scene: one device, every light / every plug, or BMO's
@@ -370,6 +387,49 @@ impl Catalog {
         self.rooms.iter().find(|r| normalize(&r.name) == key)
     }
 
+    /// Entries whose device came back under another name (Matter labels
+    /// clash or endpoints get renumbered) follow it: `live` is every
+    /// device reported now as (name, stable id). An entry moves when its
+    /// name is gone, its `uid` matches a live device, and that device has
+    /// no entry yet; routine actions and triggers are renamed with it.
+    /// Returns the renames made, as (old, new).
+    pub fn follow_renames(&mut self, live: &[(String, Option<String>)]) -> Vec<(String, String)> {
+        let mut renames = Vec::new();
+        for i in 0..self.devices.len() {
+            let entry = &self.devices[i];
+            let Some(uid) = entry.uid.as_deref() else { continue };
+            if live.iter().any(|(name, _)| *name == entry.name) {
+                continue;
+            }
+            let Some((new_name, _)) = live.iter().find(|(_, id)| id.as_deref() == Some(uid)) else { continue };
+            if self.devices.iter().any(|d| d.name == *new_name) {
+                continue;
+            }
+            renames.push((entry.name.clone(), new_name.clone()));
+            self.devices[i].name = new_name.clone();
+        }
+        for (old, new) in &renames {
+            for scene in &mut self.scenes {
+                for action in &mut scene.actions {
+                    if action.device == *old {
+                        action.device = new.clone();
+                    }
+                    for except in &mut action.except {
+                        if except == old {
+                            *except = new.clone();
+                        }
+                    }
+                }
+                for trigger in &mut scene.device_triggers {
+                    if trigger.device == *old {
+                        trigger.device = new.clone();
+                    }
+                }
+            }
+        }
+        renames
+    }
+
     /// Names of the devices in room `name`, in catalogue order.
     pub fn devices_in(&self, name: &str) -> Vec<String> {
         let key = normalize(name);
@@ -492,10 +552,10 @@ impl Catalog {
                     "como mucho {MAX_ALIASES} alias por dispositivo"
                 )));
             }
-            let owner = format!("el dispositivo «{}»", device.name);
+            let owner = format!("el dispositivo «{}»", device.label.as_ref().unwrap_or(&device.name));
             claim(&device.name, owner.clone())?;
-            for alias in &device.aliases {
-                claim(alias, owner.clone())?;
+            for phrase in device.phrases() {
+                claim(phrase, owner.clone())?;
             }
             if let Some(room) = &device.room {
                 if self.room(room).is_none() {
@@ -956,6 +1016,59 @@ async fn write_catalog_atomically(path: &Path, catalog: &Catalog) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entries_follow_devices_renamed_by_the_bridge() {
+        let entry = |name: &str, uid: Option<&str>| DeviceEntry {
+            name: name.into(),
+            label: Some(format!("label {name}")),
+            uid: uid.map(str::to_string),
+            ..DeviceEntry::default()
+        };
+        let mut catalog = Catalog {
+            devices: vec![entry("Outlet_2 (11)", Some("x_toggle_2")), entry("Gone", Some("y")), entry("Kept", None)],
+            scenes: vec![Scene {
+                name: "noche".into(),
+                actions: vec![
+                    SceneAction::device("Outlet_2 (11)", false),
+                    SceneAction { all: Some(DeviceKind::Light), except: vec!["Outlet_2 (11)".into()], ..SceneAction::default() },
+                ],
+                device_triggers: vec![DeviceTrigger { device: "Outlet_2 (11)".into(), on: true }],
+                ..Scene::default()
+            }],
+            ..Catalog::default()
+        };
+        let live = vec![
+            ("Outlet_2 (12)".to_string(), Some("x_toggle_2".to_string())),
+            ("Kept".to_string(), None),
+        ];
+        let renames = catalog.follow_renames(&live);
+        assert_eq!(renames, [("Outlet_2 (11)".to_string(), "Outlet_2 (12)".to_string())]);
+        assert_eq!(catalog.devices[0].name, "Outlet_2 (12)");
+        assert_eq!(catalog.devices[0].label.as_deref(), Some("label Outlet_2 (11)"));
+        assert_eq!(catalog.devices[1].name, "Gone", "no live device has its id");
+        let scene = &catalog.scenes[0];
+        assert_eq!(scene.actions[0].device, "Outlet_2 (12)");
+        assert_eq!(scene.actions[1].except, ["Outlet_2 (12)"]);
+        assert_eq!(scene.device_triggers[0].device, "Outlet_2 (12)");
+        assert!(catalog.follow_renames(&live).is_empty(), "nothing left to move");
+    }
+
+    #[test]
+    fn a_label_is_a_phrase_that_must_be_unique() {
+        let device = |name: &str, label: &str| DeviceEntry {
+            name: name.into(),
+            label: Some(label.into()),
+            ..DeviceEntry::default()
+        };
+        let ok = Catalog { devices: vec![device("Outlet_1 (5)", "Led pasillo")], ..Catalog::default() };
+        assert!(ok.validate(None).is_ok());
+        let clash = Catalog {
+            devices: vec![device("Outlet_1 (5)", "Led pasillo"), device("Outlet_2 (6)", "led pasillo")],
+            ..Catalog::default()
+        };
+        assert!(clash.validate(None).is_err());
+    }
 
     fn device(name: &str, aliases: &[&str], room: Option<&str>) -> DeviceEntry {
         DeviceEntry {

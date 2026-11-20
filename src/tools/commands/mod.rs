@@ -225,7 +225,10 @@ pub struct LiveDevice {
     pub source: crate::domotics::DeviceSource,
     /// Kind guessed without the catalogue (see [`guess_kind`]); the
     /// catalogue's kind always wins.
-    pub kind: Option<DeviceKind>,
+    pub kind: Option<DeviceKind>,    /// The backend's stable id, when it has one (Matter).
+    pub uid: Option<String>,
+    /// Whether the backend can reach it now.
+    pub reachable: bool,
 }
 
 /// Kind of a device the catalogue says nothing about: a kind word in its
@@ -431,9 +434,9 @@ impl ResolveContext {
             explicit.push(normalize(name));
             candidates.push((normalize(name), device(name)));
             if let Some(entry) = self.catalog.device(name) {
-                for alias in &entry.aliases {
-                    explicit.push(normalize(alias));
-                    candidates.push((normalize(alias), device(alias)));
+                for phrase in entry.phrases() {
+                    explicit.push(normalize(phrase));
+                    candidates.push((normalize(phrase), device(phrase)));
                 }
             }
         }
@@ -1041,13 +1044,40 @@ impl ContextSource {
                     name: d.name,
                     state: d.state,
                     source: d.source,
+                    uid: d.uid,
+                    reachable: d.reachable,
                 })
                 .collect(),
             None => Vec::new(),
         };
-        ResolveContext {
-            catalog: self.catalog.current(),
-            devices,
+        let catalog = self.follow_renames(&devices).await;
+        ResolveContext { catalog, devices }
+    }
+
+    /// The catalogue, after moving entries whose device now has another
+    /// name ([`Catalog::follow_renames`]). Saved only when something moved.
+    async fn follow_renames(&self, devices: &[LiveDevice]) -> Catalog {
+        let current = self.catalog.current();
+        let live: Vec<(String, Option<String>)> =
+            devices.iter().map(|d| (d.name.clone(), d.uid.clone())).collect();
+        if devices.is_empty() || current.clone().follow_renames(&live).is_empty() {
+            return current;
+        }
+        let names: Vec<String> = live.iter().map(|(n, _)| n.clone()).collect();
+        let result = self
+            .catalog
+            .update(&names, |catalog| {
+                let renames = catalog.follow_renames(&live);
+                tracing::info!(?renames, "catalog: entries follow renamed devices");
+                Ok(())
+            })
+            .await;
+        match result {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                tracing::warn!(%error, "catalog: could not follow renamed devices");
+                current
+            }
         }
     }
 }
@@ -1233,6 +1263,11 @@ mod tests {
                 light("luz cocina", &[], "cocina"),
                 // Untyped: never one of "las luces".
                 device("cacharro", &[], "desván"),
+                // A generic bridge name with its own name in BMO.
+                DeviceEntry {
+                    label: Some("cafetera".into()),
+                    ..typed("Outlet_9", "desván", DeviceKind::Other)
+                },
                 typed("enchufe monitor", "despacho", DeviceKind::Plug),
                 typed("interruptor despacho", "despacho", DeviceKind::Switch),
                 typed("enchufe impresora", "despacho", DeviceKind::Plug),

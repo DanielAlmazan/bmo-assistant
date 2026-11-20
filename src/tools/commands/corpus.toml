@@ -13,6 +13,7 @@
 # Catálogo de prueba (ver `corpus_ctx` en el test):
 #   luces: luz pasillo (alias «entrada», estancia «pasillo»),
 #   lampara y tira led (estancia «salón»), luz cocina (estancia «cocina»)
+#   Outlet_9 (otro, «Nombre» «cafetera», estancia «desván»)
 #   cacharro (sin tipo, estancia «desván»): nunca es una de «las luces»
 #   estancia «despacho» (alias «estudio»), con tipos:
 #     enchufe monitor (enchufe), interruptor despacho (interruptor),
@@ -54,7 +55,7 @@ expect = ["control_device interruptor despacho=off lampara=off luz cocina=off lu
 
 [[case]]
 text = "apaga todo"
-expect = ["control_device cacharro=off enchufe impresora=off enchufe monitor=off interruptor despacho=off lampara=off luz cocina=off luz pasillo=off tira led=off ventilador=off"]
+expect = ["control_device Outlet_9=off cacharro=off enchufe impresora=off enchufe monitor=off interruptor despacho=off lampara=off luz cocina=off luz pasillo=off tira led=off ventilador=off"]
 
 [[case]]
 text = "activa el modo noche"
@@ -350,8 +351,12 @@ expect = "rechazada"
 
 [[case]]
 text = "enciende el desván"
-expect = ["control_device cacharro=on"]
+expect = ["control_device cacharro=on Outlet_9=on"]
 
 [[case]]
 text = "apaga la luz del desván"
 expect = "rechazada"
+
+[[case]]
+text = "enciende la cafetera"
+expect = ["control_device Outlet_9=on"]

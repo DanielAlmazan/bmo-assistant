@@ -1,0 +1,270 @@
+<!-- Cámaras › Grabaciones: the archive on a timeline, cat events, clips. -->
+<script lang="ts">
+  import Hls from 'hls.js';
+  import { onMount } from 'svelte';
+  import { cameras } from '../lib/cameras.svelte';
+  import { router } from '../lib/router.svelte';
+  import { BmoTimeline } from '../lib/timeline.js';
+  import CamerasHeader from '../components/CamerasHeader.svelte';
+  import Icon from '../components/Icon.svelte';
+
+  // «Ver» on a cat starts this long before it was detected.
+  const LEAD_MS = 3000;
+  // A recorded playlist covers this much time around the requested moment.
+  const VOD_BEFORE_S = 120, VOD_AFTER_S = 3600;
+  // Closer than this to «now» plays the live playlist instead.
+  const LIVE_THRESHOLD_MS = 30e3;
+  const fmt = (d: number) => new Date(d).toLocaleString('es-ES', { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const hm = (d: number) => new Date(d).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+
+  interface Coverage { spans: [number, number][]; events: [number, number, number][]; now: number }
+  interface Row { media: number; wall: number; duration: number }
+  let player: HTMLVideoElement;
+  let canvas: HTMLCanvasElement;
+  let timeline: BmoTimeline;
+  let hls: Hls | null = null;
+  let coverage = $state<Coverage>({ spans: [], events: [], now: Date.now() });
+  let mode: 'live' | 'vod' | null = null;
+  let table: Row[] = [];
+  let vodEnd = 0;
+  let status = $state('Cargando…');
+  let clipLength = $state(300);
+  let center = $state(Date.now());
+  let shown = $state(10);
+  let legacy = $state<{ started_at: string; path: string }[]>([]);
+  const download = $derived.by(() => {
+    const from = Math.floor(center / 1000), to = Math.min(from + clipLength, Math.floor(Date.now() / 1000));
+    return `${cameras.api('archive/clip.mp4')}?from=${from}&to=${Math.max(to, from + 1)}`;
+  });
+  const events = $derived(coverage.events.slice().reverse());
+
+  function parsePlaylist(text: string) {
+    const rows: Row[] = [];
+    let media = 0, date: number | null = null, duration = 0;
+    for (const line of text.split('\n')) {
+      if (line.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) date = Date.parse(line.slice(25));
+      else if (line.startsWith('#EXTINF:')) duration = parseFloat(line.slice(8));
+      else if (line && !line.startsWith('#')) {
+        const last = rows[rows.length - 1];
+        const wall = date ?? (last ? last.wall + last.duration * 1000 : 0);
+        rows.push({ media, wall, duration });
+        media += duration;
+        date = null;
+      }
+    }
+    return rows;
+  }
+  function mediaFor(ms: number) {
+    for (const row of table) {
+      if (ms < row.wall) return row.media; // in a gap: the next recording
+      if (ms < row.wall + row.duration * 1000) return row.media + (ms - row.wall) / 1000;
+    }
+    return null;
+  }
+  function wallFor(media: number) {
+    let found = table[0];
+    for (const row of table) { if (row.media > media) break; found = row; }
+    return found ? found.wall + (media - found.media) * 1000 : null;
+  }
+  function wallNow() {
+    if (mode === 'vod') return wallFor(player.currentTime);
+    if (hls?.playingDate) return hls.playingDate.getTime();
+    return Date.now();
+  }
+  function load(src: string, start?: number) {
+    hls?.destroy();
+    hls = null;
+    if (Hls.isSupported()) {
+      hls = new Hls(mode === 'live' ? { liveSyncDuration: 5, maxBufferLength: 10 } : { startPosition: start ?? -1, maxBufferLength: 20, backBufferLength: 60 });
+      hls.loadSource(src);
+      hls.attachMedia(player);
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls?.recoverMediaError();
+        else status = 'No se pudo cargar el vídeo.';
+      });
+    } else if (player.canPlayType('application/vnd.apple.mpegurl')) {
+      player.src = src;
+      if (start != null) player.addEventListener('loadedmetadata', () => { player.currentTime = start; }, { once: true });
+    } else {
+      status = 'Este navegador no soporta HLS.';
+      return;
+    }
+    player.play().catch(() => {});
+  }
+  function playLive() {
+    mode = 'live';
+    table = [];
+    load(cameras.api('archive.m3u8'));
+    timeline.setCursor(coverage.now);
+    status = 'En directo.';
+  }
+  async function playAt(ms: number) {
+    if (ms >= Date.now() - LIVE_THRESHOLD_MS) return playLive();
+    if (mode === 'vod') {
+      const media = mediaFor(ms);
+      if (media != null && ms < vodEnd - 2000) { player.currentTime = media; player.play().catch(() => {}); describe(ms); return; }
+    }
+    const from = Math.floor(ms / 1000) - VOD_BEFORE_S, to = Math.min(from + VOD_BEFORE_S + VOD_AFTER_S, Math.floor(Date.now() / 1000));
+    const src = `${cameras.api('archive.m3u8')}?from=${from}&to=${to}`;
+    try {
+      const response = await fetch(src);
+      if (response.status === 404) { status = 'No hay grabación en ese momento.'; return; }
+      if (!response.ok) throw new Error();
+      table = parsePlaylist(await response.text());
+    } catch { status = 'No se pudo cargar la grabación.'; return; }
+    if (!table.length) { status = 'No hay grabación en ese momento.'; return; }
+    const last = table[table.length - 1];
+    vodEnd = last.wall + last.duration * 1000;
+    mode = 'vod';
+    load(src, mediaFor(ms) ?? 0);
+    describe(ms);
+  }
+  function describe(ms: number) {
+    const inside = coverage.spans.some(([s, e]) => ms >= s && ms <= e);
+    status = `${inside ? 'Viendo' : 'Sin grabación justo ahí; siguiente tramo tras'} ${fmt(ms)}`;
+  }
+  function jumpCat(direction: number) {
+    const at = timeline.center, starts = coverage.events.map(([s]) => s);
+    const target = direction < 0 ? starts.filter((s) => s < at - LEAD_MS - 5000).pop() : starts.find((s) => s > at + 1000);
+    if (target == null) { status = direction < 0 ? 'No hay gatos antes.' : 'No hay gatos después.'; return; }
+    seeCat(target);
+  }
+  function seeCat(start: number) {
+    timeline.setCursor(start - LEAD_MS);
+    void playAt(start - LEAD_MS);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  async function loadCoverage() {
+    const now = Math.floor(Date.now() / 1000);
+    const response = await fetch(`${cameras.api('archive/coverage')}?from=${now - 72 * 3600}&to=${now}`);
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    coverage = {
+      spans: data.spans.map((s: { start: string; end: string }) => [Date.parse(s.start), Date.parse(s.end)]),
+      events: data.events.map((e: { started_at: string; ended_at?: string; confidence: number }) =>
+        [Date.parse(e.started_at), e.ended_at ? Date.parse(e.ended_at) : Date.parse(e.started_at) + 5000, e.confidence]),
+      now: Date.parse(data.now),
+    };
+    const oldest = coverage.spans.length ? coverage.spans[0][0] : coverage.now - 24 * 3600e3;
+    timeline.setData({ spans: coverage.spans, events: coverage.events, now: coverage.now, oldest });
+  }
+  async function loadLegacy() {
+    const response = await fetch(`/api/recordings${cameras.query()}`);
+    if (!response.ok) return;
+    legacy = (await response.json()).recordings ?? [];
+  }
+  const legacyUrl = (path: string) => {
+    const [date, file] = path.split('/');
+    return `/api/recordings/${encodeURIComponent(date)}/${encodeURIComponent(file)}${cameras.query()}`;
+  };
+
+  function ensureTimeline() {
+    timeline ??= new BmoTimeline(canvas, {
+      onScrub: (ms: number) => { status = `Suelta para ver ${fmt(ms)}`; center = ms; },
+      onSeek: (ms: number) => { center = ms; void playAt(ms); },
+    });
+  }
+
+  onMount(() => {
+    ensureTimeline();
+    const ended = () => { if (mode === 'vod') void playAt(vodEnd + 500); };
+    const update = () => { const ms = wallNow(); if (ms != null) { timeline.setCursor(ms); center = timeline.center; } };
+    player.addEventListener('ended', ended);
+    player.addEventListener('timeupdate', update);
+    const refresh = setInterval(() => loadCoverage().catch(() => {}), 60e3);
+    const follow = setInterval(() => {
+      if (mode === 'live' && !timeline.interacting) {
+        timeline.setData({ spans: coverage.spans, events: coverage.events, now: Date.now(), oldest: coverage.spans.length ? coverage.spans[0][0] : Date.now() - 24 * 3600e3 });
+      }
+    }, 5e3);
+    return () => { clearInterval(refresh); clearInterval(follow); hls?.destroy(); };
+  });
+
+  // Reload when the camera changes.
+  $effect(() => {
+    void cameras.id;
+    ensureTimeline();
+    mode = null;
+    status = 'Cargando…';
+    loadCoverage().then(() => {
+      const t = Number(router.query.get('t'));
+      if (t) seeCat(t * 1000); else playLive();
+    }).catch(() => { status = 'No se pudo cargar el archivo.'; });
+    loadLegacy().catch(() => {});
+  });
+</script>
+
+<main class="page wide">
+  <CamerasHeader />
+  <div class="tv">
+    <!-- svelte-ignore a11y_media_has_caption -->
+    <video bind:this={player} controls muted playsinline></video>
+  </div>
+  <canvas bind:this={canvas} class="timeline" aria-label="Línea de tiempo: arrastra para moverte, pellizca para acercar"></canvas>
+  <div class="bar">
+    <button type="button" class="icon" aria-label="Alejar" onclick={() => timeline.zoom(2)}>−</button>
+    <button type="button" class="icon" aria-label="Acercar" onclick={() => timeline.zoom(1 / 2)}>+</button>
+    <button type="button" class="small" onclick={() => jumpCat(-1)}>← Gato</button>
+    <button type="button" class="small" onclick={() => jumpCat(1)}>Gato →</button>
+    <span class="grow"></span>
+    <button type="button" class="small" onclick={playLive}>Directo</button>
+  </div>
+  <div class="bar">
+    <span class="legend"><i class="rec"></i>grabado</span>
+    <span class="legend"><i class="cat"></i>gato</span>
+    <span class="grow"></span>
+    <label for="clip-length" class="sr-only">Duración del clip</label>
+    <select id="clip-length" bind:value={clipLength}>
+      <option value={60}>1 min</option><option value={300}>5 min</option><option value={900}>15 min</option><option value={1800}>30 min</option>
+    </select>
+    <a class="button small" href={download} download><Icon name="download" size={18} />Descargar</a>
+  </div>
+  <p class="muted">{status}</p>
+
+  <section class="group" aria-labelledby="cats">
+    <h2 id="cats">Gatos</h2>
+    {#if events.length}
+      <div class="list">
+        {#each events.slice(0, shown) as [start, end, confidence] (start)}
+          <button type="button" class="item" onclick={() => seeCat(start)}>
+            <span class="tile-icon c-red"><Icon name="camera" /></span>
+            <span class="grow"><span class="title">{fmt(start)}</span><small>hasta las {hm(end)} · {Math.round(confidence * 100)} %</small></span>
+            <span class="chev"><Icon name="play" size={18} /></span>
+          </button>
+        {/each}
+      </div>
+      {#if events.length > shown}<button type="button" onclick={() => (shown += 20)}>Mostrar más</button>{/if}
+    {:else}
+      <p class="muted">No hay gatos en el archivo.</p>
+    {/if}
+  </section>
+
+  {#if legacy.length}
+    <section class="group" aria-labelledby="legacy">
+      <h2 id="legacy">Bloques antiguos de una hora</h2>
+      <p class="muted">Grabados antes del archivo continuo; se borran solos al cumplir el periodo de conservación.</p>
+      <div class="list">
+        {#each legacy as block (block.path)}
+          <div class="item"><span class="grow">{fmt(Date.parse(block.started_at))}</span><a class="button small" href={legacyUrl(block.path)} download>MP4</a></div>
+        {/each}
+      </div>
+    </section>
+  {/if}
+</main>
+
+<style>
+  .tv { border-radius: 20px; overflow: hidden; background: #000; }
+  video { display: block; width: 100%; max-height: 65vh; aspect-ratio: 16 / 9; background: #000; }
+  .timeline { display: block; width: 100%; height: 84px; cursor: grab; user-select: none; -webkit-user-select: none; }
+  .timeline:active { cursor: grabbing; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+  .bar .grow { flex: 1; }
+  .bar select { min-height: 36px; }
+  .legend { display: inline-flex; align-items: center; gap: 6px; font-size: .875rem; color: var(--bmo-muted); }
+  .legend i { display: inline-block; width: 14px; height: 8px; border-radius: 2px; }
+  .legend .rec { background: var(--bmo-primary); }
+  .legend .cat { background: var(--bmo-yellow); }
+  .muted { margin: 0; color: var(--bmo-muted); font-size: .875rem; }
+  h2 { margin: 0; }
+</style>

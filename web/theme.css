@@ -177,7 +177,7 @@ code { font-size: .9em; background: var(--bmo-surface-2); padding: .05em .35em; 
 .eyebrow { font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--bmo-primary); margin: 0 0 .5rem .25rem; }
 
 /* Cards */
-.card, main > section {
+.card {
   background: var(--bmo-surface);
   border: 1px solid var(--bmo-line);
   border-radius: var(--bmo-radius);

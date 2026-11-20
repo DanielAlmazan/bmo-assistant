@@ -13,7 +13,10 @@ use axum::{
     Json, Router,
     extract::{Query, State},
     http::StatusCode,
-    response::Redirect,
+    response::{
+        Redirect,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
@@ -45,6 +48,52 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/catalog/expand", post(expand_pattern))
         .route("/api/catalog/try", post(try_sentence))
         .route("/api/devices/state", post(set_device_state))
+        .route("/api/devices/events", get(device_events))
+}
+
+/// Every on/off change of a Zigbee or Matter device, as server-sent
+/// events, so the web follows switches flipped from Alexa or the wall:
+/// `state` with `{"name","state":"ON"|"OFF"}`, and `refresh` when this
+/// listener fell behind and should reload the device list. Waits for the
+/// domotics backend if it is not up yet.
+async fn device_events(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl futures::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    use tokio::sync::broadcast::error::RecvError;
+    type Changes = tokio::sync::broadcast::Receiver<crate::domotics::StateChange>;
+    let stream = futures::stream::unfold(
+        (state, None::<Changes>),
+        |(state, mut changes)| async move {
+            loop {
+                let Some(receiver) = changes.as_mut() else {
+                    changes = match state.domotics.read().await.clone() {
+                        Some(domotics) => domotics.subscribe_changes(),
+                        None => None,
+                    };
+                    if changes.is_none() {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    }
+                    continue;
+                };
+                let event = match receiver.recv().await {
+                    Ok(change) => Event::default().event("state").data(
+                        serde_json::json!({
+                            "name": change.device,
+                            "state": if change.on { "ON" } else { "OFF" },
+                        })
+                        .to_string(),
+                    ),
+                    Err(RecvError::Lagged(_)) => Event::default().event("refresh").data("{}"),
+                    Err(RecvError::Closed) => {
+                        changes = None;
+                        continue;
+                    }
+                };
+                return Some((Ok(event), (state, changes)));
+            }
+        },
+    );
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 type ApiError = (StatusCode, String);
@@ -58,6 +107,8 @@ struct LiveDeviceView {
     /// Kind guessed from its name or backend, used while the catalogue
     /// gives none.
     kind: Option<DeviceKind>,
+    /// Whether its backend can reach it now.
+    reachable: bool,
 }
 
 #[derive(Serialize)]
@@ -85,6 +136,7 @@ async fn view(state: &AppState, catalog: Catalog) -> Json<CatalogView> {
                 state: d.state,
                 source: d.source,
                 kind: d.kind,
+                reachable: d.reachable,
             })
             .collect(),
     })
@@ -117,7 +169,9 @@ fn clean_list(values: Vec<String>) -> Vec<String> {
 }
 
 async fn get_catalog(State(state): State<Arc<AppState>>) -> Json<CatalogView> {
-    view(&state, state.catalog.current()).await
+    // The snapshot first: it may move entries to renamed devices.
+    let ctx = state.tools.command_context().await;
+    view(&state, ctx.catalog).await
 }
 
 #[derive(Deserialize)]
@@ -172,8 +226,17 @@ async fn put_device(
     State(state): State<Arc<AppState>>,
     Json(entry): Json<DeviceEntry>,
 ) -> Result<Json<CatalogView>, ApiError> {
+    let name = entry.name.trim().to_string();
+    let (live, mut known) = known_devices(&state).await;
+    // The stable id comes from the backend, never from the page.
+    let uid = live.iter().find(|d| d.name == name).and_then(|d| d.uid.clone());
     let entry = DeviceEntry {
-        name: entry.name.trim().to_string(),
+        label: entry
+            .label
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty() && *l != name),
+        name,
+        uid,
         aliases: clean_list(entry.aliases),
         room: entry
             .room
@@ -182,12 +245,12 @@ async fn put_device(
         kind: entry.kind,
         backend: entry.backend,
     };
-    let (_, mut known) = known_devices(&state).await;
     if !known.contains(&entry.name) {
         known.push(entry.name.clone());
     }
     tracing::info!(
         device = %entry.name,
+        label = ?entry.label,
         aliases = ?entry.aliases,
         room = ?entry.room,
         kind = ?entry.kind,

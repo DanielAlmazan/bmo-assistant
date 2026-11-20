@@ -37,6 +37,8 @@ const PARTS_LIST: &str = "29/3";
 const BRIDGED_LABEL: &str = "57/5";
 const BRIDGED_PRODUCT: &str = "57/3";
 const BRIDGED_REACHABLE: &str = "57/17";
+/// BridgedDeviceBasicInformation UniqueID.
+const BRIDGED_UNIQUE_ID: &str = "57/18";
 /// Descriptor cluster: `DeviceTypeList` (attribute 0) of an endpoint.
 const DEVICE_TYPES: &str = "29/0";
 /// Basic Information of the node itself (on endpoint 0): `NodeLabel`,
@@ -69,6 +71,10 @@ pub struct Device {
     pub reachable: bool,
     /// What it probably is (see [`Node::kind_hint`]).
     pub kind_hint: Option<KindHint>,
+    /// The bridge's unique id for it (BridgedDeviceBasicInformation
+    /// UniqueID, e.g. `0x4c97…_toggle_2`): stays the same when the bridge
+    /// renumbers endpoints or two labels start to clash, unlike `name`.
+    pub uid: Option<String>,
 }
 
 /// Cached state of one node.
@@ -238,6 +244,7 @@ fn devices(nodes: &BTreeMap<u64, Node>) -> Vec<Device> {
                         .and_then(Value::as_bool),
                     reachable: node.available && node.reachable(endpoint),
                     kind_hint: node.kind_hint(endpoint),
+                    uid: node.text(endpoint, BRIDGED_UNIQUE_ID),
                 })
         })
         .collect();

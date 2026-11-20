@@ -157,17 +157,22 @@ docker exec -i bmo-matter python3 - commission <code> < scripts/matter_ctl.py
 docker exec -i bmo-matter python3 - nodes < scripts/matter_ctl.py   # list
 ```
 
-Its devices then show up in `/dispositivos` with a «Matter» badge, named by
-the bridge's labels. `[matter] url` in `config.toml` points BMO at the
+Its devices then show up in Casa (`/dispositivos`), named by the bridge's
+labels; give them your own names on each device's page. `[matter] url` in `config.toml` points BMO at the
 controller; set `BMO_MATTER_INTERFACE` in `.env` if the LAN is not `eth0`.
 
 ### 10. First steps
 
 Open `http://<the-pi>:8080` on the Pi itself or through a tunnel:
 
-- **/dispositivos**: rooms and devices, with their names and aliases.
-- **/rutinas**: routines in the style of the Alexa app.
-- **/ajustes**: cat detection and alerts, screen, voice.
+- **BMO** (`/`): his face and the chat.
+- **Casa** (`/dispositivos`): devices by room; tap to switch, «⋯» for names, kind and room.
+- **Rutinas** (`/rutinas`): routines in the style of the Alexa app.
+- **Cámaras** (`/live`, `/review`, `/camaras`): live view, recordings, cat alerts.
+- **Ajustes** (`/ajustes`): theme, voice, BMO's screen.
+
+The web app lives in `web-app/` (Svelte). It is committed already built in
+`web/app/`; after changing it, run `pnpm install && pnpm build` there.
 
 The server only listens on `127.0.0.1` and **has no users or password**. To
 use it from outside, publish it through something that puts authentication

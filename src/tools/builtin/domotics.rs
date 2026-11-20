@@ -1017,12 +1017,16 @@ mod tests {
                 state: Some("OFF".into()),
                 source: Default::default(),
                 kind_hint: None,
+                uid: None,
+                reachable: true,
             },
             DeviceInfo {
                 name: "lampara".into(),
                 state: Some("ON".into()),
                 source: Default::default(),
                 kind_hint: None,
+                uid: None,
+                reachable: true,
             },
         ];
         let one = StatusArgs {

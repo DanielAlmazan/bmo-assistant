@@ -1,0 +1,38 @@
+// The cameras (/api/cameras) and which one is chosen (`?camera=<id>`,
+// absent = the main one), shared by the three Cámaras pages.
+
+import { get } from './api';
+import { router } from './router.svelte';
+
+/** One camera, as the server lists it. */
+export interface Camera { id: string; name: string; vision: boolean }
+
+class Cameras {
+  list = $state<Camera[]>([]);
+  #loading: Promise<void> | null = null;
+
+  /** The chosen camera's id. */
+  get id() { return router.query.get('camera') || 'main'; }
+
+  /** The chosen camera, once loaded. */
+  get current() { return this.list.find((c) => c.id === this.id) ?? null; }
+
+  /** Loads the list once. */
+  load() {
+    this.#loading ??= get<Camera[]>('/api/cameras').then((list) => { this.list = list; }).catch(() => { this.#loading = null; });
+    return this.#loading;
+  }
+
+  /** `?camera=` suffix for the camera-aware endpoints. */
+  query(separator = '?') {
+    return this.id === 'main' ? '' : `${separator}camera=${encodeURIComponent(this.id)}`;
+  }
+
+  /** URL of this camera's archive API (`archive.m3u8`, `archive/coverage`, `archive/clip.mp4`). */
+  api(path: string) {
+    return `/api/cameras/${encodeURIComponent(this.id)}/${path}`;
+  }
+}
+
+/** The app's cameras. */
+export const cameras = new Cameras();

@@ -274,6 +274,10 @@ pub struct DeviceInfo {
     pub source: DeviceSource,
     /// What the backend thinks it is, if it can tell.
     pub kind_hint: Option<KindHint>,
+    /// A stable id from the backend, when its names can change (Matter).
+    pub uid: Option<String>,
+    /// Whether the backend can reach it right now.
+    pub reachable: bool,
 }
 
 impl DeviceInfo {
@@ -283,6 +287,8 @@ impl DeviceInfo {
             state: d.state,
             source: DeviceSource::Zigbee,
             kind_hint: None,
+            uid: None,
+            reachable: true,
         }
     }
 
@@ -292,6 +298,8 @@ impl DeviceInfo {
             state: d.on.map(|on| if on { "ON" } else { "OFF" }.to_string()),
             source: DeviceSource::Matter,
             kind_hint: d.kind_hint,
+            uid: d.uid,
+            reachable: d.reachable,
         }
     }
 }

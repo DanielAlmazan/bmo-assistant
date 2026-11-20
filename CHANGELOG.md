@@ -1,5 +1,32 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-20 — The web is one Svelte app; live device states; device names
+
+- The web pages are now one app (`web-app/`: Svelte 5, Vite, TypeScript,
+  pnpm), built into `web/app/` and committed, so the Pi needs no Node.
+  Every page route serves it and it draws the screen from the path, so old
+  links keep working. The connection to BMO (chat, state, replies played on
+  this device) and the face live for the whole app: moving between tabs no
+  longer cuts a reply. The video screens load hls.js (now bundled, no CDN)
+  only when opened.
+- Screens from the «BMO Hogar» design: BMO (face and chat), Casa (devices
+  as tiles by room, tap to switch, «Apagar todas», entries whose device is
+  gone), a page per device, Rutinas (cards with on/off and «Ejecutar», the
+  step-by-step editor), Cámaras (Directo with rewind and walkie-talkie,
+  Grabaciones with the timeline, Avisos) and Ajustes (theme, voice, BMO's
+  screen, and the sentence dry run that used to be in /dispositivos).
+- `GET /api/devices/events`: server-sent events with every on/off change of
+  Zigbee and Matter devices, so Casa follows switches flipped from Alexa or
+  the wall.
+- A device entry can have its own name in BMO (`label`, «Nombre» in the
+  web): shown everywhere and understood by voice like an alias. For Matter
+  bridges that publish channels as `Outlet_1/2/3`, this is the name.
+- Matter devices carry the bridge's UniqueID; entries store it (`uid`) and
+  follow their device if the bridge renames or renumbers it, routines
+  included (`Catalog::follow_renames`).
+- Removed: the old static pages, `face.js`, `nav.js`, `cameras.js`,
+  `timeline.js`, `app.js`, `style.css` and the unused `web/faces/`.
+
 ## 2026-11-20 — Web redesign, part 1: theme, navigation, BMO page
 
 - New look for every page (`web/theme.css`): colours seeded from BMO's

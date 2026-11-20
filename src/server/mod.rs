@@ -44,6 +44,9 @@ struct PageQuery {
     camera: Option<String>,
 }
 
+/// The web app's entry page, under `web_dir` (built from `web-app/`).
+const APP_PAGE: &str = "app/index.html";
+
 /// `?camera=` for endpoints that are not paginated.
 #[derive(Debug, Deserialize)]
 struct CameraQuery {
@@ -164,12 +167,15 @@ impl AppServer {
             )
             .route("/ws", get(ws_handler))
             .merge(catalog::routes())
-            .route_service("/live", self.page("directo.html"))
-            .route_service("/review", self.page("grabaciones.html"))
-            .route_service("/rutinas", self.page("rutinas.html"))
-            .route_service("/dispositivos", self.page("dispositivos.html"))
-            .route_service("/ajustes", self.page("ajustes.html"))
-            .route_service("/camaras", self.page("camaras.html"))
+            // Every page is the web app (web-app/, built into web/app), which
+            // picks the screen from the path.
+            .route_service("/", self.page(APP_PAGE))
+            .route_service("/live", self.page(APP_PAGE))
+            .route_service("/review", self.page(APP_PAGE))
+            .route_service("/rutinas", self.page(APP_PAGE))
+            .route_service("/dispositivos", self.page(APP_PAGE))
+            .route_service("/ajustes", self.page(APP_PAGE))
+            .route_service("/camaras", self.page(APP_PAGE))
             .with_state(state)
             // Phones keep pages without this and would run an old chat
             // client; `no-cache` still revalidates cheaply via Last-Modified.
@@ -1318,14 +1324,8 @@ mod tests {
             web_dir: std::path::PathBuf::from("web"),
         };
         let server = AppServer::new(config, Arc::new(AppState::new()));
-        for (uri, marker) in [
-            ("/rutinas", "BMO · Rutinas"),
-            ("/dispositivos", "BMO · Dispositivos"),
-            ("/ajustes", "BMO · Ajustes"),
-            ("/camaras", "BMO · Cámaras"),
-            ("/live", "BMO · Directo"),
-            ("/review", "BMO · Grabaciones"),
-        ] {
+        // Every page route answers with the web app.
+        for uri in ["/", "/rutinas", "/dispositivos", "/ajustes", "/camaras", "/live", "/review"] {
             let request = axum::http::Request::builder()
                 .uri(uri)
                 .body(Body::empty())
@@ -1345,7 +1345,7 @@ mod tests {
                 .expect("body");
             let text = String::from_utf8_lossy(&body);
             assert!(
-                text.contains(marker) && text.contains("/theme.css") && text.contains("/nav.js"),
+                text.contains("id=\"app\"") && text.contains("/theme.css") && text.contains("/app/assets/"),
                 "{uri}"
             );
         }
