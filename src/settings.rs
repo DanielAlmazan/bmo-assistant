@@ -13,6 +13,7 @@
 //! already running runtime.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -93,6 +94,69 @@ impl AlertSchedule {
     }
 }
 
+/// Per-camera overrides of the cat settings, keyed by camera id
+/// ([`crate::cameras::MAIN_ID`], `cam2`…).
+///
+/// The general switches in [`RuntimeSettings`] are the master: a camera
+/// detects (or alerts) only when both the general switch and its own are on.
+/// A camera without an entry uses the defaults (both on, general confidence).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraSettings {
+    /// Run the cat detector on this camera.
+    pub cat_detection: bool,
+    /// Send Telegram alerts for cats seen by this camera.
+    pub cat_alerts: bool,
+    /// This camera's minimum confidence; `None` uses the general one.
+    pub cat_min_confidence_percent: Option<u8>,
+}
+
+impl Default for CameraSettings {
+    fn default() -> Self {
+        Self {
+            cat_detection: true,
+            cat_alerts: true,
+            cat_min_confidence_percent: None,
+        }
+    }
+}
+
+/// Partial update of one camera's [`CameraSettings`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraSettingsPatch {
+    /// New per-camera detection switch.
+    pub cat_detection: Option<bool>,
+    /// New per-camera alert switch.
+    pub cat_alerts: Option<bool>,
+    /// Absent: unchanged; `null`: back to the general confidence; a number:
+    /// this camera's own threshold.
+    #[serde(default, deserialize_with = "double_option")]
+    pub cat_min_confidence_percent: Option<Option<u8>>,
+}
+
+/// Distinguish an absent field (`None`) from an explicit `null` (`Some(None)`).
+fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Whether `id` looks like a camera id: `main` or `cam2`…`cam9`.
+fn is_camera_id(id: &str) -> bool {
+    if id == crate::cameras::MAIN_ID {
+        return true;
+    }
+    match id.strip_prefix("cam") {
+        Some(number) if !number.starts_with('0') && number.bytes().all(|b| b.is_ascii_digit()) => number
+            .parse::<u16>()
+            .is_ok_and(|number| (2..=crate::cameras::MAX_CAMERAS).contains(&number)),
+        _ => false,
+    }
+}
+
 /// Feature toggles editable at runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -130,6 +194,9 @@ pub struct RuntimeSettings {
     /// backlight control (no sysfs backlight, no DDC/CI), so the face
     /// dims its own pixels.
     pub face_brightness_percent: u8,
+    /// Per-camera overrides of the cat settings (see [`CameraSettings`]).
+    /// Cameras left at their defaults are not stored.
+    pub cameras: BTreeMap<String, CameraSettings>,
 }
 
 /// Allowed face brightness, in percent (never fully black: the screen
@@ -162,6 +229,7 @@ impl Default for RuntimeSettings {
             face_screen_off_minutes: 10,
             face_subtitles: true,
             face_brightness_percent: 100,
+            cameras: BTreeMap::new(),
         }
     }
 }
@@ -170,6 +238,30 @@ impl RuntimeSettings {
     /// Minimum cat confidence as a fraction in `[0, 1]`.
     pub fn cat_min_confidence(&self) -> f32 {
         f32::from(self.cat_min_confidence_percent) / 100.0
+    }
+
+    /// The overrides of camera `id` (defaults when it has none).
+    pub fn camera(&self, id: &str) -> CameraSettings {
+        self.cameras.get(id).cloned().unwrap_or_default()
+    }
+
+    /// Whether the cat detector should run on camera `id`.
+    pub fn cat_detection_for(&self, id: &str) -> bool {
+        self.cat_detection && self.camera(id).cat_detection
+    }
+
+    /// Whether cats seen by camera `id` may be alerted.
+    pub fn cat_alerts_for(&self, id: &str) -> bool {
+        self.cat_alerts && self.camera(id).cat_alerts
+    }
+
+    /// Minimum cat confidence for camera `id`, as a fraction in `[0, 1]`.
+    pub fn cat_min_confidence_for(&self, id: &str) -> f32 {
+        let percent = self
+            .camera(id)
+            .cat_min_confidence_percent
+            .unwrap_or(self.cat_min_confidence_percent);
+        f32::from(percent) / 100.0
     }
 
     fn validate(&self) -> Result<(), SettingsError> {
@@ -203,6 +295,21 @@ impl RuntimeSettings {
             return Err(SettingsError::Invalid(format!(
                 "el intervalo entre avisos no puede superar {MAX_ALERT_COOLDOWN_MINUTES} minutos"
             )));
+        }
+        for (id, camera) in &self.cameras {
+            if !is_camera_id(id) {
+                return Err(SettingsError::Invalid(format!("no existe la cámara «{id}»")));
+            }
+            if camera
+                .cat_min_confidence_percent
+                .is_some_and(|percent| !CAT_CONFIDENCE_PERCENT_RANGE.contains(&percent))
+            {
+                return Err(SettingsError::Invalid(format!(
+                    "la confianza mínima debe estar entre {} y {} %",
+                    CAT_CONFIDENCE_PERCENT_RANGE.start(),
+                    CAT_CONFIDENCE_PERCENT_RANGE.end()
+                )));
+            }
         }
         Ok(())
     }
@@ -243,6 +350,23 @@ impl RuntimeSettings {
         if let Some(value) = patch.face_brightness_percent {
             next.face_brightness_percent = value;
         }
+        for (id, camera_patch) in patch.cameras.iter().flatten() {
+            let mut camera = next.camera(id);
+            if let Some(value) = camera_patch.cat_detection {
+                camera.cat_detection = value;
+            }
+            if let Some(value) = camera_patch.cat_alerts {
+                camera.cat_alerts = value;
+            }
+            if let Some(value) = camera_patch.cat_min_confidence_percent {
+                camera.cat_min_confidence_percent = value;
+            }
+            if camera == CameraSettings::default() {
+                next.cameras.remove(id);
+            } else {
+                next.cameras.insert(id.clone(), camera);
+            }
+        }
         next
     }
 }
@@ -262,6 +386,8 @@ pub struct SettingsPatch {
     pub face_screen_off_minutes: Option<u32>,
     pub face_subtitles: Option<bool>,
     pub face_brightness_percent: Option<u8>,
+    /// Changes to some cameras' overrides, keyed by camera id.
+    pub cameras: Option<BTreeMap<String, CameraSettingsPatch>>,
 }
 
 /// Outcome of [`alert_decision`].
@@ -269,7 +395,7 @@ pub struct SettingsPatch {
 pub enum AlertDecision {
     /// Deliver the alert.
     Send,
-    /// Alerts are switched off.
+    /// Alerts are switched off, in general or for this camera.
     Disabled,
     /// Current time is outside the configured window.
     OutsideSchedule,
@@ -277,17 +403,18 @@ pub enum AlertDecision {
     Cooldown,
 }
 
-/// Decide whether a cat alert should be delivered.
+/// Decide whether a cat alert from camera `camera_id` should be delivered.
 ///
 /// `since_last_sent` is the time elapsed since the last alert that was
 /// actually delivered (`None` if none yet). Suppressed alerts do not reset
 /// the cooldown.
 pub fn alert_decision(
     settings: &RuntimeSettings,
+    camera_id: &str,
     local_time: NaiveTime,
     since_last_sent: Option<Duration>,
 ) -> AlertDecision {
-    if !settings.cat_alerts {
+    if !settings.cat_alerts_for(camera_id) {
         return AlertDecision::Disabled;
     }
     if !settings.alert_schedule.allows(local_time) {
@@ -568,22 +695,22 @@ mod tests {
             ..RuntimeSettings::default()
         };
         let noon = t(12, 0);
-        assert_eq!(alert_decision(&settings, noon, None), AlertDecision::Send);
+        assert_eq!(alert_decision(&settings, "main", noon, None), AlertDecision::Send);
         assert_eq!(
-            alert_decision(&settings, noon, Some(Duration::from_secs(9 * 60))),
+            alert_decision(&settings, "main", noon, Some(Duration::from_secs(9 * 60))),
             AlertDecision::Cooldown
         );
         assert_eq!(
-            alert_decision(&settings, noon, Some(Duration::from_secs(10 * 60))),
+            alert_decision(&settings, "main", noon, Some(Duration::from_secs(10 * 60))),
             AlertDecision::Send
         );
         assert_eq!(
-            alert_decision(&settings, t(3, 0), None),
+            alert_decision(&settings, "main", t(3, 0), None),
             AlertDecision::OutsideSchedule
         );
         settings.cat_alerts = false;
         assert_eq!(
-            alert_decision(&settings, noon, None),
+            alert_decision(&settings, "main", noon, None),
             AlertDecision::Disabled
         );
     }
@@ -592,7 +719,7 @@ mod tests {
     fn zero_cooldown_never_suppresses() {
         let settings = RuntimeSettings::default();
         assert_eq!(
-            alert_decision(&settings, t(12, 0), Some(Duration::ZERO)),
+            alert_decision(&settings, "main", t(12, 0), Some(Duration::ZERO)),
             AlertDecision::Send
         );
     }
@@ -609,6 +736,66 @@ mod tests {
         let encoded = serde_json::to_string(&settings).expect("encodable");
         assert!(encoded.contains(r#""start":"22:30""#));
         assert!(encoded.contains(r#""end":"07:00""#));
+    }
+
+    fn camera_patch(json: &str) -> SettingsPatch {
+        serde_json::from_str(json).unwrap_or_else(|e| panic!("{json}: {e}"))
+    }
+
+    #[test]
+    fn camera_switches_need_the_general_one_too() {
+        let settings = RuntimeSettings::default()
+            .with_patch(&camera_patch(r#"{"cameras":{"main":{"cat_detection":false}}}"#));
+        assert!(!settings.cat_detection_for("main"));
+        assert!(settings.cat_detection_for("cam2"), "cameras without overrides detect");
+        assert!(settings.cat_alerts_for("main"), "alerts are a separate switch");
+        let off = RuntimeSettings {
+            cat_detection: false,
+            ..settings.clone()
+        };
+        assert!(!off.cat_detection_for("cam2"), "the general switch is the master");
+    }
+
+    #[test]
+    fn camera_alerts_gate_the_alert_decision() {
+        let settings = RuntimeSettings::default()
+            .with_patch(&camera_patch(r#"{"cameras":{"cam2":{"cat_alerts":false}}}"#));
+        assert_eq!(
+            alert_decision(&settings, "cam2", t(12, 0), None),
+            AlertDecision::Disabled
+        );
+        assert_eq!(alert_decision(&settings, "main", t(12, 0), None), AlertDecision::Send);
+    }
+
+    #[test]
+    fn camera_confidence_overrides_and_null_restores_the_general_one() {
+        let settings = RuntimeSettings::default()
+            .with_patch(&camera_patch(r#"{"cameras":{"cam2":{"cat_min_confidence_percent":40}}}"#));
+        assert!(settings.validate().is_ok());
+        assert!((settings.cat_min_confidence_for("cam2") - 0.4).abs() < f32::EPSILON);
+        assert!((settings.cat_min_confidence_for("main") - 0.6).abs() < f32::EPSILON);
+        let restored = settings
+            .with_patch(&camera_patch(r#"{"cameras":{"cam2":{"cat_min_confidence_percent":null}}}"#));
+        assert!(restored.cameras.is_empty(), "defaults are not stored");
+        // An absent field leaves the override alone.
+        let kept = settings.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"cat_alerts":true}}}"#));
+        assert_eq!(kept.camera("cam2").cat_min_confidence_percent, Some(40));
+    }
+
+    #[test]
+    fn invalid_camera_ids_and_confidences_are_rejected() {
+        for id in ["garaje", "cam1", "cam10", "cam02", "cam+2", ""] {
+            let settings = RuntimeSettings::default().with_patch(&camera_patch(&format!(
+                r#"{{"cameras":{{"{id}":{{"cat_detection":false}}}}}}"#
+            )));
+            assert!(settings.validate().is_err(), "{id:?} accepted");
+        }
+        let settings = RuntimeSettings::default()
+            .with_patch(&camera_patch(r#"{"cameras":{"cam9":{"cat_min_confidence_percent":5}}}"#));
+        assert!(settings.validate().is_err());
+        assert!(
+            serde_json::from_str::<SettingsPatch>(r#"{"cameras":{"main":{"vision":false}}}"#).is_err()
+        );
     }
 
     #[test]

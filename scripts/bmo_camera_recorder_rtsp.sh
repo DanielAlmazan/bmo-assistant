@@ -115,6 +115,19 @@ cleanup() {
 # live view can freeze while the MP4s go on. Restart ffmpeg when the HLS
 # playlist stops changing (the MP4 archive only loses a few seconds).
 live_stall_seconds="${BMO_LIVE_STALL_SECONDS:-30}"
+# A stalled ffmpeg (tee + fifo blocked on a dead RTSP read) can ignore SIGINT
+# for good, which once froze the camera for hours. Escalate INT -> TERM -> KILL.
+stop_ffmpeg() {  # ffmpeg pid
+    local sig i
+    for sig in INT TERM KILL; do
+        kill "-${sig}" "$1" 2>/dev/null || return 0
+        for ((i = 0; i < 10; i++)); do
+            kill -0 "$1" 2>/dev/null || return 0
+            sleep 1
+        done
+        echo "$(date -Is) ffmpeg ignored SIG${sig}" >&2
+    done
+}
 watch_live_output() {  # ffmpeg pid
     local started now age
     started="$(date +%s)"
@@ -125,7 +138,7 @@ watch_live_output() {  # ffmpeg pid
         age="$((now - $(stat -c %Y "${live_dir}/index.m3u8" 2>/dev/null || echo "${started}")))"
         if ((age > live_stall_seconds)); then
             echo "$(date -Is) live playlist stale for ${age}s; restarting ffmpeg" >&2
-            kill -INT "$1" 2>/dev/null || true
+            stop_ffmpeg "$1"
             return
         fi
     done

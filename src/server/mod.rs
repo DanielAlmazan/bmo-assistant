@@ -162,6 +162,7 @@ impl AppServer {
             .route_service("/rutinas", self.page("rutinas.html"))
             .route_service("/dispositivos", self.page("dispositivos.html"))
             .route_service("/ajustes", self.page("ajustes.html"))
+            .route_service("/camaras", self.page("camaras.html"))
             .nest_service("/api/live", ServeDir::new("data/live"))
             .with_state(state)
             // Phones keep pages without this and would run an old chat
@@ -1081,6 +1082,7 @@ mod tests {
             ("/rutinas", "BMO · Rutinas"),
             ("/dispositivos", "BMO · Dispositivos"),
             ("/ajustes", "BMO · Ajustes"),
+            ("/camaras", "BMO · Cámaras"),
             ("/live", "BMO · Directo"),
             ("/review", "BMO · Grabaciones"),
         ] {

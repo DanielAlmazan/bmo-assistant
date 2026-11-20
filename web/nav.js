@@ -34,7 +34,9 @@
       svg: icon('<path d="M4 6h16M4 12h10M4 18h6"/><path d="m16 15 3 3-3 3"/>') },
     { href: '/dispositivos', match: ['/dispositivos'], label: 'Dispositivos', hint: 'Estancias, tipos y alias', color: 'var(--bmo-green,#7ccf72)',
       svg: icon('<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V18h6v-1.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/>') },
-    { href: '/ajustes', match: ['/ajustes'], label: 'Ajustes', hint: 'Gatos, avisos y pantalla', color: 'var(--bmo-teal,#5fc4ae)',
+    { href: '/camaras', match: ['/camaras'], label: 'Cámaras', hint: 'Gatos y avisos por cámara', color: 'var(--bmo-yellow,#f2c94c)',
+      svg: icon('<path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="4"/>') },
+    { href: '/ajustes', match: ['/ajustes'], label: 'Ajustes', hint: 'Voz y pantalla', color: 'var(--bmo-teal,#5fc4ae)',
       svg: icon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>') },
   ];
   // The menu button: three lines.

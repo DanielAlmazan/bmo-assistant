@@ -90,12 +90,13 @@ pub async fn run_cat_alert_notifier(
             let current = settings.borrow();
             alert_decision(
                 &current,
+                &alert.camera_id,
                 chrono::Local::now().time(),
                 last_sent.map(|sent| sent.elapsed()),
             )
         };
         if decision != AlertDecision::Send {
-            tracing::info!(?decision, "cat alert suppressed by runtime settings");
+            tracing::info!(?decision, camera = %alert.camera_id, "cat alert suppressed by runtime settings");
             continue;
         }
         let caption = alert_caption(&alert, public_url.as_deref());

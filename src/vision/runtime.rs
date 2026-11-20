@@ -446,7 +446,7 @@ pub fn run(
     let mut active_event_id: Option<String> = None;
     let mut last_status_log = Instant::now() - Duration::from_secs(10);
     let mut last_catalogue_maintenance = Instant::now();
-    let mut detection_enabled = settings.borrow().cat_detection;
+    let mut detection_enabled = settings.borrow().cat_detection_for(&input.camera_id);
     if !detection_enabled {
         tracing::info!("cat detection paused by runtime settings");
     }
@@ -471,7 +471,7 @@ pub fn run(
         let jpeg = jpegs.encode(&frame.preview, frame.preview_size)?;
         frame_tx.send_replace(Some(jpeg.clone()));
 
-        let wants_detection = settings.borrow().cat_detection;
+        let wants_detection = settings.borrow().cat_detection_for(&input.camera_id);
         if wants_detection != detection_enabled {
             detection_enabled = wants_detection;
             if detection_enabled {
@@ -498,7 +498,10 @@ pub fn run(
         let detections = detector.detect(rgb)?;
         let (min_confidence, ignore_on_person) = {
             let current = settings.borrow();
-            (current.cat_min_confidence(), current.ignore_cats_on_person)
+            (
+                current.cat_min_confidence_for(&input.camera_id),
+                current.ignore_cats_on_person,
+            )
         };
         let selection = select_cats(&detections, min_confidence, ignore_on_person);
         let confidence = highest_confidence(&selection.accepted, 0.0);

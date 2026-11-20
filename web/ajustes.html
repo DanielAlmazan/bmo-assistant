@@ -24,61 +24,8 @@
 <body>
 <main>
   <h1>Ajustes</h1>
-  <p class="lead">Lo que hace BMO cuando ve a los gatos, cómo te confirma las órdenes y cómo se porta su pantalla. Los cambios se aplican al momento, sin reiniciar.</p>
-  <p id="vision-warning" class="notice warn" hidden>La visión no está en marcha (desactivada en <code>config.toml</code> o detenida). Los ajustes se guardan, pero no tendrán efecto hasta que arranque.</p>
-
-  <section>
-    <h2 class="dot dot-yellow">Gatos</h2>
-    <div class="row">
-      <label for="cat_detection">Detección de gatos<span class="hint">Analiza la cámara con la Hailo y registra los eventos en «Grabaciones». Apagada, el directo sigue funcionando.</span></label>
-      <span class="switch"><input type="checkbox" id="cat_detection"><span></span></span>
-    </div>
-    <div class="row">
-      <label for="cat_confidence">Confianza mínima<span class="hint">Cuánto tiene que estar seguro el detector para contar un gato. Más alta, menos falsos avisos; más baja, detecta mejor de noche.</span></label>
-      <select id="cat_confidence">
-        <option value="40">40 %</option>
-        <option value="50">50 %</option>
-        <option value="60">60 %</option>
-        <option value="70">70 %</option>
-        <option value="80">80 %</option>
-        <option value="90">90 %</option>
-      </select>
-    </div>
-    <div class="row">
-      <label for="ignore_on_person">Ignorar gatos sobre personas<span class="hint">Descarta «gatos» dentro de una persona detectada (piernas, ropa, la silla). No avisará de un gato en tu regazo.</span></label>
-      <span class="switch"><input type="checkbox" id="ignore_on_person"><span></span></span>
-    </div>
-    <div class="row">
-      <label for="cat_alerts">Avisos por Telegram<span class="hint">Envía una foto al grupo cuando entra un gato en el plano.</span></label>
-      <span class="switch"><input type="checkbox" id="cat_alerts"><span></span></span>
-    </div>
-  </section>
-
-  <section>
-    <h2 class="dot dot-red">Cuándo avisar</h2>
-    <div class="row">
-      <label for="schedule_enabled">Limitar a un horario<span class="hint">Fuera de esta franja los gatos se siguen registrando, pero no se avisa. Si el fin es anterior al inicio, la franja cruza la medianoche.</span></label>
-      <span class="switch"><input type="checkbox" id="schedule_enabled"><span></span></span>
-    </div>
-    <div class="row">
-      <div class="times">
-        <label for="schedule_start">De</label><input type="time" id="schedule_start" step="60">
-        <label for="schedule_end">a</label><input type="time" id="schedule_end" step="60">
-      </div>
-    </div>
-    <div class="row">
-      <label for="cooldown">Tiempo mínimo entre avisos<span class="hint">Evita una ráfaga de mensajes si el gato entra y sale varias veces.</span></label>
-      <select id="cooldown">
-        <option value="0">Sin límite</option>
-        <option value="5">5 min</option>
-        <option value="10">10 min</option>
-        <option value="15">15 min</option>
-        <option value="30">30 min</option>
-        <option value="60">1 h</option>
-        <option value="120">2 h</option>
-      </select>
-    </div>
-  </section>
+  <p class="lead">Cómo te confirma BMO las órdenes y cómo se porta su pantalla. Los cambios se aplican al momento, sin reiniciar.</p>
+  <p class="notice">La detección de gatos y sus avisos están ahora en <a href="/camaras">Cámaras</a>, con ajustes para cada cámara.</p>
 
   <section>
     <h2 class="dot dot-blue">Voz</h2>
@@ -135,7 +82,7 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const fields = ['cat_detection','cat_confidence','ignore_on_person','cat_alerts','schedule_enabled','schedule_start','schedule_end','cooldown','confirm_chime','face_subtitles','sleep_enabled','sleep_start','sleep_end','screen_off','face_brightness'];
+const fields = ['confirm_chime','face_subtitles','sleep_enabled','sleep_start','sleep_end','screen_off','face_brightness'];
 const status = $('status');
 
 function setStatus(text, error = false) {
@@ -152,24 +99,8 @@ function setSelect(select, value, label) {
   select.value = text;
 }
 
-function render({settings, vision_available}) {
-  $('vision-warning').hidden = vision_available;
-  $('cat_detection').checked = settings.cat_detection;
-  setSelect($('cat_confidence'), settings.cat_min_confidence_percent, value => `${value} %`);
-  $('ignore_on_person').checked = settings.ignore_cats_on_person;
-  $('cat_confidence').disabled = !settings.cat_detection;
-  $('ignore_on_person').disabled = !settings.cat_detection;
-  $('cat_alerts').checked = settings.cat_alerts;
-  $('schedule_enabled').checked = settings.alert_schedule.enabled;
-  $('schedule_start').value = settings.alert_schedule.start;
-  $('schedule_end').value = settings.alert_schedule.end;
-  setSelect($('cooldown'), settings.alert_cooldown_minutes, value => `${value} min`);
+function render({settings}) {
   $('confirm_chime').checked = settings.confirm_chime;
-  const alertsOff = !settings.cat_alerts;
-  $('schedule_enabled').disabled = alertsOff;
-  $('cooldown').disabled = alertsOff;
-  $('schedule_start').disabled = alertsOff || !settings.alert_schedule.enabled;
-  $('schedule_end').disabled = alertsOff || !settings.alert_schedule.enabled;
   $('face_subtitles').checked = settings.face_subtitles;
   $('face_brightness').value = settings.face_brightness_percent;
   paintBrightness(settings.face_brightness_percent);
@@ -210,26 +141,10 @@ async function save(patch) {
     await load();
     return;
   } finally {
-    ['cat_detection','cat_alerts','confirm_chime','face_subtitles','sleep_enabled','face_brightness'].forEach(id => $(id).disabled = false);
+    ['confirm_chime','face_subtitles','sleep_enabled','face_brightness'].forEach(id => $(id).disabled = false);
   }
 }
 
-function schedulePatch() {
-  return {alert_schedule: {
-    enabled: $('schedule_enabled').checked,
-    start: $('schedule_start').value,
-    end: $('schedule_end').value,
-  }};
-}
-
-$('cat_detection').addEventListener('change', e => save({cat_detection: e.target.checked}));
-$('cat_alerts').addEventListener('change', e => save({cat_alerts: e.target.checked}));
-$('cat_confidence').addEventListener('change', e => save({cat_min_confidence_percent: Number(e.target.value)}));
-$('ignore_on_person').addEventListener('change', e => save({ignore_cats_on_person: e.target.checked}));
-$('schedule_enabled').addEventListener('change', () => save(schedulePatch()));
-$('schedule_start').addEventListener('change', () => save(schedulePatch()));
-$('schedule_end').addEventListener('change', () => save(schedulePatch()));
-$('cooldown').addEventListener('change', e => save({alert_cooldown_minutes: Number(e.target.value)}));
 $('confirm_chime').addEventListener('change', e => save({confirm_chime: e.target.checked}));
 function sleepPatch() {
   return {face_sleep: {

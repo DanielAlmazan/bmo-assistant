@@ -56,6 +56,22 @@
 - `[tts] cache_max_mb` goes from 300 to 600 MB by default (the times take up
   ~150 MB).
 
+## 2026-11-18 — «Cámaras» section with per-camera settings
+
+- New page `/camaras` (in the menu): the cat settings («General» and «Cuándo
+  avisar») move out of `/ajustes` and, below them, each camera has its own
+  detection, its own alerts and an optional minimum confidence («Como en
+  general» by default). The general switches take precedence: a camera
+  detects or alerts only if both the general switch and its own are on.
+- `settings.rs`: `cameras` field in `data/settings.json` (only cameras with
+  changes are stored) and in `PATCH /api/settings`
+  (`{"cameras":{"main":{"cat_detection":false}}}`; `null` for the confidence
+  goes back to the general one). Vision and `alert_decision` use the values
+  of their own camera.
+- Yi watchdog: if ffmpeg ignores SIGINT, it insists with SIGTERM and then
+  SIGKILL. A hung ffmpeg once left the Yi without live view or recording for
+  eight hours even though the service showed as active.
+
 ## 2026-11-18 — Second camera (YI Home over RTSP) and undistorted camera view
 
 - `bmo-camera-yi.service` + `scripts/bmo_camera_recorder_rtsp.sh`: records
