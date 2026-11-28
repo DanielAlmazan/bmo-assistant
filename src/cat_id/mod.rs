@@ -1,0 +1,22 @@
+//! Which cat is it: the groundwork for telling the household's cats apart.
+//!
+//! Every cat-presence event is archived as a [`archive::Sighting`]: the plain
+//! frame plus a square crop around each detected cat. When the Telegram
+//! alert for it goes out, the message id is linked to the sighting, so a
+//! reply quoting that photo («Aquí sale Luna») labels it
+//! ([`feedback::parse_correction`]). Labelled sightings are kept for good and
+//! are the training data of the identifier that will name the cat in the
+//! alert; unlabelled ones expire after [`archive::UNLABELLED_RETENTION_DAYS`].
+//!
+//! The cats' names come from `BMO_CAT_NAMES` (comma separated, in `.env`),
+//! never from the repository.
+
+// Archiving and cropping are only called by the vision runtime.
+#![cfg_attr(not(feature = "hailo-vision"), allow(dead_code))]
+
+pub mod archive;
+pub mod crop;
+pub mod feedback;
+
+pub use archive::CatArchive;
+pub use feedback::{CatNames, Correction};

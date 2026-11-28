@@ -1,0 +1,142 @@
+//! Square cat crops cut from a packed RGB frame.
+//!
+//! The identifier works on fixed-size squares, so every crop is the
+//! detection box grown to a square with some margin, kept inside the frame,
+//! and resized (bilinear) to [`CROP_SIZE`]. Boxes are normalised, so the
+//! same detection fits any frame of the scene (the detector's stretched
+//! 640×640 input or the preview at the camera's real aspect ratio).
+
+/// Side of every stored crop, in pixels.
+pub const CROP_SIZE: u32 = 224;
+
+/// Extra room around the box on each side, as a fraction of its longer side.
+const MARGIN: f32 = 0.15;
+
+/// A detection box in normalised coordinates (0.0 to 1.0).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NormBox {
+    /// Left edge.
+    pub x_min: f32,
+    /// Top edge.
+    pub y_min: f32,
+    /// Right edge.
+    pub x_max: f32,
+    /// Bottom edge.
+    pub y_max: f32,
+}
+
+/// Pixel square `(x, y, side)` covering `bbox` on a `width`×`height` frame,
+/// or `None` when the frame or the box is empty.
+pub fn square_region(bbox: NormBox, width: u32, height: u32) -> Option<(u32, u32, u32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let (w, h) = (width as f32, height as f32);
+    let x0 = bbox.x_min.clamp(0.0, 1.0) * w;
+    let x1 = bbox.x_max.clamp(0.0, 1.0) * w;
+    let y0 = bbox.y_min.clamp(0.0, 1.0) * h;
+    let y1 = bbox.y_max.clamp(0.0, 1.0) * h;
+    if x1 - x0 < 1.0 || y1 - y0 < 1.0 {
+        return None;
+    }
+    let longer = (x1 - x0).max(y1 - y0);
+    let side = (longer * (1.0 + 2.0 * MARGIN)).min(w.min(h)).max(1.0);
+    let left = ((x0 + x1) / 2.0 - side / 2.0).clamp(0.0, w - side);
+    let top = ((y0 + y1) / 2.0 - side / 2.0).clamp(0.0, h - side);
+    let side_px = (side.round() as u32).clamp(1, width.min(height));
+    let left_px = (left.round() as u32).min(width - side_px);
+    let top_px = (top.round() as u32).min(height - side_px);
+    Some((left_px, top_px, side_px))
+}
+
+/// Cut the square around `bbox` from a packed RGB frame and resize it to
+/// [`CROP_SIZE`]². `None` when the frame is malformed or the box is empty.
+pub fn square_crop(rgb: &[u8], width: u32, height: u32, bbox: NormBox) -> Option<Vec<u8>> {
+    if rgb.len() != (width as usize) * (height as usize) * 3 {
+        return None;
+    }
+    let (left, top, side) = square_region(bbox, width, height)?;
+    let out = CROP_SIZE as usize;
+    let mut crop = vec![0u8; out * out * 3];
+    let scale = side as f32 / out as f32;
+    let last = (side - 1) as f32;
+    let pixel = |x: u32, y: u32, channel: usize| -> f32 {
+        f32::from(rgb[((y as usize) * (width as usize) + x as usize) * 3 + channel])
+    };
+    for oy in 0..out {
+        let sy = ((oy as f32 + 0.5) * scale - 0.5).clamp(0.0, last);
+        let (y0, fy) = (sy.floor() as u32, sy.fract());
+        let y1 = (y0 + 1).min(side - 1);
+        for ox in 0..out {
+            let sx = ((ox as f32 + 0.5) * scale - 0.5).clamp(0.0, last);
+            let (x0, fx) = (sx.floor() as u32, sx.fract());
+            let x1 = (x0 + 1).min(side - 1);
+            for channel in 0..3 {
+                let top_row = pixel(left + x0, top + y0, channel) * (1.0 - fx)
+                    + pixel(left + x1, top + y0, channel) * fx;
+                let bottom_row = pixel(left + x0, top + y1, channel) * (1.0 - fx)
+                    + pixel(left + x1, top + y1, channel) * fx;
+                let value = top_row * (1.0 - fy) + bottom_row * fy;
+                crop[(oy * out + ox) * 3 + channel] = value.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Some(crop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn norm(x_min: f32, y_min: f32, x_max: f32, y_max: f32) -> NormBox {
+        NormBox {
+            x_min,
+            y_min,
+            x_max,
+            y_max,
+        }
+    }
+
+    #[test]
+    fn region_is_a_centred_square_with_margin() {
+        // 100×50 px box in the middle of a 640×360 frame.
+        let bbox = norm(270.0 / 640.0, 155.0 / 360.0, 370.0 / 640.0, 205.0 / 360.0);
+        let (x, y, side) = square_region(bbox, 640, 360).expect("region");
+        assert_eq!(side, 130);
+        assert_eq!((x, y), (255, 115));
+    }
+
+    #[test]
+    fn region_stays_inside_the_frame() {
+        let (x, y, side) = square_region(norm(0.9, 0.9, 1.0, 1.0), 640, 360).expect("region");
+        assert!(x + side <= 640 && y + side <= 360);
+        let (x, y, side) = square_region(norm(0.0, 0.0, 1.0, 1.0), 640, 360).expect("region");
+        assert_eq!((x, y, side), (140, 0, 360));
+    }
+
+    #[test]
+    fn empty_boxes_and_frames_give_nothing() {
+        assert_eq!(square_region(norm(0.5, 0.5, 0.5, 0.6), 640, 360), None);
+        assert_eq!(square_region(norm(0.1, 0.1, 0.2, 0.2), 0, 360), None);
+        assert_eq!(
+            square_crop(&[0; 10], 640, 360, norm(0.1, 0.1, 0.2, 0.2)),
+            None
+        );
+    }
+
+    #[test]
+    fn crop_has_the_fixed_size_and_the_source_colour() {
+        let (width, height) = (64u32, 48u32);
+        let mut rgb = vec![0u8; (width * height * 3) as usize];
+        // Paint the right half red.
+        for y in 0..height {
+            for x in width / 2..width {
+                rgb[((y * width + x) * 3) as usize] = 255;
+            }
+        }
+        let crop = square_crop(&rgb, width, height, norm(0.75, 0.25, 0.95, 0.75)).expect("crop");
+        assert_eq!(crop.len(), (CROP_SIZE * CROP_SIZE * 3) as usize);
+        let centre = ((CROP_SIZE / 2 * CROP_SIZE + CROP_SIZE / 2) * 3) as usize;
+        assert_eq!(&crop[centre..centre + 3], &[255, 0, 0]);
+    }
+}

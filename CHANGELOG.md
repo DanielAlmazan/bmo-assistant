@@ -1,5 +1,18 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — Cat alerts can be corrected: «Aquí sale Luna»
+
+- Every cat-presence event is archived for the coming cat identifier
+  (`src/cat_id/`): the plain frame plus a 224×224 square crop around each
+  detected cat, in `data/cat-id/sightings/<camera>-<event>/`
+  (`BMO_CAT_ID_DIR`). Unlabelled sightings expire after 30 days; labelled
+  ones are kept as training data.
+- Replying in Telegram to a cat alert, quoting it, labels its photo:
+  «Aquí sale <name>», «Salen los dos», «No es Luna, es Nube» or «No es un
+  gato» (voice notes too). Names come from `BMO_CAT_NAMES`; BMO confirms,
+  says what the earlier label was when it changes, and asks again for «No
+  es Luna» alone. Replies that aren't corrections go to the normal chat.
+
 ## 2026-11-20 — The web is one Svelte app; live device states; device names
 
 - The web pages are now one app (`web-app/`: Svelte 5, Vite, TypeScript,

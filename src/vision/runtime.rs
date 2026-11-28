@@ -431,6 +431,10 @@ pub fn run(
     let hef_path = config.model_dir.join(&config.object_model);
     let mut camera = CameraCapture::new(&input, config.camera_fps, &config.camera_device)?;
     let mut jpegs = Jpegs::default();
+    // A second encoder for the fixed-size cat crops, so neither one has to
+    // rebuild its pipeline when the size changes.
+    let mut crop_jpegs = Jpegs::default();
+    let cat_archive = crate::cat_id::CatArchive::from_env();
     let mut detector = HailoYoloDetector::new(hef_path)?;
     let mut gate = PresenceGate::new(config.cat_enter_frames, config.cat_exit_frames);
     let event_root = input.event_root.clone();
@@ -534,7 +538,7 @@ pub fn run(
                         ended_at: None,
                         confidence,
                     });
-                    active_event_id = Some(id);
+                    active_event_id = Some(id.clone());
                     // Mark what the detector took for a cat, so false
                     // positives are obvious from the Telegram photo.
                     // Boxes are normalised, so they fit the preview too.
@@ -545,6 +549,7 @@ pub fn run(
                         frame.preview_size.1 as usize,
                         &selection.accepted,
                     );
+                    let plain = jpeg.clone();
                     let photo = match jpegs.encode(&annotated, frame.preview_size) {
                         Ok(photo) => photo,
                         Err(error) => {
@@ -552,9 +557,20 @@ pub fn run(
                             jpeg
                         }
                     };
+                    let sighting_id = archive_sighting(
+                        &cat_archive,
+                        &mut crop_jpegs,
+                        &frame,
+                        &plain,
+                        &selection.accepted,
+                        &id,
+                        &input.camera_id,
+                        now,
+                    );
                     let alert = CatAlert {
                         confidence,
                         jpeg: photo,
+                        sighting_id,
                         camera: input.label.clone(),
                         camera_id: input.camera_id.clone(),
                     };
@@ -596,6 +612,57 @@ pub fn run(
 
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Store the sighting (plain frame + one crop per cat) for the cat
+/// identifier and return its id, or `None` if it couldn't be stored: the
+/// alert still goes out, it just can't be corrected.
+#[allow(clippy::too_many_arguments)]
+fn archive_sighting(
+    archive: &crate::cat_id::CatArchive,
+    crop_jpegs: &mut Jpegs,
+    frame: &Frame,
+    plain_jpeg: &[u8],
+    cats: &[Detection],
+    event_id: &str,
+    camera_id: &str,
+    taken_at: chrono::DateTime<Utc>,
+) -> Option<Arc<str>> {
+    use crate::cat_id::crop::{CROP_SIZE, NormBox, square_crop};
+    let (width, height) = frame.preview_size;
+    let mut crops = Vec::with_capacity(cats.len());
+    for cat in cats {
+        let bbox = NormBox { x_min: cat.x_min, y_min: cat.y_min, x_max: cat.x_max, y_max: cat.y_max };
+        let Some(rgb) = square_crop(&frame.preview, width, height, bbox) else {
+            tracing::warn!(?bbox, "cat box gives no crop; skipping it");
+            continue;
+        };
+        match crop_jpegs.encode(&rgb, (CROP_SIZE, CROP_SIZE)) {
+            Ok(jpeg) => crops.push((bbox, cat.confidence, jpeg)),
+            Err(error) => tracing::warn!(%error, "failed to encode cat crop"),
+        }
+    }
+    let new = crate::cat_id::archive::NewSighting {
+        event_id,
+        camera_id,
+        taken_at,
+        frame_jpeg: plain_jpeg,
+        crops: crops.iter().map(|(bbox, confidence, jpeg)| (*bbox, *confidence, &jpeg[..])).collect(),
+    };
+    let sighting = match archive.save(new) {
+        Ok(sighting) => sighting,
+        Err(error) => {
+            tracing::warn!(%error, "failed to archive cat sighting");
+            return None;
+        }
+    };
+    match archive.prune(taken_at) {
+        Ok(0) => {}
+        Ok(removed) => tracing::info!(removed, "expired unlabelled cat sightings pruned"),
+        Err(error) => tracing::warn!(%error, "failed to prune cat sightings"),
+    }
+    tracing::info!(id = %sighting.id, crops = sighting.crops.len(), "cat sighting archived");
+    Some(Arc::from(sighting.id))
 }
 
 /// Cat detections that survived filtering for one frame.

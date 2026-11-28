@@ -250,6 +250,77 @@ impl TelegramBot {
         Ok(())
     }
 
+    /// Label the cat sighting behind a quoted alert from `text`. Returns
+    /// `false` when `quoted` isn't a cat alert or `text` isn't a
+    /// correction, so the message goes on to the normal chat.
+    async fn handle_cat_correction(
+        &self,
+        bot: &Bot,
+        msg: &Message,
+        quoted: &Message,
+        user: i64,
+        text: &str,
+    ) -> bool {
+        use crate::cat_id::{CatArchive, CatNames, Correction, feedback};
+
+        let archive = CatArchive::from_env();
+        let (chat_id, message_id) = (msg.chat.id.0, quoted.id.0);
+        let lookup = {
+            let archive = archive.clone();
+            tokio::task::spawn_blocking(move || archive.sighting_for_message(chat_id, message_id))
+                .await
+        };
+        let sighting = match lookup {
+            Ok(Ok(Some(sighting))) => sighting,
+            Ok(Ok(None)) => return false,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "failed to look up the cat sighting of a quoted message");
+                return false;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "cat sighting lookup task failed");
+                return false;
+            }
+        };
+        let names = CatNames::from_env();
+        let reply = match feedback::parse_correction(text, &names) {
+            None => return false,
+            Some(Correction::UnknownName(name)) => feedback::unknown_name_reply(&name, &names),
+            Some(Correction::Unclear) => feedback::unclear_reply(&names),
+            Some(Correction::Label(label)) => {
+                let id = sighting.id.clone();
+                let stored = {
+                    let label = label.clone();
+                    tokio::task::spawn_blocking(move || {
+                        archive.label(&id, label, user, chrono::Utc::now())
+                    })
+                    .await
+                };
+                match stored {
+                    Ok(Ok((_, previous))) => {
+                        tracing::info!(sighting = %sighting.id, ?label, user, "cat sighting labelled");
+                        feedback::confirmation(&label, previous.as_ref())
+                    }
+                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                        feedback::EXPIRED_REPLY.to_string()
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, sighting = %sighting.id, "failed to store cat label");
+                        "No he podido apuntarlo. Inténtalo otra vez.".to_string()
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "cat label task failed");
+                        "No he podido apuntarlo. Inténtalo otra vez.".to_string()
+                    }
+                }
+            }
+        };
+        if let Err(error) = reply_text(bot, msg, reply).await {
+            tracing::warn!(%error, "failed to answer a cat correction");
+        }
+        true
+    }
+
     /// Handle a single Telegram message: allowlist check, resolve text,
     /// route to (1) device control, (2) LLM, and respond with text +
     /// optional voice note.
@@ -305,6 +376,13 @@ impl TelegramBot {
                 tracing::warn!(%error, "failed to send Telegram greeting");
             }
             return Ok(());
+        }
+
+        // A reply quoting a cat alert («Aquí sale Luna») labels that sighting.
+        if let Some(quoted) = msg.reply_to_message() {
+            if self.handle_cat_correction(bot, &msg, quoted, user, &text).await {
+                return Ok(());
+            }
         }
 
         // Runtime settings commands (`/ajustes`, `/horario`, `/intervalo`).

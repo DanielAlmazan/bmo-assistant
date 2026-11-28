@@ -15,6 +15,8 @@ pub struct CatAlert {
     pub confidence: f32,
     /// JPEG snapshot captured at detection time.
     pub jpeg: Arc<[u8]>,
+    /// Archived sighting ([`crate::cat_id`]) a reply to the alert labels.
+    pub sighting_id: Option<Arc<str>>,
     /// Name of the camera that saw the cat, when several are configured.
     pub camera: Option<Arc<str>>,
     /// Id of that camera ([`crate::cameras::MAIN_ID`], `cam2`…), for the link.
@@ -84,6 +86,7 @@ pub async fn run_cat_alert_notifier(
         tracing::warn!("{PUBLIC_URL_ENV} unset or not an http(s) URL; cat alerts go without a camera link");
     }
     let mut last_sent: Option<Instant> = None;
+    let archive = crate::cat_id::CatArchive::from_env();
 
     while let Some(alert) = alerts.recv().await {
         let decision = {
@@ -108,9 +111,12 @@ pub async fn run_cat_alert_notifier(
                 .caption(caption.clone())
                 .await
             {
-                Ok(_) => {
+                Ok(message) => {
                     delivered = true;
                     tracing::info!(chat_id, "Telegram cat alert sent");
+                    if let Some(sighting_id) = alert.sighting_id.clone() {
+                        link_alert_message(&archive, chat_id, message.id.0, sighting_id).await;
+                    }
                 }
                 Err(error) => {
                     tracing::warn!(chat_id, %error, "failed to send Telegram cat alert");
@@ -123,6 +129,25 @@ pub async fn run_cat_alert_notifier(
     }
 }
 
+/// Remember which sighting an alert message shows, so a reply quoting it
+/// can label it.
+async fn link_alert_message(
+    archive: &crate::cat_id::CatArchive,
+    chat_id: i64,
+    message_id: i32,
+    sighting_id: Arc<str>,
+) {
+    let archive = archive.clone();
+    let linked =
+        tokio::task::spawn_blocking(move || archive.link_message(chat_id, message_id, &sighting_id))
+            .await;
+    match linked {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, chat_id, "failed to link cat alert to its sighting"),
+        Err(error) => tracing::warn!(%error, "cat alert link task failed"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +156,7 @@ mod tests {
         CatAlert {
             confidence: 0.834,
             jpeg: Arc::from(&[][..]),
+            sighting_id: None,
             camera: camera.map(Arc::from),
             camera_id: Arc::from(id),
         }

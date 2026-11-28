@@ -1,6 +1,7 @@
 mod archive;
 mod audio;
 mod cameras;
+mod cat_id;
 mod config;
 mod domotics;
 mod lipsync;
