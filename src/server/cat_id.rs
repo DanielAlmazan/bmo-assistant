@@ -7,6 +7,7 @@
 //! buttons). Labels from the web are stored with user id 0.
 //! `GET /api/cat-id/sightings/{id}/guess` asks the identifier (see
 //! [`crate::cat_id::identify`]) what it thinks each crop is.
+//! `GET /api/litter?days=N` is the litter-box log of the last N days.
 
 use std::sync::Arc;
 
@@ -34,6 +35,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/cat-id/sightings", get(list))
         .route("/api/cat-id/sightings/{id}/label", post(label))
         .route("/api/cat-id/sightings/{id}/guess", get(guess))
+        .route("/api/litter", get(litter_table))
         .route("/api/cat-id/sightings/{id}/{file}", get(image))
 }
 
@@ -191,4 +193,43 @@ async fn guess(
             .collect(),
         reason,
     }))
+}
+
+#[derive(Deserialize)]
+struct LitterQuery {
+    #[serde(default)]
+    days: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct LitterView {
+    /// The litter-box camera, `null` when none is marked.
+    camera_id: Option<String>,
+    camera_name: Option<String>,
+    names: Vec<String>,
+    days: Vec<crate::cat_id::litter::Day>,
+}
+
+async fn litter_table(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<LitterQuery>,
+) -> Result<Json<LitterView>, ApiError> {
+    let days = query.days.unwrap_or(14).clamp(1, 60);
+    let names = CatNames::from_env().names().to_vec();
+    Ok(Json(
+        match crate::litter::table(&state, days).await.map_err(internal)? {
+            Some((camera_id, camera_name, days)) => LitterView {
+                camera_id: Some(camera_id),
+                camera_name: Some(camera_name),
+                names,
+                days,
+            },
+            None => LitterView {
+                camera_id: None,
+                camera_name: None,
+                names,
+                days: Vec::new(),
+            },
+        },
+    ))
 }

@@ -198,17 +198,22 @@ async fn probe_all(state: &AppState) -> Vec<Probe> {
     probes
 }
 
+/// A Telegram client for proactive messages (IPv4, like the bot), or
+/// `None` without a token.
+pub(crate) fn alert_bot(token: Option<String>) -> Option<teloxide::Bot> {
+    let token = token.filter(|token| !token.is_empty())?;
+    teloxide::net::default_reqwest_settings()
+        .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+        .timeout(Duration::from_secs(40))
+        .build()
+        .map_err(|error| tracing::warn!(%error, "no Telegram client for proactive messages"))
+        .ok()
+        .map(|client| teloxide::Bot::with_client(token, client))
+}
+
 /// Probe forever and send what changes to the alert chats.
 pub async fn run(state: Arc<AppState>, token: Option<String>) {
-    let bot = token.filter(|token| !token.is_empty()).and_then(|token| {
-        teloxide::net::default_reqwest_settings()
-            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
-            .timeout(Duration::from_secs(40))
-            .build()
-            .map_err(|error| tracing::warn!(%error, "health alerts: no Telegram client"))
-            .ok()
-            .map(|client| teloxide::Bot::with_client(token, client))
-    });
+    let bot = alert_bot(token);
     let mut watch = Watch::default();
     let mut first_round = true;
     // Let the services settle after a restart before the first round.
@@ -221,7 +226,11 @@ pub async fn run(state: Arc<AppState>, token: Option<String>) {
         if first_round {
             first_round = false;
             let keys: Vec<&str> = probes.iter().map(|probe| probe.key.as_str()).collect();
-            tracing::info!(?keys, failing = probes.iter().filter(|p| p.problem.is_some()).count(), "health watchdog running");
+            tracing::info!(
+                ?keys,
+                failing = probes.iter().filter(|p| p.problem.is_some()).count(),
+                "health watchdog running"
+            );
         }
         let messages = watch.observe(&probes);
         if !messages.is_empty() && state.settings.current().health_alerts {
@@ -233,7 +242,8 @@ pub async fn run(state: Arc<AppState>, token: Option<String>) {
     }
 }
 
-async fn send(bot: &teloxide::Bot, text: &str) {
+/// Send `text` to every alert chat.
+pub(crate) async fn send(bot: &teloxide::Bot, text: &str) {
     use teloxide::prelude::*;
     for &chat_id in crate::telegram::access::alert_chat_ids() {
         if let Err(error) = bot.send_message(ChatId(chat_id), text).await {

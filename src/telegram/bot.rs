@@ -466,6 +466,15 @@ impl TelegramBot {
             }
         }
 
+        // Litter-box log.
+        if text.as_str().split_once('@').map_or(text.as_str(), |(command, _)| command) == "/arenero" {
+            let summary = crate::litter::summary(&self.state).await;
+            if let Err(error) = reply_text(bot, &msg, summary).await {
+                tracing::warn!(%error, "failed to send the litter summary");
+            }
+            return Ok(());
+        }
+
         // Runtime settings commands (`/ajustes`, `/horario`, `/intervalo`).
         if let Some(command) = settings_menu::parse_settings_command(&text) {
             self.handle_settings_command(bot, &msg, command).await;

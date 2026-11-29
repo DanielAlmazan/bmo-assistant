@@ -20,6 +20,9 @@
   let error = $state('');
   let saving = $state('');
   let open = $state<Sighting | null>(null);
+  interface CatDay { visits: number; minutes: number }
+  interface LitterView { camera_id: string | null; camera_name: string | null; names: string[]; days: { date: string; cats: Record<string, CatDay>; unknown: number }[] }
+  let litter = $state<LitterView | null>(null);
   interface GuessView { guesses: ({ name: string | null; confident: boolean; margin: number } | null)[]; reason?: string }
   let guess = $state<string>('');
 
@@ -51,7 +54,12 @@
       loading = false;
     }
   }
-  onMount(() => { void cameras.load(); void load(); });
+  onMount(() => {
+    void cameras.load();
+    void load();
+    get<LitterView>('/api/litter?days=7').then((view) => { litter = view; }).catch(() => {});
+  });
+  const day = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' });
 
   function choiceOf(label: Label | undefined): string | null {
     if (!label) return null;
@@ -86,6 +94,30 @@
 <main class="page">
   <CamerasHeader picker={false} />
   <p class="lead">Di quién sale en cada foto. Con cada respuesta BMO aprende a distinguir a tus gatos.</p>
+  {#if litter?.camera_id && litter.days.length}
+    <section class="group" aria-labelledby="litter">
+      <h2 id="litter" class="eyebrow">Arenero · {litter.camera_name}</h2>
+      <div class="list litter">
+        <table>
+          <thead><tr><th scope="col">Día</th>{#each litter.names as name (name)}<th scope="col">{name}</th>{/each}<th scope="col" title="Sin identificar">¿?</th></tr></thead>
+          <tbody>
+            {#each litter.days as d (d.date)}
+              <tr>
+                <th scope="row">{day(d.date)}</th>
+                {#each litter.names as name (name)}
+                  {@const c = d.cats[name]}
+                  <td>{c ? c.visits : 0}{#if c?.minutes}<small> · {Math.round(c.minutes)} min</small>{/if}</td>
+                {/each}
+                <td class="muted">{d.unknown || ''}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+      <small class="meta">Visitas por día. «¿?» son las que BMO aún no sabe de quién son: etiquétalas abajo.</small>
+    </section>
+  {/if}
+
   <div class="segmented" role="radiogroup" aria-label="Qué fotos">
     <button type="button" role="radio" aria-checked={!all} onclick={() => { all = false; void load(); }}>Sin etiquetar</button>
     <button type="button" role="radio" aria-checked={all} onclick={() => { all = true; void load(); }}>Todas</button>
@@ -150,4 +182,10 @@
   .choices button { flex: 1 1 auto; }
   .frame { width: 100%; border-radius: 12px; }
   .guess { margin: 0; color: var(--bmo-muted); }
+  .litter { overflow-x: auto; }
+  .litter table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .litter th, .litter td { padding: 8px 12px; text-align: left; border-top: 1px solid var(--bmo-line); white-space: nowrap; }
+  .litter thead th { border-top: 0; color: var(--bmo-muted); font-weight: 600; font-size: .8125rem; }
+  .litter tbody th { font-weight: 500; text-transform: capitalize; }
+  .litter small, .muted { color: var(--bmo-muted); }
 </style>

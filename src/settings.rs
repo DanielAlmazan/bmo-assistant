@@ -112,6 +112,10 @@ pub struct CameraSettings {
     pub cat_alerts: bool,
     /// This camera's minimum confidence; `None` uses the general one.
     pub cat_min_confidence_percent: Option<u8>,
+    /// This camera watches the litter box: its cats feed the litter log
+    /// ([`crate::cat_id::litter`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub litter_box: bool,
 }
 
 impl Default for CameraSettings {
@@ -121,6 +125,7 @@ impl Default for CameraSettings {
             cat_detection: true,
             cat_alerts: true,
             cat_min_confidence_percent: None,
+            litter_box: false,
         }
     }
 }
@@ -140,6 +145,8 @@ pub struct CameraSettingsPatch {
     /// this camera's own threshold.
     #[serde(default, deserialize_with = "double_option")]
     pub cat_min_confidence_percent: Option<Option<u8>>,
+    /// New litter-box mark.
+    pub litter_box: Option<bool>,
 }
 
 /// Distinguish an absent field (`None`) from an explicit `null` (`Some(None)`).
@@ -262,6 +269,11 @@ impl RuntimeSettings {
     /// Camera `id`'s name as renamed by the user, if it was.
     pub fn camera_name(&self, id: &str) -> Option<&str> {
         self.cameras.get(id).and_then(|camera| camera.name.as_deref())
+    }
+
+    /// The camera that watches the litter box, if one is marked.
+    pub fn litter_camera(&self) -> Option<&str> {
+        self.cameras.iter().find(|(_, camera)| camera.litter_box).map(|(id, _)| id.as_str())
     }
 
     /// Whether the cat detector should run on camera `id`.
@@ -396,6 +408,9 @@ impl RuntimeSettings {
             }
             if let Some(value) = camera_patch.cat_min_confidence_percent {
                 camera.cat_min_confidence_percent = value;
+            }
+            if let Some(value) = camera_patch.litter_box {
+                camera.litter_box = value;
             }
             if camera == CameraSettings::default() {
                 next.cameras.remove(id);

@@ -88,6 +88,35 @@ pub struct Sighting {
     /// The owner's answer, once given.
     #[serde(default)]
     pub label: Option<Labelling>,
+    /// When the presence gate saw the cat leave, once it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<DateTime<Utc>>,
+    /// What the identifier thought, the last time it was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guess: Option<StoredGuess>,
+}
+
+/// The identifier's answer for a sighting, kept for the litter-box log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredGuess {
+    /// The cats it saw (one per crop it was sure of); empty: not a cat.
+    pub names: Vec<String>,
+    /// Whether it was sure of every crop.
+    pub confident: bool,
+    /// When it was asked.
+    pub at: DateTime<Utc>,
+}
+
+impl Sighting {
+    /// The cats in this sighting: the owner's label, else the identifier's
+    /// confident guess. `None`: unknown; `Some([])`: not a cat.
+    pub fn cats(&self) -> Option<Vec<String>> {
+        match self.label.as_ref().map(|labelling| &labelling.label) {
+            Some(CatLabel::Cats { names }) => Some(names.clone()),
+            Some(CatLabel::NotACat) => Some(Vec::new()),
+            None => self.guess.as_ref().filter(|guess| guess.confident).map(|guess| guess.names.clone()),
+        }
+    }
 }
 
 /// What the vision loop hands over for a new sighting.
@@ -168,6 +197,8 @@ impl CatArchive {
             frame: FRAME_FILE.to_string(),
             crops,
             label: None,
+            ended_at: None,
+            guess: None,
         };
         write_record(&dir, &sighting)?;
         Ok(sighting)
@@ -269,6 +300,23 @@ impl CatArchive {
         let previous = sighting.label.replace(Labelling { label, by_user, at });
         write_record(&dir, &sighting)?;
         Ok((sighting, previous))
+    }
+
+    /// Record when the cat of sighting `id` left. A missing sighting (the
+    /// event started before the archive existed) is not an error.
+    pub fn set_ended(&self, id: &str, at: DateTime<Utc>) -> io::Result<()> {
+        let dir = self.sighting_dir(id)?;
+        let Some(mut sighting) = read_record(&dir)? else { return Ok(()) };
+        sighting.ended_at = Some(at);
+        write_record(&dir, &sighting)
+    }
+
+    /// Store the identifier's answer for sighting `id`.
+    pub fn set_guess(&self, id: &str, guess: StoredGuess) -> io::Result<()> {
+        let dir = self.sighting_dir(id)?;
+        let Some(mut sighting) = read_record(&dir)? else { return Ok(()) };
+        sighting.guess = Some(guess);
+        write_record(&dir, &sighting)
     }
 
     /// Delete unlabelled sightings older than [`UNLABELLED_RETENTION_DAYS`]

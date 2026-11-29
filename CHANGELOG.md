@@ -1,5 +1,19 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — Litter-box log
+
+- A camera can be marked as the litter box (Cámaras › Avisos, «Vigila el
+  arenero»; `cameras.<id>.litter_box`, one at a time). Its cat sightings are
+  visits: who from the label or the identifier's confident guess (now stored
+  on the sighting, `guess`), how long from `ended_at` (recorded when the
+  presence gate sees the cat leave).
+- Cámaras › Gatos shows visits per cat and day for the last week
+  (`GET /api/litter?days=N`); Telegram `/arenero` sends a summary.
+- Every hour `src/litter.rs` compares each cat's last 24 h with its previous
+  week (`cat_id::litter::habit_changes`): at least double and 3 more visits
+  than usual, or none when it usually goes daily, sends one message a day to
+  the alert chats (silenced with «Avisar si algo falla»). Needs 5 days of log.
+
 ## 2026-11-29 — Cat identifier
 
 - `src/cat_id/identify.rs`: nearest neighbours over the labelled crops.

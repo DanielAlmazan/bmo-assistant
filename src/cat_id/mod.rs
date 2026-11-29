@@ -19,6 +19,7 @@ pub mod crop;
 pub mod embedder;
 pub mod feedback;
 pub mod identify;
+pub mod litter;
 
 pub use archive::CatArchive;
 pub use feedback::{CatNames, Correction};

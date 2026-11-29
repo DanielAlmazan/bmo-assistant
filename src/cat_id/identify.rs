@@ -14,7 +14,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use super::{
-    archive::{CatArchive, CatLabel, Sighting},
+    archive::{CatArchive, CatLabel, Sighting, StoredGuess},
     embedder::Embedder,
 };
 
@@ -172,10 +172,22 @@ pub fn gallery(archive: &CatArchive, embedder: &Embedder) -> anyhow::Result<Vec<
     Ok(examples)
 }
 
-/// Guess every crop of sighting `id` (blocking: embeds with the worker).
+/// Guess every crop of sighting `id` (blocking: embeds with the worker) and
+/// store the answer on the sighting for the litter-box log.
 pub fn identify(
     archive: &CatArchive,
     embedder: &Embedder,
+    id: &str,
+) -> anyhow::Result<Vec<Option<Guess>>> {
+    let gallery = gallery(archive, embedder)?;
+    identify_with(archive, embedder, &gallery, id)
+}
+
+/// [`identify`] against a gallery built once for several sightings.
+pub fn identify_with(
+    archive: &CatArchive,
+    embedder: &Embedder,
+    gallery: &[Example],
     id: &str,
 ) -> anyhow::Result<Vec<Option<Guess>>> {
     let sighting = archive
@@ -187,12 +199,40 @@ pub fn identify(
         .map(|crop| crop.file.clone())
         .collect();
     let queries = embeddings(archive, embedder, id, &files)?;
-    let gallery = gallery(archive, embedder)?;
     let margin = min_margin();
-    Ok(queries
+    let guesses: Vec<Option<Guess>> = queries
         .iter()
-        .map(|query| classify(query, &gallery, margin))
-        .collect())
+        .map(|query| classify(query, gallery, margin))
+        .collect();
+    if let Some(stored) = stored_guess(&guesses) {
+        if let Err(error) = archive.set_guess(id, stored) {
+            tracing::warn!(%error, id, "could not store the cat guess");
+        }
+    }
+    Ok(guesses)
+}
+
+/// What to keep of a sighting's guesses: `None` when there was no guess.
+pub fn stored_guess(guesses: &[Option<Guess>]) -> Option<StoredGuess> {
+    if guesses.is_empty() || guesses.iter().any(Option::is_none) {
+        return None;
+    }
+    let confident = guesses.iter().flatten().all(|guess| guess.confident);
+    let mut names: Vec<String> = guesses
+        .iter()
+        .flatten()
+        .filter_map(|guess| match &guess.class {
+            Class::Cat(name) => Some(name.clone()),
+            Class::NotACat => None,
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    Some(StoredGuess {
+        names,
+        confident,
+        at: chrono::Utc::now(),
+    })
 }
 
 /// One line for the alert caption from the crops' guesses, when confident.

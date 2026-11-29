@@ -609,8 +609,13 @@ pub fn run(
                 }
                 PresenceTransition::Exited => {
                     if let Some(active_id) = active_event_id.take() {
+                        let now = Utc::now();
                         if let Some(event) = events.iter_mut().find(|event| event.id == active_id) {
-                            event.ended_at = Some(Utc::now());
+                            event.ended_at = Some(now);
+                        }
+                        let sighting_id = format!("{}-{active_id}", input.camera_id);
+                        if let Err(error) = cat_archive.set_ended(&sighting_id, now) {
+                            tracing::warn!(%error, "failed to record when the cat left");
                         }
                     }
                 }

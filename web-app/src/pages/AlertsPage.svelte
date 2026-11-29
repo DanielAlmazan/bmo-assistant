@@ -19,6 +19,12 @@
   function camera(id: string, patch: CameraSettings) {
     return settings.save({ cameras: { [id]: patch } });
   }
+  // Only one camera watches the litter box: marking one unmarks the rest.
+  function litter(id: string, on: boolean) {
+    const patch: Record<string, CameraSettings> = { [id]: { litter_box: on } };
+    if (on) for (const cam of cameras.list) if (cam.id !== id && s?.cameras?.[cam.id]?.litter_box) patch[cam.id] = { litter_box: false };
+    return settings.save({ cameras: patch });
+  }
   async function rename(id: string, input: HTMLInputElement) {
     const name = input.value.trim() || null;
     if ((name ?? '') === (s?.cameras?.[id]?.name ?? '')) return;
@@ -95,6 +101,9 @@
             value={own.name ?? ''} placeholder={cam.default_name} disabled={busy}
             onchange={(e) => rename(cam.id, e.currentTarget)}
             onkeydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}>
+        </Row>
+        <Row title="Vigila el arenero" hint="Sus gatos cuentan como visitas al arenero: registro por gato en Cámaras › Gatos y aviso si alguno cambia de hábitos.">
+          <Switch label={`${cam.name} vigila el arenero`} checked={own.litter_box ?? false} disabled={busy} onchange={(v) => litter(cam.id, v)} />
         </Row>
         <Row title="Detectar gatos" hint={s?.cat_detection ? 'Apagada, esta cámara no busca gatos; las demás siguen.' : 'Apagada en general: enciéndela arriba.'}>
           <Switch label={`Detectar gatos en ${cam.name}`} checked={own.cat_detection ?? true} disabled={busy || !s?.cat_detection} onchange={(v) => camera(cam.id, { cat_detection: v })} />
