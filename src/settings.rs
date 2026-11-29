@@ -116,6 +116,11 @@ pub struct CameraSettings {
     /// ([`crate::cat_id::litter`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub litter_box: bool,
+    /// Which square of a wide frame the detector looks at, from 0 (left
+    /// edge) to 100 (right edge); `None` is the centre. The detector takes
+    /// a square model input, so a 16:9 frame is cropped, never squashed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detect_position_percent: Option<u8>,
 }
 
 impl Default for CameraSettings {
@@ -126,6 +131,7 @@ impl Default for CameraSettings {
             cat_alerts: true,
             cat_min_confidence_percent: None,
             litter_box: false,
+            detect_position_percent: None,
         }
     }
 }
@@ -147,6 +153,10 @@ pub struct CameraSettingsPatch {
     pub cat_min_confidence_percent: Option<Option<u8>>,
     /// New litter-box mark.
     pub litter_box: Option<bool>,
+    /// Absent: unchanged; `null`: back to the centre; a number: where the
+    /// detector's square sits (0 left … 100 right).
+    #[serde(default, deserialize_with = "double_option")]
+    pub detect_position_percent: Option<Option<u8>>,
 }
 
 /// Distinguish an absent field (`None`) from an explicit `null` (`Some(None)`).
@@ -157,6 +167,9 @@ where
 {
     Option::<T>::deserialize(deserializer).map(Some)
 }
+
+/// Default detector position: the centre of the frame.
+pub const DETECT_POSITION_CENTRE: u8 = 50;
 
 /// Longest camera name accepted, in characters.
 pub const MAX_CAMERA_NAME_CHARS: usize = 40;
@@ -276,6 +289,16 @@ impl RuntimeSettings {
         self.cameras.iter().find(|(_, camera)| camera.litter_box).map(|(id, _)| id.as_str())
     }
 
+    /// Where camera `id`'s detector square sits, 0.0 (left) to 1.0 (right).
+    pub fn detect_position_for(&self, id: &str) -> f32 {
+        let percent = self
+            .camera(id)
+            .detect_position_percent
+            .unwrap_or(DETECT_POSITION_CENTRE)
+            .min(100);
+        f32::from(percent) / 100.0
+    }
+
     /// Whether the cat detector should run on camera `id`.
     pub fn cat_detection_for(&self, id: &str) -> bool {
         self.cat_detection && self.camera(id).cat_detection
@@ -337,6 +360,11 @@ impl RuntimeSettings {
                         "el nombre de la cámara debe tener como mucho {MAX_CAMERA_NAME_CHARS} caracteres, sin saltos de línea"
                     )));
                 }
+            }
+            if camera.detect_position_percent.is_some_and(|percent| percent > 100) {
+                return Err(SettingsError::Invalid(
+                    "la zona del detector va de 0 (izquierda) a 100 (derecha)".into(),
+                ));
             }
             if camera
                 .cat_min_confidence_percent
@@ -411,6 +439,9 @@ impl RuntimeSettings {
             }
             if let Some(value) = camera_patch.litter_box {
                 camera.litter_box = value;
+            }
+            if let Some(value) = camera_patch.detect_position_percent {
+                camera.detect_position_percent = value.filter(|percent| *percent != DETECT_POSITION_CENTRE);
             }
             if camera == CameraSettings::default() {
                 next.cameras.remove(id);
@@ -830,6 +861,16 @@ mod tests {
         let restored = settings
             .with_patch(&camera_patch(r#"{"cameras":{"cam2":{"cat_min_confidence_percent":null}}}"#));
         assert!(restored.cameras.is_empty(), "defaults are not stored");
+
+        let placed = settings.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"detect_position_percent":20}}}"#));
+        assert!((placed.detect_position_for("cam2") - 0.2).abs() < f32::EPSILON);
+        assert!((placed.detect_position_for("main") - 0.5).abs() < f32::EPSILON);
+        assert!(settings
+            .with_patch(&camera_patch(r#"{"cameras":{"cam2":{"detect_position_percent":101}}}"#))
+            .validate()
+            .is_err());
+        let centred = placed.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"detect_position_percent":50}}}"#));
+        assert_eq!(centred.cameras.get("cam2").and_then(|c| c.detect_position_percent), None);
 
         let renamed = settings.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"name":"  Cagódromo "}}}"#));
         assert_eq!(renamed.camera_name("cam2"), Some("Cagódromo"));

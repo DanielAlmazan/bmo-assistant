@@ -1,5 +1,18 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — Detector sees an undistorted square
+
+- The detector no longer gets the frame stretched to 640×640: it is scaled
+  to 640 high at its own aspect ratio and a square is cropped from it, so a
+  16:9 camera's cats keep their shape. A white cat on the litter-box camera
+  went undetected for almost three minutes with the stretched input.
+- Per camera, `detect_position_percent` (0 left … 100 right, centre by
+  default) places that square; Cámaras › Avisos «Zona que vigila» shows it
+  over the live image with a slider. Boxes are mapped back to the whole
+  frame, so photos, crops and the identifier are unchanged.
+- GStreamer pads RGB rows to 4 bytes; `unpad_rows` strips that padding for
+  widths like 1138.
+
 ## 2026-11-29 — Litter-box log
 
 - A camera can be marked as the litter box (Cámaras › Avisos, «Vigila el

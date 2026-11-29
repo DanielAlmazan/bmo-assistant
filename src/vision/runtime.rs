@@ -18,8 +18,10 @@ use crate::{config::VisionConfig, settings::RuntimeSettings, telegram::alerts::C
 
 use super::hailo::{CAT_CLASS_ID, Detection, HailoVisionError, HailoYoloDetector, PERSON_CLASS_ID};
 
-const FRAME_WIDTH: u32 = 640;
-const FRAME_HEIGHT: u32 = 640;
+/// Side of the detector's square input. The frame is scaled to this height
+/// at its own aspect ratio and a square of it is cropped ([`square_window`]),
+/// so cats keep their shape instead of being squashed into the square.
+const DETECTOR_SIDE: u32 = 640;
 const FRAME_TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(5);
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 /// People below this confidence don't veto cat detections.
@@ -67,8 +69,11 @@ const PREVIEW_WIDTH: u32 = 640;
 
 /// One captured frame in the two shapes the runtime needs.
 struct Frame {
-    /// Square RGB frame for the detector (the camera image stretched).
+    /// RGB frame [`DETECTOR_SIDE`] high at the camera's aspect ratio; the
+    /// detector gets a square crop of it.
     rgb: Vec<u8>,
+    /// Size of `rgb` in pixels.
+    rgb_size: (u32, u32),
     /// RGB frame at the camera's aspect ratio, for people to look at.
     preview: Vec<u8>,
     /// Size of `preview` in pixels.
@@ -109,10 +114,11 @@ const UDP_RECEIVE_BUFFER_BYTES: u32 = 4 * 1024 * 1024;
 /// rate. Decoding itself cannot be skipped: H.264 P-frames depend on the
 /// frames before them.
 ///
-/// After that a `tee` feeds two branches: the square frame the detector
-/// expects, and a preview at the camera's aspect ratio (`pixel-aspect-ratio
-/// =1/1` with only the width fixed lets `videoscale` pick the height), so
-/// the live view and the alert photos are not squashed into a square.
+/// After that a `tee` feeds two branches, both at the camera's aspect ratio
+/// (`pixel-aspect-ratio=1/1` with one side fixed lets `videoscale` pick the
+/// other): the detector's frame, [`DETECTOR_SIDE`] pixels high, from which
+/// the runtime crops the square the model takes; and a preview
+/// [`PREVIEW_WIDTH`] wide for the live view and the alert photos.
 fn pipeline_description(source: &str, udp_port: u16, fps: u32, camera_device: &str) -> String {
     let address = udp_address();
     let (input, rotation) = match source {
@@ -134,7 +140,7 @@ fn pipeline_description(source: &str, udp_port: u16, fps: u32, camera_device: &s
         "{input} ! videorate drop-only=true ! video/x-raw,framerate={fps}/1 ! \
          videoconvert ! video/x-raw,format=RGB ! {rotation}tee name=split \
          split. ! queue max-size-buffers=2 leaky=downstream ! videoscale ! \
-         video/x-raw,format=RGB,width={FRAME_WIDTH},height={FRAME_HEIGHT} ! \
+         video/x-raw,format=RGB,height={DETECTOR_SIDE},pixel-aspect-ratio=1/1 ! \
          appsink name=camera_sink sync=false max-buffers=1 drop=true \
          split. ! queue max-size-buffers=2 leaky=downstream ! videoscale ! \
          video/x-raw,format=RGB,width={PREVIEW_WIDTH},pixel-aspect-ratio=1/1 ! \
@@ -202,6 +208,8 @@ impl CameraCapture {
             .try_pull_sample(FRAME_TIMEOUT)
             .ok_or(VisionRuntimeError::CameraTimeout)?;
         let (rgb, pts) = sample_bytes(&sample)?;
+        let rgb_size = sample_size(&sample)?;
+        let rgb = unpad_rows(rgb, rgb_size).ok_or(VisionRuntimeError::InvalidCameraSample)?;
         // Both branches see every frame; take the preview of the same one
         // (or the next), so alert boxes land where the detector saw them.
         let mut preview = None;
@@ -224,6 +232,7 @@ impl CameraCapture {
         }
         Ok(Frame {
             rgb,
+            rgb_size,
             preview,
             preview_size,
         })
@@ -239,6 +248,21 @@ fn sample_bytes(sample: &gst::Sample) -> Result<(Vec<u8>, Option<gst::ClockTime>
         .map_readable()
         .map_err(|_| VisionRuntimeError::InvalidCameraSample)?;
     Ok((mapping.as_slice().to_vec(), buffer.pts()))
+}
+
+/// Drop the padding GStreamer adds to each row of an RGB frame whose rows
+/// are not a multiple of 4 bytes long (a 1138-wide frame has 3414-byte rows
+/// stored 3416 apart). `None` when the buffer doesn't fit the size.
+fn unpad_rows(rgb: Vec<u8>, (width, height): (u32, u32)) -> Option<Vec<u8>> {
+    let (row, height) = (width as usize * 3, height as usize);
+    if rgb.len() == row * height {
+        return Some(rgb);
+    }
+    let stride = rgb.len().checked_div(height)?;
+    if stride < row || stride * height != rgb.len() {
+        return None;
+    }
+    Some(rgb.chunks_exact(stride).flat_map(|line| &line[..row]).copied().collect())
 }
 
 /// Width and height from a raw video sample's caps.
@@ -493,7 +517,6 @@ pub fn run(
             }
             Err(error) => return Err(error),
         };
-        let rgb = &frame.rgb;
         let jpeg = jpegs.encode(&frame.preview, frame.preview_size)?;
         frame_tx.send_replace(Some(jpeg.clone()));
 
@@ -521,14 +544,23 @@ pub fn run(
             continue;
         }
 
-        let detections = detector.detect(rgb)?;
-        let (min_confidence, ignore_on_person) = {
+        let (min_confidence, ignore_on_person, position) = {
             let current = settings.borrow();
             (
                 current.cat_min_confidence_for(&input.camera_id),
                 current.ignore_cats_on_person,
+                current.detect_position_for(&input.camera_id),
             )
         };
+        let Some((square, window)) = square_window(&frame.rgb, frame.rgb_size, position) else {
+            tracing::warn!(size = ?frame.rgb_size, "detector frame is not {DETECTOR_SIDE} high and landscape; skipping it");
+            continue;
+        };
+        let detections: Vec<Detection> = detector
+            .detect(&square)?
+            .iter()
+            .map(|detection| window.to_frame(detection))
+            .collect();
         let selection = select_cats(&detections, min_confidence, ignore_on_person);
         let confidence = highest_confidence(&selection.accepted, 0.0);
         if last_status_log.elapsed() >= Duration::from_secs(10) {
@@ -753,6 +785,56 @@ fn fraction_inside(inner: &Detection, outer: &Detection) -> f32 {
 }
 
 /// Draw each detection's box outline on a packed RGB frame in place.
+/// Where the detector's square sits in the detector frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Window {
+    /// Left edge of the square, in pixels.
+    left: u32,
+    /// Side of the square (the frame's height).
+    side: u32,
+    /// Width of the whole frame.
+    width: u32,
+}
+
+impl Window {
+    /// A detection normalised to the square, normalised to the whole frame
+    /// instead (the height is the same, so only x changes).
+    fn to_frame(&self, detection: &Detection) -> Detection {
+        let width = self.width as f32;
+        let x = |value: f32| (self.left as f32 + value * self.side as f32) / width;
+        Detection {
+            x_min: x(detection.x_min),
+            x_max: x(detection.x_max),
+            ..detection.clone()
+        }
+    }
+}
+
+/// Crop the square the detector takes from a landscape RGB frame
+/// [`DETECTOR_SIDE`] high: `position` 0.0 is its left edge, 1.0 its right
+/// edge, 0.5 the centre. `None` for any other shape.
+fn square_window(rgb: &[u8], (width, height): (u32, u32), position: f32) -> Option<(Vec<u8>, Window)> {
+    if height != DETECTOR_SIDE || width < height || rgb.len() != (width * height * 3) as usize {
+        return None;
+    }
+    let spare = width - height;
+    let left = ((spare as f32) * position.clamp(0.0, 1.0)).round() as u32;
+    let left = left.min(spare);
+    let (row, start, side_bytes) = (width as usize * 3, left as usize * 3, height as usize * 3);
+    let mut square = Vec::with_capacity(side_bytes * height as usize);
+    for line in rgb.chunks_exact(row) {
+        square.extend_from_slice(&line[start..start + side_bytes]);
+    }
+    Some((
+        square,
+        Window {
+            left,
+            side: height,
+            width,
+        },
+    ))
+}
+
 fn draw_boxes(rgb: &mut [u8], width: usize, height: usize, boxes: &[Detection]) {
     if width == 0 || height == 0 || rgb.len() < width * height * 3 {
         return;
@@ -924,16 +1006,58 @@ mod tests {
     }
 
     #[test]
+    fn square_window_crops_without_squashing() {
+        // A 16:9 frame 640 high, each pixel's red channel = its column / 4.
+        let (width, height) = (1136u32, DETECTOR_SIDE);
+        let rgb: Vec<u8> = (0..height)
+            .flat_map(|_| (0..width).flat_map(|x| [(x / 4) as u8, 0, 0]))
+            .collect();
+        for (position, left) in [(0.0, 0), (0.5, 248), (1.0, 496), (7.0, 496)] {
+            let (square, window) = square_window(&rgb, (width, height), position).expect("square");
+            assert_eq!(square.len(), (DETECTOR_SIDE * DETECTOR_SIDE * 3) as usize);
+            assert_eq!(window, Window { left, side: DETECTOR_SIDE, width });
+            assert_eq!(square[0], (left / 4) as u8, "first column of row 0");
+            let last_row = (DETECTOR_SIDE as usize - 1) * DETECTOR_SIDE as usize * 3;
+            assert_eq!(square[last_row], (left / 4) as u8, "first column of the last row");
+        }
+        assert!(square_window(&rgb, (width, 480), 0.5).is_none());
+        assert!(square_window(&[0; 640 * 640 * 3], (640, 640), 0.5).is_some());
+        assert!(square_window(&[0; 360 * 640 * 3], (360, 640), 0.5).is_none(), "portrait");
+    }
+
+    #[test]
+    fn padded_rows_are_unpacked() {
+        // Width 3 → 9-byte rows stored 12 apart.
+        let padded: Vec<u8> = (0..2u8).flat_map(|r| (0..12u8).map(move |i| r * 100 + i)).collect();
+        let rows = unpad_rows(padded, (3, 2)).expect("fits");
+        assert_eq!(rows.len(), 18);
+        assert_eq!(&rows[9..11], &[100, 101]);
+        assert_eq!(unpad_rows(vec![0; 18], (3, 2)).map(|v| v.len()), Some(18));
+        assert_eq!(unpad_rows(vec![0; 17], (3, 2)), None);
+    }
+
+    #[test]
+    fn detections_map_back_to_the_whole_frame() {
+        let window = Window { left: 248, side: 640, width: 1136 };
+        let mapped = window.to_frame(&det(CAT_CLASS_ID, 0.9, 0.0, 0.25, 1.0, 0.75));
+        assert!((mapped.x_min - 248.0 / 1136.0).abs() < 1e-6);
+        assert!((mapped.x_max - 888.0 / 1136.0).abs() < 1e-6);
+        assert_eq!((mapped.y_min, mapped.y_max), (0.25, 0.75));
+    }
+
+    #[test]
     fn udp_pipeline_requests_a_large_receive_buffer() {
         let description = pipeline_description("udp", 5600, 2, "/dev/video0");
         assert!(description.contains(&format!("buffer-size={UDP_RECEIVE_BUFFER_BYTES}")));
     }
 
     #[test]
-    fn pipeline_has_a_square_detector_branch_and_a_true_aspect_preview() {
+    fn pipeline_keeps_the_aspect_ratio_in_both_branches() {
         for source in ["udp", "v4l2", "csi"] {
             let description = pipeline_description(source, 5600, 2, "/dev/video0");
-            assert!(description.contains(&format!("width={FRAME_WIDTH},height={FRAME_HEIGHT}")));
+            assert!(description.contains(&format!(
+                "height={DETECTOR_SIDE},pixel-aspect-ratio=1/1 ! appsink name=camera_sink"
+            )));
             assert!(description.contains(&format!(
                 "width={PREVIEW_WIDTH},pixel-aspect-ratio=1/1 ! appsink name=preview_sink"
             )));

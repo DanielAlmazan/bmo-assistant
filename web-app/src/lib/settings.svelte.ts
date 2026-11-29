@@ -7,7 +7,7 @@ import { toast } from './toast.svelte';
 /** A daily window ("HH:MM" to "HH:MM"; crossing midnight when end < start). */
 export interface Window { enabled: boolean; start: string; end: string }
 /** Per-camera overrides. */
-export interface CameraSettings { name?: string | null; litter_box?: boolean; cat_detection?: boolean; cat_alerts?: boolean; cat_min_confidence_percent?: number | null }
+export interface CameraSettings { name?: string | null; litter_box?: boolean; cat_detection?: boolean; cat_alerts?: boolean; cat_min_confidence_percent?: number | null; detect_position_percent?: number | null }
 /** The settings, as the server sends them. */
 export interface Settings {
   cat_detection: boolean;

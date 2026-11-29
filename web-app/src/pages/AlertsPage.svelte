@@ -25,6 +25,16 @@
     if (on) for (const cam of cameras.list) if (cam.id !== id && s?.cameras?.[cam.id]?.litter_box) patch[cam.id] = { litter_box: false };
     return settings.save({ cameras: patch });
   }
+  // Where the detector's square sits while the slider is being dragged.
+  let dragging = $state<Record<string, number>>({});
+  let zoneOpen = $state<Record<string, boolean>>({});
+  function position(id: string): number {
+    return dragging[id] ?? s?.cameras?.[id]?.detect_position_percent ?? 50;
+  }
+  async function place(id: string, value: number) {
+    await camera(id, { detect_position_percent: value });
+    delete dragging[id];
+  }
   async function rename(id: string, input: HTMLInputElement) {
     const name = input.value.trim() || null;
     if ((name ?? '') === (s?.cameras?.[id]?.name ?? '')) return;
@@ -108,6 +118,25 @@
         <Row title="Detectar gatos" hint={s?.cat_detection ? 'Apagada, esta cámara no busca gatos; las demás siguen.' : 'Apagada en general: enciéndela arriba.'}>
           <Switch label={`Detectar gatos en ${cam.name}`} checked={own.cat_detection ?? true} disabled={busy || !s?.cat_detection} onchange={(v) => camera(cam.id, { cat_detection: v })} />
         </Row>
+        {#if cam.vision}
+          <details class="zone" bind:open={zoneOpen[cam.id]}>
+            <summary>
+              <span class="zone-title">Zona que vigila</span>
+              <span class="zone-hint">La detección mira un cuadrado de la imagen, sin deformarla. Colócalo donde suelen estar los gatos.</span>
+            </summary>
+            {#if zoneOpen[cam.id]}
+              <div class="zone-frame">
+                <img src={`/api/cameras/${encodeURIComponent(cam.id)}/camera.mjpeg`} alt={`Imagen de ${cam.name}`}>
+                <div class="zone-square" style:left={`${position(cam.id)}%`} style:transform={`translateX(-${position(cam.id)}%)`}></div>
+              </div>
+            {/if}
+            <input type="range" min="0" max="100" step="1" aria-label={`Zona que vigila ${cam.name}`}
+              value={position(cam.id)} disabled={busy || own.cat_detection === false}
+              oninput={(e) => { dragging[cam.id] = Number(e.currentTarget.value); }}
+              onchange={(e) => place(cam.id, Number(e.currentTarget.value))}>
+            <div class="zone-ends"><span>Izquierda</span><span>Centro</span><span>Derecha</span></div>
+          </details>
+        {/if}
         <Row title="Confianza mínima" id={`conf-${cam.id}`}>
           <select id={`conf-${cam.id}`} disabled={busy || !s?.cat_detection || own.cat_detection === false}
             value={own.cat_min_confidence_percent == null ? '' : String(own.cat_min_confidence_percent)}
@@ -132,4 +161,15 @@
   .cam-head a { font-size: .875rem; font-weight: 600; }
   .list select { max-width: 52%; }
   .list input[type='text'] { width: 44%; min-width: 130px; }
+  .zone { padding: 12px 16px; border-top: 1px solid var(--border, rgba(127,127,127,.2)); }
+  .zone summary { cursor: pointer; display: flex; flex-direction: column; gap: 2px; list-style: none; }
+  .zone summary::-webkit-details-marker { display: none; }
+  .zone-title { font-weight: 600; }
+  .zone-hint { font-size: .875rem; opacity: .7; }
+  .zone-frame { position: relative; margin-top: 12px; border-radius: 10px; overflow: hidden; background: #000; }
+  .zone-frame img { display: block; width: 100%; height: auto; min-height: 120px; }
+  .zone-square { position: absolute; top: 0; bottom: 0; aspect-ratio: 1; border: 3px solid #FFD600;
+    box-shadow: 0 0 0 9999px rgba(0,0,0,.45); border-radius: 4px; }
+  .zone input[type='range'] { width: 100%; margin-top: 12px; }
+  .zone-ends { display: flex; justify-content: space-between; font-size: .75rem; opacity: .7; }
 </style>
