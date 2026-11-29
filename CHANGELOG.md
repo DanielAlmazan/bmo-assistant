@@ -46,12 +46,8 @@
   with a kind guessed from the name (luz, enchufe, interruptor) if it had
   none; otherwise «Elegir» opens the device's page.
 
-## 2026-11-29 — CI and health watchdog
+## 2026-11-29 — Health watchdog
 
-- GitHub Actions (`.github/workflows/ci.yml`): on every push and pull request,
-  `cargo check --all-targets` and `cargo test` over the whole workspace with
-  `llama,hailo-vision,hailo-llm`, plus the web app's `pnpm check` and a check
-  that the committed `web/app` matches a fresh `pnpm build`.
 - Health watchdog (`src/health.rs`): every minute it probes each camera's
   archive (a segment in the last 3 min), Piper's `/health`, the Matter
   connection and the free space of `data/` (`BMO_HEALTH_MIN_FREE_GB`, 5 by
