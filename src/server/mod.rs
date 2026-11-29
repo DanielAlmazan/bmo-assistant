@@ -65,7 +65,10 @@ fn camera_for(
 #[derive(Debug, Serialize)]
 struct CameraInfo {
     id: String,
+    /// Name shown to users: the one set in the settings, or the configured one.
     name: String,
+    /// The configured name (`BMO_CAMERA<N>_NAME`), shown when a rename is cleared.
+    default_name: String,
     /// Whether cat detection is configured for this camera.
     vision: bool,
 }
@@ -227,13 +230,15 @@ async fn second_camera_page() -> Redirect {
 }
 
 async fn list_cameras(State(state): State<Arc<AppState>>) -> Json<Vec<CameraInfo>> {
+    let settings = state.settings.current();
     Json(
         state
             .cameras
             .all()
             .map(|camera| CameraInfo {
                 id: camera.id.clone(),
-                name: camera.name.clone(),
+                name: settings.camera_name(&camera.id).unwrap_or(&camera.name).to_string(),
+                default_name: camera.name.clone(),
                 vision: camera.vision,
             })
             .collect(),

@@ -17,7 +17,13 @@
     if (s) void settings.save({ alert_schedule: { ...s.alert_schedule, ...change } });
   }
   function camera(id: string, patch: CameraSettings) {
-    void settings.save({ cameras: { [id]: patch } });
+    return settings.save({ cameras: { [id]: patch } });
+  }
+  async function rename(id: string, input: HTMLInputElement) {
+    const name = input.value.trim() || null;
+    if ((name ?? '') === (s?.cameras?.[id]?.name ?? '')) return;
+    await camera(id, { name });
+    if (!settings.error) cameras.rename(id, name);
   }
 </script>
 
@@ -84,6 +90,12 @@
         <p class="notice warn">Esta cámara no tiene la detección configurada en este equipo, así que estos ajustes no tienen efecto.</p>
       {/if}
       <div class="list">
+        <Row title="Nombre" hint="Cómo la llama BMO en la web, la pantalla y los avisos." id={`name-${cam.id}`}>
+          <input id={`name-${cam.id}`} type="text" maxlength="40" enterkeyhint="done" autocomplete="off"
+            value={own.name ?? ''} placeholder={cam.default_name} disabled={busy}
+            onchange={(e) => rename(cam.id, e.currentTarget)}
+            onkeydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}>
+        </Row>
         <Row title="Detectar gatos" hint={s?.cat_detection ? 'Apagada, esta cámara no busca gatos; las demás siguen.' : 'Apagada en general: enciéndela arriba.'}>
           <Switch label={`Detectar gatos en ${cam.name}`} checked={own.cat_detection ?? true} disabled={busy || !s?.cat_detection} onchange={(v) => camera(cam.id, { cat_detection: v })} />
         </Row>
@@ -110,4 +122,5 @@
   .cam-head h2 { margin-bottom: 0; }
   .cam-head a { font-size: .875rem; font-weight: 600; }
   .list select { max-width: 52%; }
+  .list input[type='text'] { width: 44%; min-width: 130px; }
 </style>

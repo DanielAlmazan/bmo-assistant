@@ -1,5 +1,12 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — Cameras can be renamed
+
+- Cámaras › Avisos has a «Nombre» field per camera. The name is stored in
+  the settings (`cameras.<id>.name`, up to 40 characters; blank goes back to
+  `BMO_CAMERA<N>_NAME`) and used by `/api/cameras` (which also returns
+  `default_name`) and the Telegram alert captions, without a restart.
+
 ## 2026-11-29 — Cat alerts can be corrected: «Aquí sale Luna»
 
 - Every cat-presence event is archived for the coming cat identifier

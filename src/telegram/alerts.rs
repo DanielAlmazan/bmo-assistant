@@ -88,9 +88,13 @@ pub async fn run_cat_alert_notifier(
     let mut last_sent: Option<Instant> = None;
     let archive = crate::cat_id::CatArchive::from_env();
 
-    while let Some(alert) = alerts.recv().await {
+    while let Some(mut alert) = alerts.recv().await {
         let decision = {
             let current = settings.borrow();
+            // A camera renamed in the settings is named that way at once.
+            if let Some(name) = current.camera_name(&alert.camera_id) {
+                alert.camera = Some(Arc::from(name));
+            }
             alert_decision(
                 &current,
                 &alert.camera_id,

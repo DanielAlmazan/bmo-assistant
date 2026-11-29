@@ -4,8 +4,9 @@
 import { get } from './api';
 import { router } from './router.svelte';
 
-/** One camera, as the server lists it. */
-export interface Camera { id: string; name: string; vision: boolean }
+/** One camera, as the server lists it: `name` is the one shown (renamed in
+ * Avisos or configured), `default_name` the configured one. */
+export interface Camera { id: string; name: string; default_name: string; vision: boolean }
 
 class Cameras {
   list = $state<Camera[]>([]);
@@ -21,6 +22,12 @@ class Cameras {
   load() {
     this.#loading ??= get<Camera[]>('/api/cameras').then((list) => { this.list = list; }).catch(() => { this.#loading = null; });
     return this.#loading;
+  }
+
+  /** Shows a new name for camera `id` right away (after the settings saved it). */
+  rename(id: string, name: string | null) {
+    const camera = this.list.find((c) => c.id === id);
+    if (camera) camera.name = name || camera.default_name;
   }
 
   /** `?camera=` suffix for the camera-aware endpoints. */

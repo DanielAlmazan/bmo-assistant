@@ -103,6 +103,9 @@ impl AlertSchedule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CameraSettings {
+    /// Name shown to users instead of the configured one (`BMO_CAMERA<N>_NAME`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Run the cat detector on this camera.
     pub cat_detection: bool,
     /// Send Telegram alerts for cats seen by this camera.
@@ -114,6 +117,7 @@ pub struct CameraSettings {
 impl Default for CameraSettings {
     fn default() -> Self {
         Self {
+            name: None,
             cat_detection: true,
             cat_alerts: true,
             cat_min_confidence_percent: None,
@@ -125,6 +129,9 @@ impl Default for CameraSettings {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CameraSettingsPatch {
+    /// Absent: unchanged; `null` or blank: back to the configured name.
+    #[serde(default, deserialize_with = "double_option")]
+    pub name: Option<Option<String>>,
     /// New per-camera detection switch.
     pub cat_detection: Option<bool>,
     /// New per-camera alert switch.
@@ -143,6 +150,9 @@ where
 {
     Option::<T>::deserialize(deserializer).map(Some)
 }
+
+/// Longest camera name accepted, in characters.
+pub const MAX_CAMERA_NAME_CHARS: usize = 40;
 
 /// Whether `id` looks like a camera id: `main` or `cam2`…`cam9`.
 fn is_camera_id(id: &str) -> bool {
@@ -245,6 +255,11 @@ impl RuntimeSettings {
         self.cameras.get(id).cloned().unwrap_or_default()
     }
 
+    /// Camera `id`'s name as renamed by the user, if it was.
+    pub fn camera_name(&self, id: &str) -> Option<&str> {
+        self.cameras.get(id).and_then(|camera| camera.name.as_deref())
+    }
+
     /// Whether the cat detector should run on camera `id`.
     pub fn cat_detection_for(&self, id: &str) -> bool {
         self.cat_detection && self.camera(id).cat_detection
@@ -300,6 +315,13 @@ impl RuntimeSettings {
             if !is_camera_id(id) {
                 return Err(SettingsError::Invalid(format!("no existe la cámara «{id}»")));
             }
+            if let Some(name) = &camera.name {
+                if name.chars().count() > MAX_CAMERA_NAME_CHARS || name.chars().any(char::is_control) {
+                    return Err(SettingsError::Invalid(format!(
+                        "el nombre de la cámara debe tener como mucho {MAX_CAMERA_NAME_CHARS} caracteres, sin saltos de línea"
+                    )));
+                }
+            }
             if camera
                 .cat_min_confidence_percent
                 .is_some_and(|percent| !CAT_CONFIDENCE_PERCENT_RANGE.contains(&percent))
@@ -352,6 +374,13 @@ impl RuntimeSettings {
         }
         for (id, camera_patch) in patch.cameras.iter().flatten() {
             let mut camera = next.camera(id);
+            if let Some(value) = &camera_patch.name {
+                camera.name = value
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string);
+            }
             if let Some(value) = camera_patch.cat_detection {
                 camera.cat_detection = value;
             }
@@ -777,6 +806,15 @@ mod tests {
         let restored = settings
             .with_patch(&camera_patch(r#"{"cameras":{"cam2":{"cat_min_confidence_percent":null}}}"#));
         assert!(restored.cameras.is_empty(), "defaults are not stored");
+
+        let renamed = settings.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"name":"  Cagódromo "}}}"#));
+        assert_eq!(renamed.camera_name("cam2"), Some("Cagódromo"));
+        assert_eq!(renamed.camera_name("main"), None);
+        for reset in [r#"{"cameras":{"cam2":{"name":null}}}"#, r#"{"cameras":{"cam2":{"name":"  "}}}"#] {
+            assert_eq!(renamed.with_patch(&camera_patch(reset)).camera_name("cam2"), None, "{reset}");
+        }
+        let long = format!(r#"{{"cameras":{{"cam2":{{"name":"{}"}}}}}}"#, "x".repeat(MAX_CAMERA_NAME_CHARS + 1));
+        assert!(settings.with_patch(&camera_patch(&long)).validate().is_err());
         // An absent field leaves the override alone.
         let kept = settings.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"cat_alerts":true}}}"#));
         assert_eq!(kept.camera("cam2").cat_min_confidence_percent, Some(40));
