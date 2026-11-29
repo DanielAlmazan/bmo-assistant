@@ -64,3 +64,24 @@ button.item:hover, a.item:hover { background: var(--bmo-surface-2); }
 @media (min-width: 900px) { .scrim { align-items: center; } .sheet { border-radius: 28px; } .sheet::before { display: none; } }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .sheet-head h2 { margin: 0; }
+
+/* Page transitions (router.svelte.ts): sections fade through, details slide
+   along the x axis. The tab bar has its own name, so it doesn't move. */
+.tabs { view-transition-name: tabbar; }
+::view-transition-group(tabbar) { animation: none; }
+::view-transition-old(root), ::view-transition-new(root) { animation-fill-mode: both; }
+html[data-nav='section']::view-transition-old(root) { animation: 90ms cubic-bezier(.4, 0, 1, 1) both vt-fade-out; }
+html[data-nav='section']::view-transition-new(root) { animation: 210ms cubic-bezier(0, 0, .2, 1) 90ms both vt-fade-in-scale; }
+html[data-nav='forward']::view-transition-old(root) { animation: 250ms cubic-bezier(.2, 0, 0, 1) both vt-out-left; }
+html[data-nav='forward']::view-transition-new(root) { animation: 250ms cubic-bezier(.2, 0, 0, 1) both vt-in-right; }
+html[data-nav='back']::view-transition-old(root) { animation: 250ms cubic-bezier(.2, 0, 0, 1) both vt-out-right; }
+html[data-nav='back']::view-transition-new(root) { animation: 250ms cubic-bezier(.2, 0, 0, 1) both vt-in-left; }
+@keyframes vt-fade-out { to { opacity: 0; } }
+@keyframes vt-fade-in-scale { from { opacity: 0; transform: scale(.98); } }
+@keyframes vt-out-left { to { opacity: 0; transform: translateX(-30px); } }
+@keyframes vt-in-right { from { opacity: 0; transform: translateX(30px); } }
+@keyframes vt-out-right { to { opacity: 0; transform: translateX(30px); } }
+@keyframes vt-in-left { from { opacity: 0; transform: translateX(-30px); } }
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+}

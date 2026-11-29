@@ -72,7 +72,7 @@
     face.setState(bmo.state);
     if (location.hash === '#chat') {
       input.focus();
-      history.replaceState(null, '', '/');
+      history.replaceState(history.state, '', '/');
     }
     return () => {
       detach();

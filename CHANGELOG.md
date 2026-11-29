@@ -1,5 +1,13 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — Page transitions in the web app
+
+- Navigation is animated with the View Transitions API: sections fade
+  through, opening a detail or an editor step slides in from the right and
+  going back slides the other way; the tab bar stays put. Off with reduced
+  motion and when the browser already animated a swipe-back; browsers
+  without the API switch instantly as before (`web-app/src/lib/router.svelte.ts`).
+
 ## 2026-11-29 — Cameras can be renamed
 
 - Cámaras › Avisos has a «Nombre» field per camera. The name is stored in
