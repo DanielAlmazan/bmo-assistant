@@ -1,0 +1,63 @@
+# Checks every push and pull request without any BMO hardware: the Rust
+# workspace with every feature that builds on x86_64 (hailo-* only spawn
+# subprocesses or use GStreamer, so they compile here too) and the web app.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      FEATURES: llama,hailo-vision,hailo-llm
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            pkg-config cmake clang libclang-dev libssl-dev libasound2-dev \
+            libusb-1.0-0-dev libudev-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check (all targets)
+        run: cargo check --workspace --all-targets --features "$FEATURES"
+      - name: Test
+        run: cargo test --workspace --features "$FEATURES"
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web-app/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - name: Built app is up to date
+        run: |
+          pnpm build
+          git -C .. diff --exit-code --stat -- web/app || {
+            echo "::error::web/app differs from a fresh build: run pnpm build in web-app and commit web/app"
+            exit 1
+          }
