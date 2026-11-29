@@ -1,5 +1,12 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — One-command deploy
+
+- `deploy/cross/deploy.sh [bmo-ai|face|wasm] [--no-restart]`, run on the Pi:
+  syncs the source to the build machine (`BMO_BUILD_HOST`), cross-builds,
+  installs the binary atomically keeping the five newest `.prev-*`, restarts
+  the unit and rolls back if it doesn't stay up for `BMO_DEPLOY_WAIT` s.
+
 ## 2026-11-29 — Label buttons on cat alerts; Telegram buttons delivered again
 
 - Cat alerts carry buttons («<cat> · <cat> · Los dos» and «No es un gato»,
