@@ -15,5 +15,6 @@ pub mod settings_menu;
 mod transcribe;
 
 pub mod bot;
+pub mod cat_buttons;
 
 pub use bot::TelegramBot;

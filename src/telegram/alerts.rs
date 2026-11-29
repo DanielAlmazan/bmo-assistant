@@ -87,6 +87,7 @@ pub async fn run_cat_alert_notifier(
     }
     let mut last_sent: Option<Instant> = None;
     let archive = crate::cat_id::CatArchive::from_env();
+    let names = crate::cat_id::CatNames::from_env();
 
     while let Some(mut alert) = alerts.recv().await {
         let decision = {
@@ -110,10 +111,15 @@ pub async fn run_cat_alert_notifier(
         let mut delivered = false;
         for &chat_id in alert_chat_ids() {
             let photo = InputFile::memory(alert.jpeg.to_vec()).file_name("cat-detection.jpg");
-            match bot
-                .send_photo(ChatId(chat_id), photo)
-                .caption(caption.clone())
-                .await
+            let mut request = bot.send_photo(ChatId(chat_id), photo).caption(caption.clone());
+            if let Some(markup) = alert
+                .sighting_id
+                .as_deref()
+                .and_then(|id| super::cat_buttons::keyboard(id, &names, None))
+            {
+                request = request.reply_markup(markup);
+            }
+            match request.await
             {
                 Ok(message) => {
                     delivered = true;

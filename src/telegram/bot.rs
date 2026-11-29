@@ -14,7 +14,7 @@ use std::{process::Stdio, sync::Arc};
 
 use teloxide::{
     prelude::*,
-    types::{CallbackQuery, InputFile, ReplyParameters},
+    types::{AllowedUpdate, CallbackQuery, InputFile, ReplyParameters},
 };
 
 use crate::state::AppState;
@@ -75,6 +75,29 @@ async fn reply_voice(
         .await
 }
 
+/// Show a cat label on its alert: a caption line and the ticked button.
+async fn show_cat_label(
+    bot: &Bot,
+    alert: &Message,
+    sighting_id: &str,
+    label: &crate::cat_id::archive::CatLabel,
+    names: &crate::cat_id::CatNames,
+) {
+    use super::cat_buttons::{Choice, keyboard, labelled_caption};
+
+    let caption = labelled_caption(alert.caption().unwrap_or_default(), label);
+    let mut request = bot.edit_message_caption(alert.chat.id, alert.id).caption(caption);
+    if let Some(markup) = keyboard(sighting_id, names, Some(&Choice::from_label(label))) {
+        request = request.reply_markup(markup);
+    }
+    if let Err(error) = request.await {
+        // Telegram refuses an edit that changes nothing; that's fine.
+        if !error.to_string().contains("message is not modified") {
+            tracing::warn!(%error, "failed to show the cat label on its alert");
+        }
+    }
+}
+
 /// Allowed Telegram user IDs. Users not in this list get rejected.
 pub struct TelegramBot {
     state: Arc<AppState>,
@@ -117,6 +140,9 @@ impl TelegramBot {
                 .offset(offset)
                 .timeout(30)
                 .limit(10)
+                // Telegram remembers the last list a bot asked for; one set
+                // to messages only once left every button press undelivered.
+                .allowed_updates(vec![AllowedUpdate::Message, AllowedUpdate::CallbackQuery])
                 .send()
                 .await
             {
@@ -211,6 +237,12 @@ impl TelegramBot {
                 .await?;
             return Ok(());
         }
+        if let Some((sighting_id, choice)) =
+            query.data.as_deref().and_then(super::cat_buttons::parse_callback)
+        {
+            self.handle_cat_button(bot, &query, user, sighting_id.to_string(), choice).await?;
+            return Ok(());
+        }
         let Some(patch) = query
             .data
             .as_deref()
@@ -245,6 +277,54 @@ impl TelegramBot {
                 .await
             {
                 tracing::warn!(%error, "failed to refresh Telegram settings menu");
+            }
+        }
+        Ok(())
+    }
+
+    /// Store the label chosen with a button under a cat alert and show it
+    /// on the alert (caption line and ticked button).
+    async fn handle_cat_button(
+        &self,
+        bot: &Bot,
+        query: &CallbackQuery,
+        user: i64,
+        sighting_id: String,
+        choice: super::cat_buttons::Choice,
+    ) -> anyhow::Result<()> {
+        use crate::cat_id::{CatArchive, CatNames, feedback};
+
+        let names = CatNames::from_env();
+        let Some(label) = choice.label(&names) else {
+            bot.answer_callback_query(query.id.clone())
+                .text("Ese gato ya no está en la lista.")
+                .await?;
+            return Ok(());
+        };
+        let archive = CatArchive::from_env();
+        let stored = {
+            let (id, label) = (sighting_id.clone(), label.clone());
+            tokio::task::spawn_blocking(move || archive.label(&id, label, user, chrono::Utc::now())).await
+        };
+        let (answer, stored_ok) = match stored {
+            Ok(Ok((_, previous))) => {
+                tracing::info!(sighting = %sighting_id, ?label, user, "cat sighting labelled with a button");
+                (feedback::confirmation(&label, previous.as_ref()), true)
+            }
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => (feedback::EXPIRED_REPLY.to_string(), false),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, sighting = %sighting_id, "failed to store cat label");
+                ("No he podido apuntarlo. Inténtalo otra vez.".to_string(), false)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "cat label task failed");
+                ("No he podido apuntarlo. Inténtalo otra vez.".to_string(), false)
+            }
+        };
+        bot.answer_callback_query(query.id.clone()).text(answer).await?;
+        if stored_ok {
+            if let Some(teloxide::types::MaybeInaccessibleMessage::Regular(message)) = &query.message {
+                show_cat_label(bot, message, &sighting_id, &label, &names).await;
             }
         }
         Ok(())
@@ -299,6 +379,7 @@ impl TelegramBot {
                 match stored {
                     Ok(Ok((_, previous))) => {
                         tracing::info!(sighting = %sighting.id, ?label, user, "cat sighting labelled");
+                        show_cat_label(bot, quoted, &sighting.id, &label, &names).await;
                         feedback::confirmation(&label, previous.as_ref())
                     }
                     Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {

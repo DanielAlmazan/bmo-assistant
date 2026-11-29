@@ -1,5 +1,15 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — Label buttons on cat alerts; Telegram buttons delivered again
+
+- Cat alerts carry buttons («<cat> · <cat> · Los dos» and «No es un gato»,
+  `telegram/cat_buttons.rs`): a press labels the sighting, adds a «🏷» line
+  to the caption and ticks the choice, which another press can change.
+  Labelling by a quoted reply updates the alert the same way.
+- The bot now asks Telegram for `callback_query` updates explicitly. Telegram
+  had kept an old `allowed_updates: ["message"]`, so no button press (the
+  `/ajustes` menu included) ever reached BMO.
+
 ## 2026-11-29 — Tighter network exposure
 
 - `/ws` refuses handshakes from pages of other sites (`Origin` must match the
