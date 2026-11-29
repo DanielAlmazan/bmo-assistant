@@ -63,6 +63,7 @@ pub async fn run_cat_alert_notifier(
     token: Option<String>,
     mut alerts: mpsc::Receiver<CatAlert>,
     settings: watch::Receiver<RuntimeSettings>,
+    embedder: Arc<crate::cat_id::embedder::Embedder>,
 ) {
     let Some(token) = token.filter(|value| !value.is_empty()) else {
         tracing::warn!("Telegram cat alerts disabled: no bot token configured");
@@ -88,6 +89,16 @@ pub async fn run_cat_alert_notifier(
     let mut last_sent: Option<Instant> = None;
     let archive = crate::cat_id::CatArchive::from_env();
     let names = crate::cat_id::CatNames::from_env();
+    if embedder.available() {
+        let warm = embedder.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = warm.warm_up() {
+                tracing::warn!(%error, "cat id worker did not start");
+            }
+        });
+    } else {
+        tracing::info!("cat identifier not installed (scripts/download-models.sh catid); alerts won't name the cat");
+    }
 
     while let Some(mut alert) = alerts.recv().await {
         let decision = {
@@ -107,7 +118,11 @@ pub async fn run_cat_alert_notifier(
             tracing::info!(?decision, camera = %alert.camera_id, "cat alert suppressed by runtime settings");
             continue;
         }
-        let caption = alert_caption(&alert, public_url.as_deref());
+        let mut caption = alert_caption(&alert, public_url.as_deref());
+        if let Some(line) = guess_line(&archive, &embedder, alert.sighting_id.as_deref()).await {
+            caption.push('\n');
+            caption.push_str(&line);
+        }
         let mut delivered = false;
         for &chat_id in alert_chat_ids() {
             let photo = InputFile::memory(alert.jpeg.to_vec()).file_name("cat-detection.jpg");
@@ -135,6 +150,41 @@ pub async fn run_cat_alert_notifier(
         }
         if delivered {
             last_sent = Some(Instant::now());
+        }
+    }
+}
+
+/// Longest wait for the cat identifier before the alert goes out without it.
+const IDENTIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// «🔎 Creo que es …» for the sighting, when the identifier is installed and sure.
+async fn guess_line(
+    archive: &crate::cat_id::CatArchive,
+    embedder: &Arc<crate::cat_id::embedder::Embedder>,
+    sighting_id: Option<&str>,
+) -> Option<String> {
+    let id = sighting_id?.to_string();
+    if !embedder.available() {
+        return None;
+    }
+    let (archive, embedder) = (archive.clone(), embedder.clone());
+    let task = tokio::task::spawn_blocking(move || crate::cat_id::identify::identify(&archive, &embedder, &id));
+    match tokio::time::timeout(IDENTIFY_TIMEOUT, task).await {
+        Ok(Ok(Ok(guesses))) => {
+            tracing::info!(?guesses, "cat identified");
+            crate::cat_id::identify::caption_line(&guesses)
+        }
+        Ok(Ok(Err(error))) => {
+            tracing::warn!(%error, "cat identification failed");
+            None
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "cat identification task failed");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("cat identification timed out");
+            None
         }
     }
 }

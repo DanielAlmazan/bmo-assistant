@@ -33,6 +33,7 @@ const RECORD_FILE: &str = "sighting.json";
 const FRAME_FILE: &str = "frame.jpg";
 const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 const MAX_ID_BYTES: usize = 96;
+const MAX_EMBEDDING_BYTES: usize = 64 * 1024;
 
 /// Who is in a sighting's photo, as the owner said.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +200,26 @@ impl CatArchive {
                 });
         let path = self.sighting_dir(id).ok()?.join(file);
         (image && path.is_file()).then_some(path)
+    }
+
+    /// The cached embedding of crop `file` of sighting `id`, if any.
+    pub fn embedding(&self, id: &str, file: &str) -> Option<Vec<f32>> {
+        let path = self.image_path(id, file)?.with_extension("jpg.emb");
+        let bytes = fs::read(path).ok()?;
+        if bytes.is_empty() || bytes.len() % 4 != 0 || bytes.len() > MAX_EMBEDDING_BYTES {
+            return None;
+        }
+        Some(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+    }
+
+    /// Cache the embedding of crop `file` of sighting `id`.
+    pub fn save_embedding(&self, id: &str, file: &str, embedding: &[f32]) -> io::Result<()> {
+        let path = self
+            .image_path(id, file)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "crop not found"))?
+            .with_extension("jpg.emb");
+        let bytes: Vec<u8> = embedding.iter().flat_map(|value| value.to_le_bytes()).collect();
+        fs::write(path, bytes)
     }
 
     /// Remember that Telegram message `message_id` in `chat_id` shows `sighting_id`.
@@ -458,6 +479,18 @@ mod tests {
         assert!(archive.image_path("main-cat-2", "sighting.json").is_none());
         assert!(archive.image_path("main-cat-2", "cat-9.jpg").is_none());
         assert!(archive.image_path("../x", "frame.jpg").is_none());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn caches_embeddings_beside_the_crop() {
+        let (archive, root) = archive();
+        let saved = archive.save(new_sighting("cat-1", Utc::now())).expect("save");
+        assert_eq!(archive.embedding(&saved.id, "cat-0.jpg"), None);
+        archive.save_embedding(&saved.id, "cat-0.jpg", &[0.5, -1.0, 2.0]).expect("save emb");
+        assert_eq!(archive.embedding(&saved.id, "cat-0.jpg"), Some(vec![0.5, -1.0, 2.0]));
+        assert!(root.join("sightings/main-cat-1/cat-0.jpg.emb").is_file());
+        assert!(archive.save_embedding(&saved.id, "cat-5.jpg", &[1.0]).is_err());
         fs::remove_dir_all(root).ok();
     }
 

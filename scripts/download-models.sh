@@ -13,6 +13,8 @@
 #   llm            Qwen2.5 3B Instruct Q4_K_M for the CPU engine                 ~2.1 GB
 #   functiongemma  FunctionGemma 270M Q8_0 (optional tool router)                ~290 MB
 #   vosk           Vosk small Spanish model (wake word)                          ~40 MB
+#   catid          DINOv2-small (int8 ONNX) for telling the cats apart, plus its
+#                  Python venv (scripts/venv_catid: onnxruntime, numpy, pillow) ~25 MB
 #
 # Not downloadable here (see README.md):
 #   - Hailo HEF models (Hailo Developer Zone / Model Zoo, need an account).
@@ -87,14 +89,27 @@ get_vosk() {
     echo "  ✓ models/vosk/${name}"
 }
 
+get_catid() {
+    fetch "${HF}/onnx-community/dinov2-small/resolve/main/onnx/model_quantized.onnx" \
+        models/cat-id/dinov2-small-int8.onnx
+    if [[ -x scripts/venv_catid/bin/python ]]; then
+        echo "  = scripts/venv_catid"
+    else
+        python3 -m venv scripts/venv_catid
+        scripts/venv_catid/bin/pip install -q --upgrade pip
+        scripts/venv_catid/bin/pip install -q onnxruntime numpy pillow
+        echo "  ✓ scripts/venv_catid"
+    fi
+}
+
 items=("$@")
 ((${#items[@]})) || items=(whisper piper)
-[[ "${items[*]}" == all ]] && items=(whisper piper llm functiongemma vosk)
+[[ "${items[*]}" == all ]] && items=(whisper piper llm functiongemma vosk catid)
 
 for item in "${items[@]}"; do
     case "${item}" in
-        whisper|piper|llm|functiongemma|vosk) echo "${item}:"; "get_${item}" ;;
-        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        whisper|piper|llm|functiongemma|vosk|catid) echo "${item}:"; "get_${item}" ;;
+        -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown item: ${item} (see --help)" >&2; exit 64 ;;
     esac
 done

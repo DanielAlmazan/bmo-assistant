@@ -287,6 +287,7 @@ async fn main() -> anyhow::Result<()> {
         });
         let telegram_token = config.telegram.bot_token.clone();
         let alert_settings = settings_store.subscribe();
+        let cat_embedder = app_state.cat_embedder.clone();
         // Every cat alert also reaches the face on the Pi's screen.
         let (telegram_alert_tx, telegram_alert_rx) = tokio::sync::mpsc::channel(8);
         let face_state = app_state.clone();
@@ -304,6 +305,7 @@ async fn main() -> anyhow::Result<()> {
                 telegram_token,
                 telegram_alert_rx,
                 alert_settings,
+                cat_embedder,
             )
             .await;
         });

@@ -1,5 +1,19 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — Cat identifier
+
+- `src/cat_id/identify.rs`: nearest neighbours over the labelled crops.
+  Each crop gets a DINOv2-small embedding (int8 ONNX on the CPU, worker
+  `scripts/cat_id_worker.py` in `scripts/venv_catid`, both installed by
+  `scripts/download-models.sh catid`; ~130 MB RAM, a few hundred ms per
+  crop), cached beside it as `cat-<n>.jpg.emb`. One-crop sightings labelled
+  with one name, and crops labelled «No es un gato», form the gallery; a
+  class needs 3 examples and the best must lead the runner-up by
+  `BMO_CAT_ID_MIN_MARGIN` (0.03). New labels count at once.
+- Cat alerts add «🔎 Creo que es <name>.» when every crop is confidently
+  identified (the alert waits up to 15 s for it). The Gatos page shows
+  BMO's guess for the open photo (`GET /api/cat-id/sightings/{id}/guess`).
+
 ## 2026-11-29 — Cámaras › Gatos: label the archived sightings
 
 - New «Gatos» tab under Cámaras (`/gatos`): the archived cat sightings

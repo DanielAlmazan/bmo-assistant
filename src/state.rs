@@ -53,6 +53,10 @@ pub struct AppState {
     /// that cannot take effect is not presented as working.
     pub vision_available: AtomicBool,
 
+    /// The cat identifier's embedding worker, shared by the alerts and the
+    /// web's «Gatos» page (one process, started on first use).
+    pub cat_embedder: Arc<crate::cat_id::embedder::Embedder>,
+
     /// "Listen now" requests for the local voice loop (touching the face on
     /// the Pi's screen), as if BMO had heard «Bimo».
     pub listen: ListenTrigger,
@@ -174,6 +178,7 @@ impl AppState {
             speaker_lock: tokio::sync::Mutex::new(()),
             settings,
             vision_available: AtomicBool::new(false),
+            cat_embedder: Arc::new(crate::cat_id::embedder::Embedder::from_env()),
             listen: ListenTrigger::new(),
             weather: std::sync::OnceLock::new(),
             last_cat_photo: RwLock::new(None),

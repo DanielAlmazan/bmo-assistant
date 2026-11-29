@@ -13,6 +13,7 @@
 # Python venvs
 /scripts/*_venv/
 /scripts/venv_wakeword/
+/scripts/venv_catid/
 
 # Node: pnpm only (per AGENTS.md)
 node_modules/

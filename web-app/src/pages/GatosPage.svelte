@@ -20,6 +20,23 @@
   let error = $state('');
   let saving = $state('');
   let open = $state<Sighting | null>(null);
+  interface GuessView { guesses: ({ name: string | null; confident: boolean; margin: number } | null)[]; reason?: string }
+  let guess = $state<string>('');
+
+  // What BMO thinks the open photo shows (only for the open one: each guess
+  // runs the identifier over the whole gallery).
+  $effect(() => {
+    const sighting = open;
+    guess = '';
+    if (!sighting || !sighting.crops.length) return;
+    guess = 'Pensando…';
+    get<GuessView>(`/api/cat-id/sightings/${encodeURIComponent(sighting.id)}/guess`).then((view) => {
+      if (open?.id !== sighting.id) return;
+      if (view.reason === 'not_installed') guess = 'El identificador no está instalado.';
+      else if (view.reason === 'not_enough_labels') guess = `Aún no sé distinguirlos: necesito al menos 3 fotos etiquetadas de cada uno.`;
+      else guess = '🔎 Creo que: ' + view.guesses.map((g) => (!g ? '¿?' : `${g.name ?? 'no es un gato'}${g.confident ? '' : ' (no estoy seguro)'}`)).join(', ');
+    }).catch(() => { if (open?.id === sighting.id) guess = 'No he podido pensarlo.'; });
+  });
 
   async function load() {
     loading = true;
@@ -111,6 +128,7 @@
 {#if open}
   <Sheet title={`${when(open.taken_at)} · ${cameraName(open.camera_id)}`} onclose={() => (open = null)}>
     <img class="frame" src={img(open, 'frame.jpg')} alt="Foto entera de la cámara">
+    {#if guess}<p class="guess">{guess}</p>{/if}
     <div class="choices">
       {#each choices as [code, text] (code)}
         <button type="button" class="small" class:tonal={choiceOf(open.label?.label) === code} disabled={saving === open.id}
@@ -131,4 +149,5 @@
   .choices { display: flex; flex-wrap: wrap; gap: 6px; }
   .choices button { flex: 1 1 auto; }
   .frame { width: 100%; border-radius: 12px; }
+  .guess { margin: 0; color: var(--bmo-muted); }
 </style>

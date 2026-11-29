@@ -5,12 +5,14 @@
 //! serves their images and `POST /api/cat-id/sightings/{id}/label` stores a
 //! label (`{"choice":"c:<name>"|"a"|"n"}`, the same codes as the Telegram
 //! buttons). Labels from the web are stored with user id 0.
+//! `GET /api/cat-id/sightings/{id}/guess` asks the identifier (see
+//! [`crate::cat_id::identify`]) what it thinks each crop is.
 
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query},
+    extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -31,6 +33,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/cat-id/sightings", get(list))
         .route("/api/cat-id/sightings/{id}/label", post(label))
+        .route("/api/cat-id/sightings/{id}/guess", get(guess))
         .route("/api/cat-id/sightings/{id}/{file}", get(image))
 }
 
@@ -131,4 +134,61 @@ async fn label(
         )),
         Err(error) => Err(internal(error)),
     }
+}
+
+#[derive(Serialize)]
+struct GuessView {
+    /// One entry per crop: the guessed cat name, `null` for «not a cat».
+    guesses: Vec<Option<CropGuess>>,
+    /// Why there is no guess, when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct CropGuess {
+    name: Option<String>,
+    score: f32,
+    margin: f32,
+    confident: bool,
+}
+
+async fn guess(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<GuessView>, ApiError> {
+    use crate::cat_id::identify::{Class, identify};
+    let embedder = state.cat_embedder.clone();
+    if !embedder.available() {
+        return Ok(Json(GuessView {
+            guesses: Vec::new(),
+            reason: Some("not_installed"),
+        }));
+    }
+    let guesses =
+        tokio::task::spawn_blocking(move || identify(&CatArchive::from_env(), &embedder, &id))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+    let reason = guesses
+        .iter()
+        .all(Option::is_none)
+        .then_some("not_enough_labels");
+    Ok(Json(GuessView {
+        guesses: guesses
+            .into_iter()
+            .map(|guess| {
+                guess.map(|guess| CropGuess {
+                    name: match guess.class {
+                        Class::Cat(name) => Some(name),
+                        Class::NotACat => None,
+                    },
+                    score: guess.score,
+                    margin: guess.margin,
+                    confident: guess.confident,
+                })
+            })
+            .collect(),
+        reason,
+    }))
 }
