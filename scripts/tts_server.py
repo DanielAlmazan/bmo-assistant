@@ -26,6 +26,9 @@ app = Flask(__name__)
 
 # ── Configuration (env vars with sensible defaults) ──────────────────────────
 PORT = int(os.environ.get("TTS_PORT", "5005"))
+# Address to listen on. Only this machine by default; a central server that
+# other BMOs call sets it to its Tailscale IP (or 0.0.0.0 on a trusted LAN).
+HOST = os.environ.get("TTS_HOST", "127.0.0.1")
 
 # Persistent paths — these survive reboots. The unit file
 # (bmo-tts.service) also exports these as env vars, so the
@@ -216,4 +219,4 @@ def tts_endpoint():
 if __name__ == "__main__":
     _load_model()
     log.info("TTS server listening on port %d", PORT)
-    app.run(host="0.0.0.0", port=PORT, debug=False)
+    app.run(host=HOST, port=PORT, debug=False)

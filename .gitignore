@@ -39,6 +39,8 @@ node_modules/
 /data/recording-benchmark/
 /data/recordings/
 /data/recordings_yi/
+# Cat sightings and their labels (photos of the house)
+/data/cat-id/
 # Matter fabric, keys and paired nodes (bmo-matter.service): secrets
 /data/matter/
 # Local audio clips

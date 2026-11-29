@@ -12,6 +12,7 @@ WorkingDirectory=@BMO_DIR@/scripts
 Environment=PIPER_BIN=@BMO_DIR@/tools/piper/piper/piper
 Environment=PIPER_MODEL=@BMO_DIR@/models/piper/es_MX-ald-medium.onnx
 Environment=TTS_PORT=5005
+Environment=TTS_HOST=127.0.0.1
 # A different voice goes in .env (PIPER_MODEL=...), which wins over these lines.
 EnvironmentFile=-@BMO_DIR@/.env
 

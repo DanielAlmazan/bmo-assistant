@@ -77,6 +77,7 @@ The domotics handle is a shared `DomoticsSlot` (`AppState.domotics`), filled onc
 ## Rules that bite
 
 - **Nothing runtime-critical in `/tmp`**: it's wiped on every reboot (a lost Piper binary once left the bot mute). Binaries go in `tools/<name>/`, models in `models/<engine>/`, caches in `data/cache/`, logs/pids in `data/logs/` or `data/run/`. Systemd units must export critical paths with explicit `Environment=` and not rely on code defaults.
+- **Nothing listens beyond the Pi by default**: bmo-ai on `127.0.0.1:8080` (reached through Tailscale Serve, tailnet only), Piper on `127.0.0.1` (`TTS_HOST`), the UDP relays on `127.0.0.1` (`BMO_VISION_UDP_ADDRESS`), Mosquitto and Matter on loopback. `/ws` checks `Origin` (`ws_origin_allowed`). Opening something to other machines is an explicit `.env` setting, ideally on the Tailscale IP.
 - **Only one process may open the CSI camera**: `bmo-camera.service`. Vision consumes the UDP relay.
 - Code is sandboxed: `ProtectHome=read-only`, so only the project's `data/` folder is writable at runtime.
 - Concurrency: use `std::sync::Mutex` in OS threads, cpal callbacks and FFI; use `tokio::sync` only in async code; never `.block_on()` inside async code.

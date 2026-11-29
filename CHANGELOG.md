@@ -1,5 +1,16 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — Tighter network exposure
+
+- `/ws` refuses handshakes from pages of other sites (`Origin` must match the
+  address it connects to, `Host` or Tailscale Serve's `X-Forwarded-Host`, or
+  be loopback or listed in `BMO_ALLOWED_ORIGINS`), so a web page opened on a
+  tailnet device can't give BMO orders. Clients without `Origin` (the Pi's
+  face) are unaffected.
+- The Piper sidecar listens on `127.0.0.1` (`TTS_HOST`) and vision reads the
+  cameras' UDP relays on `127.0.0.1` (`BMO_VISION_UDP_ADDRESS`), instead of
+  every interface. A future central server opens them on its Tailscale IP.
+
 ## 2026-11-29 — Page transitions in the web app
 
 - Navigation is animated with the View Transitions API: sections fade

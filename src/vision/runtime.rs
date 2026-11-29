@@ -75,6 +75,27 @@ struct Frame {
     preview_size: (u32, u32),
 }
 
+/// Environment variable with the address the UDP relays are read on.
+const UDP_ADDRESS_ENV: &str = "BMO_VISION_UDP_ADDRESS";
+/// The recorders send to this machine, so only it is listened to by default:
+/// nobody else on the network can feed frames to the detector.
+const DEFAULT_UDP_ADDRESS: &str = "127.0.0.1";
+
+/// Address the UDP relays are read on: `BMO_VISION_UDP_ADDRESS` (an IP, for
+/// recorders on another machine) or [`DEFAULT_UDP_ADDRESS`].
+fn udp_address() -> String {
+    match std::env::var(UDP_ADDRESS_ENV) {
+        Ok(value) => match value.trim().parse::<std::net::IpAddr>() {
+            Ok(address) => address.to_string(),
+            Err(_) => {
+                tracing::warn!(value, "invalid {UDP_ADDRESS_ENV}; listening on {DEFAULT_UDP_ADDRESS}");
+                DEFAULT_UDP_ADDRESS.to_string()
+            }
+        },
+        Err(_) => DEFAULT_UDP_ADDRESS.to_string(),
+    }
+}
+
 /// Kernel receive buffer requested for the UDP relay. An H.264 keyframe at
 /// 1920×1440 is ~200 KB; the 208 KB kernel default overflowed whenever
 /// decoding stalled briefly, corrupting frames. Needs `net.core.rmem_max`
@@ -93,10 +114,11 @@ const UDP_RECEIVE_BUFFER_BYTES: u32 = 4 * 1024 * 1024;
 /// =1/1` with only the width fixed lets `videoscale` pick the height), so
 /// the live view and the alert photos are not squashed into a square.
 fn pipeline_description(source: &str, udp_port: u16, fps: u32, camera_device: &str) -> String {
+    let address = udp_address();
     let (input, rotation) = match source {
         "udp" => (
             format!(
-                "udpsrc port={udp_port} buffer-size={UDP_RECEIVE_BUFFER_BYTES} \
+                "udpsrc address={address} port={udp_port} buffer-size={UDP_RECEIVE_BUFFER_BYTES} \
                  caps=\"video/mpegts,systemstream=(boolean)true,packetsize=(int)188\" ! \
                  tsdemux ! h264parse ! avdec_h264"
             ),
@@ -920,8 +942,8 @@ mod tests {
 
     #[test]
     fn udp_pipeline_reads_the_camera_port() {
-        assert!(pipeline_description("udp", 5600, 2, "/dev/video0").contains("udpsrc port=5600 "));
-        assert!(pipeline_description("udp", 5601, 2, "/dev/video0").contains("udpsrc port=5601 "));
+        assert!(pipeline_description("udp", 5600, 2, "/dev/video0").contains("udpsrc address=127.0.0.1 port=5600 "));
+        assert!(pipeline_description("udp", 5601, 2, "/dev/video0").contains("udpsrc address=127.0.0.1 port=5601 "));
     }
 
     #[test]

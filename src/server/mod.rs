@@ -967,8 +967,68 @@ fn send_speech(speech: &tokio::sync::mpsc::UnboundedSender<String>, text: &str) 
     }
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> impl IntoResponse {
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let origin = header("origin");
+    if !ws_origin_allowed(origin, header("host"), header("x-forwarded-host"), &allowed_origins()) {
+        tracing::warn!(?origin, host = ?header("host"), "WebSocket from a foreign page refused");
+        return StatusCode::FORBIDDEN.into_response();
+    }
     ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+/// Extra page origins allowed to open `/ws` (`BMO_ALLOWED_ORIGINS`, comma
+/// separated, e.g. `http://192.168.1.20:5173` for `pnpm dev` on a phone).
+fn allowed_origins() -> Vec<String> {
+    std::env::var("BMO_ALLOWED_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|origin| origin.trim().trim_end_matches('/').to_ascii_lowercase())
+        .filter(|origin| !origin.is_empty())
+        .collect()
+}
+
+/// Whether a WebSocket handshake may go on. Browsers always send `Origin`,
+/// and a page can't fake it, so a page from another site (which could
+/// otherwise give BMO orders from a browser inside the tailnet) is refused.
+/// Clients that aren't browsers (the Pi's face) send none and are allowed.
+/// The page must come from the address it connects to (`Host`, or the
+/// `X-Forwarded-Host` that Tailscale Serve passes on), from the machine
+/// itself, or from `extra`.
+fn ws_origin_allowed(
+    origin: Option<&str>,
+    host: Option<&str>,
+    forwarded_host: Option<&str>,
+    extra: &[String],
+) -> bool {
+    let Some(origin) = origin.map(|origin| origin.trim().trim_end_matches('/').to_ascii_lowercase()) else {
+        return true;
+    };
+    if extra.contains(&origin) {
+        return true;
+    }
+    let Some(authority) = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .filter(|authority| !authority.is_empty() && !authority.contains('/'))
+    else {
+        return false;
+    };
+    let hostname = match authority.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    if matches!(hostname, "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    [host, forwarded_host]
+        .into_iter()
+        .flatten()
+        .any(|host| host.trim().eq_ignore_ascii_case(authority))
 }
 
 /// Remove control tokens that some local chat models expose in plain output.
@@ -1259,6 +1319,34 @@ async fn answer_chat(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn ws_accepts_its_own_pages_and_non_browsers() {
+        let none: &[String] = &[];
+        assert!(ws_origin_allowed(None, Some("127.0.0.1:8080"), None, none), "the Pi's face sends no Origin");
+        assert!(ws_origin_allowed(
+            Some("https://bmo.example.ts.net"),
+            Some("127.0.0.1:8080"),
+            Some("bmo.example.ts.net"),
+            none
+        ));
+        assert!(ws_origin_allowed(Some("https://BMO.example.ts.net/"), Some("bmo.example.ts.net"), None, none));
+        assert!(ws_origin_allowed(Some("http://localhost:5173"), Some("localhost:5173"), None, none));
+        assert!(ws_origin_allowed(Some("http://127.0.0.1:8080"), Some("127.0.0.1:8080"), None, none));
+        let extra = vec!["http://192.168.1.20:5173".to_string()];
+        assert!(ws_origin_allowed(Some("http://192.168.1.20:5173"), Some("127.0.0.1:8080"), None, &extra));
+    }
+
+    #[test]
+    fn ws_refuses_foreign_pages() {
+        let none: &[String] = &[];
+        let host = Some("bmo.example.ts.net");
+        for origin in ["https://evil.example", "null", "", "https://bmo.example.ts.net.evil.example", "file://", "https://evil.example/bmo.example.ts.net"] {
+            assert!(!ws_origin_allowed(Some(origin), host, host, none), "{origin}");
+        }
+        assert!(!ws_origin_allowed(Some("http://bmo.example.ts.net:8080"), host, None, none), "port must match too");
+    }
+
     use super::*;
 
     #[test]
