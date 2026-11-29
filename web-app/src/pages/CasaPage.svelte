@@ -1,7 +1,7 @@
 <!-- Casa: devices grouped by room, as tiles you tap to switch. -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { home, type Device, type Group, type Room } from '../lib/home.svelte';
+  import { home, suggestKind, suggestRoom, type Device, type Group, type Room } from '../lib/home.svelte';
   import { toast } from '../lib/toast.svelte';
   import DeviceTile from '../components/DeviceTile.svelte';
   import Icon from '../components/Icon.svelte';
@@ -25,6 +25,26 @@
     list.push({ room: null, name: 'Sin estancia', devices: visible.filter((d) => !d.room || !home.catalog.rooms.some((r) => r.name === d.room)) });
     return list.filter((s) => s.devices.length || (s.room && filter === 'all'));
   });
+  // Live devices BMO has no room for: shown first with a one-tap fix when
+  // their name gives the room away («Led cocina» → Cocina).
+  const pending = $derived(home.devices
+    .filter((d) => d.live && !d.wifi && (!d.room || !home.catalog.rooms.some((r) => r.name === d.room)))
+    .map((device) => ({ device, room: suggestRoom(device, home.catalog.rooms), kind: device.entry?.kind ?? suggestKind(device) })));
+  let placing = $state('');
+
+  async function place(device: Device, room: Room, kind: ReturnType<typeof suggestKind>) {
+    placing = device.name;
+    try {
+      const entry = device.entry ?? { name: device.name, aliases: [], room: null };
+      await home.saveDevice({ ...entry, room: room.name, kind: entry.kind ?? kind ?? undefined });
+      toast.show(`«${device.title}» está ahora en ${room.name} ✓`);
+    } catch {
+      toast.show(`No se pudo guardar «${device.title}»`, true);
+    } finally {
+      placing = '';
+    }
+  }
+
   const lightsOn = $derived(home.devices.filter((d) => d.group === 'light' && d.on && d.reachable));
   const plugsOn = $derived(home.devices.filter((d) => d.group === 'plug' && d.on && d.reachable).length);
   const groups = $derived((['light', 'plug', 'other'] as Group[]).filter((g) => home.devices.some((d) => d.live && d.group === g)));
@@ -135,6 +155,25 @@
           <button type="button" class="chip-btn" aria-pressed={filter === id} onclick={() => (filter = id as Filter)}>{FILTER_LABEL[id as Filter]}</button>
         {/each}
       </div>
+    {/if}
+
+    {#if pending.length && filter === 'all'}
+      <section class="group" aria-labelledby="pending">
+        <h2 id="pending" class="eyebrow">Por colocar</h2>
+        <p class="lead">BMO los ve, pero no sabe en qué estancia están, así que órdenes como «enciende la cocina» no los incluyen.</p>
+        <div class="list">
+          {#each pending as { device, room, kind } (device.name)}
+            <div class="item">
+              <span class="grow"><span class="title">{device.title}</span>
+                <small>{room ? `Parece de ${room.name}${kind && !device.entry?.kind ? ` · ${kind === 'plug' ? 'enchufe' : kind === 'switch' ? 'interruptor' : 'luz'}` : ''}` : 'Elige su estancia en su página'}</small></span>
+              {#if room}
+                <button type="button" class="tonal small" disabled={placing === device.name} onclick={() => place(device, room, kind)}>A {room.name}</button>
+              {/if}
+              <a class="button small" href={`/dispositivos?d=${encodeURIComponent(device.name)}`}>{room ? 'Otra' : 'Elegir'}</a>
+            </div>
+          {/each}
+        </div>
+      </section>
     {/if}
 
     {#each sections as section (section.name)}

@@ -69,6 +69,31 @@ export function groupOf(kind: Kind | null | undefined): Group {
   return 'other';
 }
 
+/** Lowercase without accents, for matching names. */
+function fold(text: string) {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+/** The room whose name or alias appears as words in the device's title
+ * («Led cocina» → Cocina), when exactly one does. */
+export function suggestRoom(device: Device, rooms: Room[]): Room | null {
+  const words = ` ${fold(device.title).replace(/[^a-z0-9ñ]+/g, ' ').trim()} `;
+  const matches = rooms.filter((room) => [room.name, ...room.aliases].some((name) => {
+    const target = fold(name).replace(/[^a-z0-9ñ]+/g, ' ').trim();
+    return target !== '' && words.includes(` ${target} `);
+  }));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/** A kind guessed from the device's title, for one-tap set-up. */
+export function suggestKind(device: Device): Kind | null {
+  const title = fold(device.title);
+  if (/\b(luz|luces|led|leds|lampara|bombilla|foco|plafon|tira)\b/.test(title)) return 'light';
+  if (/\b(enchufe|regleta)\b/.test(title)) return 'plug';
+  if (/\b(interruptor)\b/.test(title)) return 'switch';
+  return null;
+}
+
 class Home {
   catalog = $state<Catalog>({ rooms: [], devices: [], scenes: [] });
   live = $state<LiveDevice[]>([]);

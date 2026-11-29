@@ -1,5 +1,12 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — Casa: «Por colocar»
+
+- Casa lists first the live devices with no room («Por colocar»). When the
+  name gives the room away («Led cocina» → Cocina) one tap saves it there,
+  with a kind guessed from the name (luz, enchufe, interruptor) if it had
+  none; otherwise «Elegir» opens the device's page.
+
 ## 2026-11-29 — CI and health watchdog
 
 - GitHub Actions (`.github/workflows/ci.yml`): on every push and pull request,
