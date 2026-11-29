@@ -17,6 +17,7 @@ export interface Settings {
   alert_schedule: Window;
   alert_cooldown_minutes: number;
   confirm_chime: boolean;
+  health_alerts: boolean;
   face_sleep: Window;
   face_screen_off_minutes: number;
   face_subtitles: boolean;

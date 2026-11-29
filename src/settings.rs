@@ -193,6 +193,9 @@ pub struct RuntimeSettings {
     /// orders say nothing, see [`crate::tts::chime`]). Off means total
     /// silence.
     pub confirm_chime: bool,
+    /// Tell the Telegram alert chats when part of BMO stops working
+    /// ([`crate::health`]).
+    pub health_alerts: bool,
     /// Night window in which the face on the Pi's screen sleeps (same
     /// shape as the alert window; `enabled: false` never sleeps).
     pub face_sleep: AlertSchedule,
@@ -235,6 +238,7 @@ impl Default for RuntimeSettings {
             alert_schedule: AlertSchedule::default(),
             alert_cooldown_minutes: 0,
             confirm_chime: true,
+            health_alerts: true,
             face_sleep: default_face_sleep(),
             face_screen_off_minutes: 10,
             face_subtitles: true,
@@ -360,6 +364,9 @@ impl RuntimeSettings {
         if let Some(value) = patch.confirm_chime {
             next.confirm_chime = value;
         }
+        if let Some(value) = patch.health_alerts {
+            next.health_alerts = value;
+        }
         if let Some(value) = patch.face_sleep {
             next.face_sleep = value;
         }
@@ -411,6 +418,8 @@ pub struct SettingsPatch {
     pub alert_schedule: Option<AlertSchedule>,
     pub alert_cooldown_minutes: Option<u32>,
     pub confirm_chime: Option<bool>,
+    /// New health alerts switch.
+    pub health_alerts: Option<bool>,
     pub face_sleep: Option<AlertSchedule>,
     pub face_screen_off_minutes: Option<u32>,
     pub face_subtitles: Option<bool>,

@@ -105,6 +105,15 @@
     </div>
   </section>
 
+  <section class="group" aria-labelledby="g-health">
+    <h2 id="g-health" class="eyebrow">Avisos del sistema</h2>
+    <div class="list">
+      <Row title="Avisar si algo falla" hint="Un mensaje al grupo de Telegram si una cámara deja de grabar, la voz no responde, se pierde Matter o queda poco disco, y otro cuando se arregla.">
+        <Switch label="Avisar si algo falla" checked={s?.health_alerts ?? false} disabled={!s || settings.saving} onchange={(v) => settings.save({ health_alerts: v })} />
+      </Row>
+    </div>
+  </section>
+
   <section class="group" aria-labelledby="g-screen">
     <h2 id="g-screen" class="eyebrow">Pantalla de BMO</h2>
     <div class="list">

@@ -389,6 +389,11 @@ pub struct MatterClient {
 }
 
 impl MatterClient {
+    /// Whether the connection to the Matter server is up right now.
+    pub async fn is_connected(&self) -> bool {
+        self.tracker.shared.read().await.connected
+    }
+
     /// Start the connection task for `url` (`ws://host:port/ws`). It keeps
     /// reconnecting while the server is away.
     pub fn start(url: impl Into<String>) -> Self {

@@ -108,6 +108,11 @@ impl TtsClient {
         voice.id.clone()
     }
 
+    /// Whether the sidecar answers `/health` with a voice loaded.
+    pub async fn check_health(&self) -> anyhow::Result<()> {
+        self.read_voice_id().await.map(|_| ())
+    }
+
     async fn read_voice_id(&self) -> anyhow::Result<String> {
         let url = format!("{}/health", self.config.sidecar_url);
         let health: serde_json::Value = self

@@ -116,6 +116,14 @@ impl Domotics {
         })
     }
 
+    /// Whether Matter is connected; `None` when Matter isn't configured.
+    pub async fn matter_connected(&self) -> Option<bool> {
+        match &self.matter {
+            Some(matter) => Some(matter.is_connected().await),
+            None => None,
+        }
+    }
+
     /// Turn devices on/off by name, all at once, and wait (up to
     /// `timeout`) for each device to confirm. Names Matter knows go to
     /// Matter, the rest to Zigbee2MQTT; with eWeLink configured, a device

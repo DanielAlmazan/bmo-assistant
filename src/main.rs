@@ -2,6 +2,7 @@ mod archive;
 mod audio;
 mod cameras;
 mod cat_id;
+mod health;
 mod config;
 mod domotics;
 mod lipsync;
@@ -330,6 +331,12 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Health watchdog: Telegram messages when a part of BMO stops working.
+    let health_task = tokio::spawn(health::run(
+        app_state.clone(),
+        std::env::var("BMO_TELEGRAM_TOKEN").ok(),
+    ));
+
     // Run telegram bot in background
     let telegram_task = tokio::spawn(async move {
         if let Err(e) = telegram.run().await {
@@ -342,6 +349,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Cleanup on server exit
     orchestrator_task.abort();
+    health_task.abort();
     telegram_task.abort();
     #[cfg(feature = "hailo-vision")]
     {
