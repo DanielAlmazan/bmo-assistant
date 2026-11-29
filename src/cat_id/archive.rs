@@ -177,6 +177,30 @@ impl CatArchive {
         read_record(&self.sighting_dir(id)?)
     }
 
+    /// The newest `limit` sightings, newest first; unreadable ones are skipped.
+    pub fn list(&self, limit: usize) -> io::Result<Vec<Sighting>> {
+        let mut sightings: Vec<Sighting> = read_dir_or_empty(&self.sightings_dir())?
+            .into_iter()
+            .filter_map(|entry| read_record(&entry.path()).ok().flatten())
+            .collect();
+        sightings.sort_by(|a, b| b.taken_at.cmp(&a.taken_at));
+        sightings.truncate(limit);
+        Ok(sightings)
+    }
+
+    /// Path of a file of a sighting (`frame.jpg`, `cat-<n>.jpg`), if it exists.
+    pub fn image_path(&self, id: &str, file: &str) -> Option<PathBuf> {
+        let image = file == FRAME_FILE
+            || file
+                .strip_prefix("cat-")
+                .and_then(|rest| rest.strip_suffix(".jpg"))
+                .is_some_and(|n| {
+                    !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit())
+                });
+        let path = self.sighting_dir(id).ok()?.join(file);
+        (image && path.is_file()).then_some(path)
+    }
+
     /// Remember that Telegram message `message_id` in `chat_id` shows `sighting_id`.
     pub fn link_message(&self, chat_id: i64, message_id: i32, sighting_id: &str) -> io::Result<()> {
         if !valid_id(sighting_id) {
@@ -410,6 +434,30 @@ mod tests {
         assert!(archive.get(&recent.id).expect("get").is_some());
         assert!(!root.join("telegram/1_1").exists());
         assert!(root.join("telegram/1_2").exists());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn lists_newest_first_and_serves_only_its_images() {
+        let (archive, root) = archive();
+        let now = Utc::now();
+        archive
+            .save(new_sighting("cat-1", now - Duration::minutes(5)))
+            .expect("old");
+        archive.save(new_sighting("cat-2", now)).expect("new");
+        let ids: Vec<String> = archive
+            .list(10)
+            .expect("list")
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["main-cat-2", "main-cat-1"]);
+        assert_eq!(archive.list(1).expect("list").len(), 1);
+        assert!(archive.image_path("main-cat-2", "cat-0.jpg").is_some());
+        assert!(archive.image_path("main-cat-2", "frame.jpg").is_some());
+        assert!(archive.image_path("main-cat-2", "sighting.json").is_none());
+        assert!(archive.image_path("main-cat-2", "cat-9.jpg").is_none());
+        assert!(archive.image_path("../x", "frame.jpg").is_none());
         fs::remove_dir_all(root).ok();
     }
 

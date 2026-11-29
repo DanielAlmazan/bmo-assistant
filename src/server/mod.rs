@@ -1,5 +1,6 @@
 //! Axum HTTP + WebSocket server.
 
+mod cat_id;
 mod catalog;
 
 use crate::settings::{RuntimeSettings, SettingsError, SettingsPatch};
@@ -170,6 +171,7 @@ impl AppServer {
             )
             .route("/ws", get(ws_handler))
             .merge(catalog::routes())
+            .merge(cat_id::routes())
             // Every page is the web app (web-app/, built into web/app), which
             // picks the screen from the path.
             .route_service("/", self.page(APP_PAGE))
@@ -179,6 +181,7 @@ impl AppServer {
             .route_service("/dispositivos", self.page(APP_PAGE))
             .route_service("/ajustes", self.page(APP_PAGE))
             .route_service("/camaras", self.page(APP_PAGE))
+            .route_service("/gatos", self.page(APP_PAGE))
             .with_state(state)
             // Phones keep pages without this and would run an old chat
             // client; `no-cache` still revalidates cheaply via Last-Modified.

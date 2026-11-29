@@ -210,12 +210,18 @@ pub async fn run(state: Arc<AppState>, token: Option<String>) {
             .map(|client| teloxide::Bot::with_client(token, client))
     });
     let mut watch = Watch::default();
+    let mut first_round = true;
     // Let the services settle after a restart before the first round.
     tokio::time::sleep(CHECK_INTERVAL).await;
     loop {
         let probes = probe_all(&state).await;
         for probe in probes.iter().filter(|probe| probe.problem.is_some()) {
             tracing::warn!(key = %probe.key, problem = ?probe.problem, "health probe failed");
+        }
+        if first_round {
+            first_round = false;
+            let keys: Vec<&str> = probes.iter().map(|probe| probe.key.as_str()).collect();
+            tracing::info!(?keys, failing = probes.iter().filter(|p| p.problem.is_some()).count(), "health watchdog running");
         }
         let messages = watch.observe(&probes);
         if !messages.is_empty() && state.settings.current().health_alerts {

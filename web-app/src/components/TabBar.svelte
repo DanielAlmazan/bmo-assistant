@@ -8,7 +8,7 @@
     { href: '/', match: ['/'], label: 'BMO', icon: 'face' },
     { href: '/dispositivos', match: ['/dispositivos', '/casa'], label: 'Casa', icon: 'home' },
     { href: '/rutinas', match: ['/rutinas', '/comandos'], label: 'Rutinas', icon: 'routine' },
-    { href: '/live', match: ['/live', '/camera', '/review', '/camaras'], label: 'Cámaras', icon: 'camera' },
+    { href: '/live', match: ['/live', '/camera', '/review', '/camaras', '/gatos'], label: 'Cámaras', icon: 'camera' },
     { href: '/ajustes', match: ['/ajustes'], label: 'Ajustes', icon: 'settings' },
   ];
 </script>

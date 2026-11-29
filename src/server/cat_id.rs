@@ -1,0 +1,134 @@
+//! Cat sightings API for the labelling page (Cámaras › Gatos).
+//!
+//! `GET /api/cat-id/sightings?all=1&limit=N` lists the newest sightings
+//! (unlabelled only unless `all`), `GET /api/cat-id/sightings/{id}/{file}`
+//! serves their images and `POST /api/cat-id/sightings/{id}/label` stores a
+//! label (`{"choice":"c:<name>"|"a"|"n"}`, the same codes as the Telegram
+//! buttons). Labels from the web are stored with user id 0.
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::cat_id::{CatArchive, CatNames, archive::Sighting};
+use crate::state::AppState;
+use crate::telegram::cat_buttons::{CALLBACK_PREFIX, parse_callback};
+
+/// Most sightings one request lists.
+const MAX_LIMIT: usize = 200;
+
+type ApiError = (StatusCode, String);
+
+/// Routes of the sightings API.
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/cat-id/sightings", get(list))
+        .route("/api/cat-id/sightings/{id}/label", post(label))
+        .route("/api/cat-id/sightings/{id}/{file}", get(image))
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    #[serde(default)]
+    all: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct ListView {
+    /// The configured cat names, for the buttons.
+    names: Vec<String>,
+    sightings: Vec<Sighting>,
+}
+
+fn internal(error: impl std::fmt::Display) -> ApiError {
+    tracing::warn!(%error, "cat sightings API error");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "no se pudo leer el archivo de gatos".into(),
+    )
+}
+
+async fn list(Query(query): Query<ListQuery>) -> Result<Json<ListView>, ApiError> {
+    let all = query.all.is_some_and(|value| value != "0");
+    let limit = query.limit.unwrap_or(60).clamp(1, MAX_LIMIT);
+    let sightings = tokio::task::spawn_blocking(move || {
+        let archive = CatArchive::from_env();
+        // Unlabelled ones may be few among many labelled: read enough.
+        archive
+            .list(if all { limit } else { usize::MAX })
+            .map(|list| {
+                list.into_iter()
+                    .filter(|sighting| all || sighting.label.is_none())
+                    .take(limit)
+                    .collect::<Vec<_>>()
+            })
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    Ok(Json(ListView {
+        names: CatNames::from_env().names().to_vec(),
+        sightings,
+    }))
+}
+
+async fn image(Path((id, file)): Path<(String, String)>) -> Result<Response, ApiError> {
+    let path = CatArchive::from_env()
+        .image_path(&id, &file)
+        .ok_or((StatusCode::NOT_FOUND, "no existe".to_string()))?;
+    let bytes = tokio::fs::read(path).await.map_err(internal)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct LabelBody {
+    choice: String,
+}
+
+async fn label(
+    Path(id): Path<String>,
+    Json(body): Json<LabelBody>,
+) -> Result<Json<Sighting>, ApiError> {
+    let data = format!("{CALLBACK_PREFIX}{id}:{}", body.choice);
+    let (_, choice) = parse_callback(&data).ok_or((
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "opción no válida".to_string(),
+    ))?;
+    let label = choice.label(&CatNames::from_env()).ok_or((
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ese gato no está en BMO_CAT_NAMES".to_string(),
+    ))?;
+    let stored = tokio::task::spawn_blocking(move || {
+        CatArchive::from_env().label(&id, label, 0, chrono::Utc::now())
+    })
+    .await
+    .map_err(internal)?;
+    match stored {
+        Ok((sighting, _)) => Ok(Json(sighting)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err((
+            StatusCode::NOT_FOUND,
+            "esa foto ya no está guardada".to_string(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Err((
+            StatusCode::BAD_REQUEST,
+            "identificador no válido".to_string(),
+        )),
+        Err(error) => Err(internal(error)),
+    }
+}

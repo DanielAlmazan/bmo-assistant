@@ -1,5 +1,16 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-11-29 — Cámaras › Gatos: label the archived sightings
+
+- New «Gatos» tab under Cámaras (`/gatos`): the archived cat sightings
+  (unlabelled by default, or all) with the same choices as the Telegram
+  buttons, and the full frame on tap. It also covers cameras whose alerts
+  are off. API: `GET /api/cat-id/sightings`, `GET …/{id}/{file}`,
+  `POST …/{id}/label` (`server/cat_id.rs`).
+- Crops of a cat at the edge of the frame are padded with grey instead of
+  sliding the square inwards, so they no longer fill up with background.
+- The health watchdog logs its first round («health watchdog running»).
+
 ## 2026-11-29 — Casa: «Por colocar»
 
 - Casa lists first the live devices with no room («Por colocar»). When the

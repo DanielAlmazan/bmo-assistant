@@ -117,7 +117,7 @@ function normalize(path: string) {
 }
 
 /** Paths the app draws itself (everything else is a server resource). */
-export const APP_PATHS = ['/', '/dispositivos', '/casa', '/rutinas', '/comandos', '/live', '/camera', '/review', '/camaras', '/ajustes'];
+export const APP_PATHS = ['/', '/dispositivos', '/casa', '/rutinas', '/comandos', '/live', '/camera', '/review', '/camaras', '/gatos', '/ajustes'];
 function isAppPath(path: string) {
   return APP_PATHS.includes(normalize(path));
 }

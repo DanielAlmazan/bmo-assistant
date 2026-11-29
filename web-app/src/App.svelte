@@ -10,11 +10,12 @@
   const livePage = () => import('./pages/LivePage.svelte');
   const reviewPage = () => import('./pages/ReviewPage.svelte');
   import AlertsPage from './pages/AlertsPage.svelte';
+  import GatosPage from './pages/GatosPage.svelte';
   import AjustesPage from './pages/AjustesPage.svelte';
 
   const TITLES: Record<string, string> = {
     '/': 'BMO', '/dispositivos': 'Casa', '/casa': 'Casa', '/rutinas': 'Rutinas', '/comandos': 'Rutinas',
-    '/live': 'Directo', '/camera': 'Directo', '/review': 'Grabaciones', '/camaras': 'Avisos de gatos', '/ajustes': 'Ajustes',
+    '/live': 'Directo', '/camera': 'Directo', '/review': 'Grabaciones', '/camaras': 'Avisos de gatos', '/gatos': 'Gatos', '/ajustes': 'Ajustes',
   };
   $effect(() => {
     const title = TITLES[router.path];
@@ -39,6 +40,8 @@
     {#await reviewPage() then page}<page.default />{/await}
   {:else if router.path === '/camaras'}
     <AlertsPage />
+  {:else if router.path === '/gatos'}
+    <GatosPage />
   {:else if router.path === '/ajustes'}
     <AjustesPage />
   {:else}
