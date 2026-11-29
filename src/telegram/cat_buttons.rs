@@ -1,4 +1,4 @@
-//! Label buttons under a cat alert: «Oreo · Rina · Los dos · No es un gato».
+//! Label buttons under a cat alert: «Luna · Nube · Los dos · No es un gato».
 //!
 //! Pure functions: the notifier attaches [`keyboard`] to the photo, and the
 //! bot reads a press with [`parse_callback`], stores the label and redraws
