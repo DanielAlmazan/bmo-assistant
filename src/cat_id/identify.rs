@@ -235,6 +235,14 @@ pub fn stored_guess(guesses: &[Option<Guess>]) -> Option<StoredGuess> {
     })
 }
 
+/// Whether every crop is confidently «No es un gato»: the alert can stay quiet.
+pub fn surely_not_a_cat(guesses: &[Option<Guess>]) -> bool {
+    !guesses.is_empty()
+        && guesses
+            .iter()
+            .all(|guess| guess.as_ref().is_some_and(|g| g.confident && g.class == Class::NotACat))
+}
+
 /// One line for the alert caption from the crops' guesses, when confident.
 pub fn caption_line(guesses: &[Option<Guess>]) -> Option<String> {
     let confident: Vec<&Guess> = guesses
@@ -340,5 +348,25 @@ mod tests {
         assert_eq!(caption_line(&[guess(luna.clone(), false)]), None);
         assert_eq!(caption_line(&[guess(luna, true), None]), None);
         assert_eq!(caption_line(&[]), None);
+    }
+
+    #[test]
+    fn quiet_only_when_every_crop_is_surely_not_a_cat() {
+        let guess = |class: Class, confident| {
+            Some(Guess {
+                class,
+                score: 0.9,
+                margin: 0.1,
+                confident,
+            })
+        };
+        assert!(surely_not_a_cat(&[guess(Class::NotACat, true)]));
+        assert!(!surely_not_a_cat(&[guess(Class::NotACat, false)]));
+        assert!(!surely_not_a_cat(&[
+            guess(Class::NotACat, true),
+            guess(Class::Cat("Luna".into()), true)
+        ]));
+        assert!(!surely_not_a_cat(&[guess(Class::NotACat, true), None]));
+        assert!(!surely_not_a_cat(&[]));
     }
 }

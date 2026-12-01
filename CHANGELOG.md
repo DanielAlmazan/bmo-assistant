@@ -56,6 +56,14 @@
 - `examples/motion_scan.rs` runs the detector over recorded video (RGB
   frames from ffmpeg on stdin) to tune it on real footage.
 
+## 2026-11-29 — Alerts stay quiet for known false detections
+
+- When the identifier is confident that every crop of a sighting is «No es
+  un gato», the Telegram alert is not sent. The sighting is still archived
+  (Cámaras › Gatos) and doesn't count as a litter-box visit. Each «No es un
+  gato» label teaches it; the litter in the litter box under IR was paging
+  every few minutes after the detector started seeing a larger square.
+
 ## 2026-11-29 — Detector sees an undistorted square
 
 - The detector no longer gets the frame stretched to 640×640: it is scaled

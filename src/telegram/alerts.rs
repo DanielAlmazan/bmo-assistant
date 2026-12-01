@@ -118,8 +118,15 @@ pub async fn run_cat_alert_notifier(
             tracing::info!(?decision, camera = %alert.camera_id, "cat alert suppressed by runtime settings");
             continue;
         }
+        let guesses = identify(&archive, &embedder, alert.sighting_id.as_deref()).await;
+        if guesses.as_deref().is_some_and(crate::cat_id::identify::surely_not_a_cat) {
+            // The owner has labelled crops like this one «No es un gato»:
+            // the sighting stays archived for review, but nobody is paged.
+            tracing::info!(camera = %alert.camera_id, sighting = ?alert.sighting_id, "cat alert suppressed: surely not a cat");
+            continue;
+        }
         let mut caption = alert_caption(&alert, public_url.as_deref());
-        if let Some(line) = guess_line(&archive, &embedder, alert.sighting_id.as_deref()).await {
+        if let Some(line) = guesses.as_deref().and_then(crate::cat_id::identify::caption_line) {
             caption.push('\n');
             caption.push_str(&line);
         }
@@ -157,12 +164,13 @@ pub async fn run_cat_alert_notifier(
 /// Longest wait for the cat identifier before the alert goes out without it.
 const IDENTIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// «🔎 Creo que es …» for the sighting, when the identifier is installed and sure.
-async fn guess_line(
+/// The identifier's guesses for the sighting's crops, when it is installed
+/// and answers in time.
+async fn identify(
     archive: &crate::cat_id::CatArchive,
     embedder: &Arc<crate::cat_id::embedder::Embedder>,
     sighting_id: Option<&str>,
-) -> Option<String> {
+) -> Option<Vec<Option<crate::cat_id::identify::Guess>>> {
     let id = sighting_id?.to_string();
     if !embedder.available() {
         return None;
@@ -172,7 +180,7 @@ async fn guess_line(
     match tokio::time::timeout(IDENTIFY_TIMEOUT, task).await {
         Ok(Ok(Ok(guesses))) => {
             tracing::info!(?guesses, "cat identified");
-            crate::cat_id::identify::caption_line(&guesses)
+            Some(guesses)
         }
         Ok(Ok(Err(error))) => {
             tracing::warn!(%error, "cat identification failed");
