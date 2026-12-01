@@ -1,7 +1,9 @@
 //! Which cat is it: the groundwork for telling the household's cats apart.
 //!
-//! Every cat-presence event is archived as a [`archive::Sighting`]: the plain
-//! frame plus a square crop around each detected cat. When the Telegram
+//! Every camera event is archived as an [`archive::Event`] with a type
+//! (movement, person, pet), the trigger that fired it and tags naming who is
+//! in it: the plain frame plus a square crop around each detected cat (or
+//! around whatever moved). When the Telegram
 //! alert for it goes out, the message id is linked to the sighting, so a
 //! reply quoting that photo («Aquí sale Luna») labels it
 //! ([`feedback::parse_correction`]). Labelled sightings are kept for good and

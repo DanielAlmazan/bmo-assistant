@@ -20,7 +20,10 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::cat_id::{CatArchive, CatNames, archive::Sighting};
+use crate::cat_id::{
+    CatArchive, CatNames,
+    archive::{Event, Labelling},
+};
 use crate::state::AppState;
 use crate::telegram::cat_buttons::{CALLBACK_PREFIX, parse_callback};
 
@@ -51,7 +54,22 @@ struct ListQuery {
 struct ListView {
     /// The configured cat names, for the buttons.
     names: Vec<String>,
-    sightings: Vec<Sighting>,
+    sightings: Vec<EventView>,
+}
+
+/// An event plus the owner's label in the shape the labelling buttons use.
+#[derive(Serialize)]
+struct EventView {
+    #[serde(flatten)]
+    event: Event,
+    label: Option<Labelling>,
+}
+
+impl From<Event> for EventView {
+    fn from(event: Event) -> Self {
+        let label = event.label();
+        Self { event, label }
+    }
 }
 
 fn internal(error: impl std::fmt::Display) -> ApiError {
@@ -72,8 +90,9 @@ async fn list(Query(query): Query<ListQuery>) -> Result<Json<ListView>, ApiError
             .list(if all { limit } else { usize::MAX })
             .map(|list| {
                 list.into_iter()
-                    .filter(|sighting| all || sighting.label.is_none())
+                    .filter(|sighting| all || sighting.review.is_none())
                     .take(limit)
+                    .map(EventView::from)
                     .collect::<Vec<_>>()
             })
     })
@@ -109,7 +128,7 @@ struct LabelBody {
 async fn label(
     Path(id): Path<String>,
     Json(body): Json<LabelBody>,
-) -> Result<Json<Sighting>, ApiError> {
+) -> Result<Json<EventView>, ApiError> {
     let data = format!("{CALLBACK_PREFIX}{id}:{}", body.choice);
     let (_, choice) = parse_callback(&data).ok_or((
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -125,7 +144,7 @@ async fn label(
     .await
     .map_err(internal)?;
     match stored {
-        Ok((sighting, _)) => Ok(Json(sighting)),
+        Ok((sighting, _)) => Ok(Json(sighting.into())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err((
             StatusCode::NOT_FOUND,
             "esa foto ya no está guardada".to_string(),

@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{config::VisionConfig, settings::RuntimeSettings, telegram::alerts::CatAlert};
 
 use super::hailo::{CAT_CLASS_ID, Detection, HailoVisionError, HailoYoloDetector, PERSON_CLASS_ID};
+use super::motion::{MotionDetector, MotionStep};
 
 /// Side of the detector's square input. The frame is scaled to this height
 /// at its own aspect ratio and a square of it is cropped ([`square_window`]),
@@ -483,6 +484,7 @@ pub fn run(
     let cat_archive = crate::cat_id::CatArchive::from_env();
     let mut detector = HailoYoloDetector::new(hef_path)?;
     let mut gate = PresenceGate::new(config.cat_enter_frames, config.cat_exit_frames);
+    let mut motion = MotionWatch::new();
     let event_root = input.event_root.clone();
     let retention_hours = crate::recording::retention_hours();
     let mut events =
@@ -539,7 +541,16 @@ pub fn run(
                 }
             }
         }
+        let motion_scene = {
+            let current = settings.borrow();
+            MotionScene {
+                enabled: current.motion_detection_for(&input.camera_id),
+                zone: detector_zone(frame.rgb_size, current.detect_position_for(&input.camera_id)),
+                camera_id: &input.camera_id,
+            }
+        };
         if !detection_enabled {
+            motion.step(&frame, &motion_scene, false, &cat_archive, &mut jpegs, &mut crop_jpegs);
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
@@ -580,7 +591,11 @@ pub fn run(
                 "cat detections discarded inside a person"
             );
         }
-        if let Some(transition) = gate.observe(confidence.is_some()) {
+        let transition = gate.observe(confidence.is_some());
+        // A cat the detector sees is the detector's event, not a motion one.
+        let cat_in_view = confidence.is_some() || gate.present;
+        motion.step(&frame, &motion_scene, cat_in_view, &cat_archive, &mut jpegs, &mut crop_jpegs);
+        if let Some(transition) = transition {
             match transition {
                 PresenceTransition::Entered => {
                     let confidence = confidence.unwrap_or(min_confidence);
@@ -611,15 +626,32 @@ pub fn run(
                             jpeg
                         }
                     };
-                    let sighting_id = archive_sighting(
+                    let subjects: Vec<_> = selection
+                        .accepted
+                        .iter()
+                        .map(|cat| {
+                            let bbox = crate::cat_id::crop::NormBox {
+                                x_min: cat.x_min,
+                                y_min: cat.y_min,
+                                x_max: cat.x_max,
+                                y_max: cat.y_max,
+                            };
+                            (bbox, cat.confidence)
+                        })
+                        .collect();
+                    let sighting_id = archive_event(
                         &cat_archive,
                         &mut crop_jpegs,
-                        &frame,
+                        &frame.preview,
+                        frame.preview_size,
                         &plain,
-                        &selection.accepted,
-                        &id,
-                        &input.camera_id,
-                        now,
+                        EventDraft {
+                            event_id: &id,
+                            camera_id: &input.camera_id,
+                            trigger: crate::cat_id::archive::Trigger::Detector,
+                            subjects: &subjects,
+                            started_at: now,
+                        },
                     );
                     let alert = CatAlert {
                         confidence,
@@ -673,45 +705,52 @@ pub fn run(
     }
 }
 
-/// Store the sighting (plain frame + one crop per cat) for the cat
+/// An event about to be archived: its id, what fired it and where each
+/// subject is on the frame (box and confidence).
+struct EventDraft<'a> {
+    event_id: &'a str,
+    camera_id: &'a str,
+    trigger: crate::cat_id::archive::Trigger,
+    subjects: &'a [(crate::cat_id::crop::NormBox, f32)],
+    started_at: chrono::DateTime<Utc>,
+}
+
+/// Store the event (plain frame + one crop per subject) for the cat
 /// identifier and return its id, or `None` if it couldn't be stored: the
 /// alert still goes out, it just can't be corrected.
-#[allow(clippy::too_many_arguments)]
-fn archive_sighting(
+fn archive_event(
     archive: &crate::cat_id::CatArchive,
     crop_jpegs: &mut Jpegs,
-    frame: &Frame,
+    preview: &[u8],
+    (width, height): (u32, u32),
     plain_jpeg: &[u8],
-    cats: &[Detection],
-    event_id: &str,
-    camera_id: &str,
-    taken_at: chrono::DateTime<Utc>,
+    draft: EventDraft<'_>,
 ) -> Option<Arc<str>> {
-    use crate::cat_id::crop::{CROP_SIZE, NormBox, square_crop};
-    let (width, height) = frame.preview_size;
-    let mut crops = Vec::with_capacity(cats.len());
-    for cat in cats {
-        let bbox = NormBox { x_min: cat.x_min, y_min: cat.y_min, x_max: cat.x_max, y_max: cat.y_max };
-        let Some(rgb) = square_crop(&frame.preview, width, height, bbox) else {
-            tracing::warn!(?bbox, "cat box gives no crop; skipping it");
+    use crate::cat_id::crop::{CROP_SIZE, square_crop};
+    let taken_at = draft.started_at;
+    let mut crops = Vec::with_capacity(draft.subjects.len());
+    for &(bbox, confidence) in draft.subjects {
+        let Some(rgb) = square_crop(preview, width, height, bbox) else {
+            tracing::warn!(?bbox, "box gives no crop; skipping it");
             continue;
         };
         match crop_jpegs.encode(&rgb, (CROP_SIZE, CROP_SIZE)) {
-            Ok(jpeg) => crops.push((bbox, cat.confidence, jpeg)),
-            Err(error) => tracing::warn!(%error, "failed to encode cat crop"),
+            Ok(jpeg) => crops.push((bbox, confidence, jpeg)),
+            Err(error) => tracing::warn!(%error, "failed to encode crop"),
         }
     }
-    let new = crate::cat_id::archive::NewSighting {
-        event_id,
-        camera_id,
-        taken_at,
+    let new = crate::cat_id::archive::NewEvent {
+        event_id: draft.event_id,
+        camera_id: draft.camera_id,
+        started_at: taken_at,
+        trigger: draft.trigger,
         frame_jpeg: plain_jpeg,
         crops: crops.iter().map(|(bbox, confidence, jpeg)| (*bbox, *confidence, &jpeg[..])).collect(),
     };
     let sighting = match archive.save(new) {
         Ok(sighting) => sighting,
         Err(error) => {
-            tracing::warn!(%error, "failed to archive cat sighting");
+            tracing::warn!(%error, "failed to archive camera event");
             return None;
         }
     };
@@ -720,8 +759,139 @@ fn archive_sighting(
         Ok(removed) => tracing::info!(removed, "expired unlabelled cat sightings pruned"),
         Err(error) => tracing::warn!(%error, "failed to prune cat sightings"),
     }
-    tracing::info!(id = %sighting.id, crops = sighting.crops.len(), "cat sighting archived");
+    tracing::info!(id = %sighting.id, trigger = ?sighting.trigger, crops = sighting.crops.len(), "camera event archived");
     Some(Arc::from(sighting.id))
+}
+
+/// What the motion watch needs to know about its camera right now.
+struct MotionScene<'a> {
+    /// Whether motion events are recorded ([`RuntimeSettings::motion_detection_for`]).
+    enabled: bool,
+    /// Horizontal span of the frame that is watched (the detector's square).
+    zone: (f32, f32),
+    camera_id: &'a str,
+}
+
+/// Time motion is ignored for after the detector saw a cat: its last steps
+/// out of the frame belong to the detector's event.
+const MOTION_HOLD_AFTER_CAT: Duration = Duration::from_secs(10);
+
+/// Turns [`MotionDetector`] steps into archived [`crate::cat_id::archive::Event`]s
+/// with the motion trigger. It never alerts: the identifier decides later
+/// whether what moved was a pet.
+struct MotionWatch {
+    detector: MotionDetector,
+    clock: Instant,
+    /// Best view of a motion that is still starting: preview frame and box.
+    best: Option<(Vec<u8>, (u32, u32), crate::cat_id::crop::NormBox)>,
+    /// Archive id of the open event.
+    open: Option<Arc<str>>,
+    hold_until: Option<Instant>,
+}
+
+impl MotionWatch {
+    fn new() -> Self {
+        Self {
+            detector: MotionDetector::new(),
+            clock: Instant::now(),
+            best: None,
+            open: None,
+            hold_until: None,
+        }
+    }
+
+    fn step(
+        &mut self,
+        frame: &Frame,
+        scene: &MotionScene<'_>,
+        cat_in_view: bool,
+        archive: &crate::cat_id::CatArchive,
+        jpegs: &mut Jpegs,
+        crop_jpegs: &mut Jpegs,
+    ) {
+        if !scene.enabled {
+            if let Some(id) = self.open.take() {
+                self.close(archive, &id, Duration::ZERO);
+            }
+            if self.detector.active() || self.best.is_some() {
+                self.detector = MotionDetector::new();
+                self.best = None;
+            }
+            return;
+        }
+        let step = self.detector.observe(&frame.preview, frame.preview_size, self.clock.elapsed(), scene.zone);
+        if cat_in_view {
+            self.hold_until = Some(Instant::now() + MOTION_HOLD_AFTER_CAT);
+        }
+        if self.hold_until.is_some_and(|until| Instant::now() < until) {
+            // The detector's own event covers this; drop ours if one is open.
+            self.detector.cancel();
+            self.best = None;
+            if let Some(id) = self.open.take() {
+                match archive.remove(&id) {
+                    Ok(()) => tracing::info!(%id, "motion event dropped: the detector saw the cat"),
+                    Err(error) => tracing::warn!(%error, %id, "failed to drop a motion event"),
+                }
+            }
+            return;
+        }
+        match step {
+            MotionStep::Candidate { bbox, best: true } => {
+                self.best = Some((frame.preview.clone(), frame.preview_size, bbox));
+            }
+            MotionStep::Started { began } => {
+                let Some((preview, size, bbox)) = self.best.take() else { return };
+                let now = Utc::now() - chrono::Duration::from_std(began).unwrap_or_default();
+                let event_id = format!("motion-{}", now.timestamp_millis());
+                let plain = match jpegs.encode(&preview, size) {
+                    Ok(jpeg) => jpeg,
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to encode a motion event's frame");
+                        return;
+                    }
+                };
+                self.open = archive_event(
+                    archive,
+                    crop_jpegs,
+                    &preview,
+                    size,
+                    &plain,
+                    EventDraft {
+                        event_id: &event_id,
+                        camera_id: scene.camera_id,
+                        trigger: crate::cat_id::archive::Trigger::Motion,
+                        subjects: &[(bbox, 0.0)],
+                        started_at: now,
+                    },
+                );
+            }
+            MotionStep::Ended { quiet_for } => {
+                self.best = None;
+                if let Some(id) = self.open.take() {
+                    self.close(archive, &id, quiet_for);
+                }
+            }
+            MotionStep::Candidate { best: false, .. } | MotionStep::Moving | MotionStep::Nothing => {}
+        }
+    }
+
+    fn close(&self, archive: &crate::cat_id::CatArchive, id: &str, quiet_for: Duration) {
+        let ended = Utc::now() - chrono::Duration::from_std(quiet_for).unwrap_or_default();
+        match archive.set_ended(id, ended) {
+            Ok(()) => tracing::info!(id, "motion event ended"),
+            Err(error) => tracing::warn!(%error, id, "failed to record when the motion ended"),
+        }
+    }
+}
+
+/// Horizontal span (0.0 to 1.0) of the frame the detector's square covers,
+/// for a frame of `size` and the square at `position` (see [`square_window`]).
+fn detector_zone((width, height): (u32, u32), position: f32) -> (f32, f32) {
+    if width <= height || width == 0 {
+        return (0.0, 1.0);
+    }
+    let left = (width - height) as f32 * position.clamp(0.0, 1.0);
+    (left / width as f32, (left + height as f32) / width as f32)
 }
 
 /// Cat detections that survived filtering for one frame.
@@ -1073,6 +1243,15 @@ mod tests {
     fn udp_pipeline_reads_the_camera_port() {
         assert!(pipeline_description("udp", 5600, 2, "/dev/video0").contains("udpsrc address=127.0.0.1 port=5600 "));
         assert!(pipeline_description("udp", 5601, 2, "/dev/video0").contains("udpsrc address=127.0.0.1 port=5601 "));
+    }
+
+    #[test]
+    fn detector_zone_follows_the_square() {
+        assert_eq!(detector_zone((640, 640), 0.5), (0.0, 1.0));
+        let (left, right) = detector_zone((1280, 640), 0.0);
+        assert!(left.abs() < 1e-6 && (right - 0.5).abs() < 1e-6);
+        let (left, right) = detector_zone((1280, 640), 0.5);
+        assert!((left - 0.25).abs() < 1e-6 && (right - 0.75).abs() < 1e-6);
     }
 
     #[test]

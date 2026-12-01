@@ -121,6 +121,11 @@ pub struct CameraSettings {
     /// a square model input, so a 16:9 frame is cropped, never squashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detect_position_percent: Option<u8>,
+    /// Record what moves in front of this camera even when the cat detector
+    /// sees no cat ([`crate::vision::motion`]). `None` follows `litter_box`:
+    /// the litter-box camera must not miss a visit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_detection: Option<bool>,
 }
 
 impl Default for CameraSettings {
@@ -132,6 +137,7 @@ impl Default for CameraSettings {
             cat_min_confidence_percent: None,
             litter_box: false,
             detect_position_percent: None,
+            motion_detection: None,
         }
     }
 }
@@ -157,6 +163,10 @@ pub struct CameraSettingsPatch {
     /// detector's square sits (0 left … 100 right).
     #[serde(default, deserialize_with = "double_option")]
     pub detect_position_percent: Option<Option<u8>>,
+    /// Absent: unchanged; `null`: follow the litter-box mark; a boolean:
+    /// this camera's own motion switch.
+    #[serde(default, deserialize_with = "double_option")]
+    pub motion_detection: Option<Option<bool>>,
 }
 
 /// Distinguish an absent field (`None`) from an explicit `null` (`Some(None)`).
@@ -297,6 +307,13 @@ impl RuntimeSettings {
             .unwrap_or(DETECT_POSITION_CENTRE)
             .min(100);
         f32::from(percent) / 100.0
+    }
+
+    /// Whether camera `id` records motion events: its own switch, or on for
+    /// the litter-box camera when it has none.
+    pub fn motion_detection_for(&self, id: &str) -> bool {
+        let camera = self.camera(id);
+        camera.motion_detection.unwrap_or(camera.litter_box)
     }
 
     /// Whether the cat detector should run on camera `id`.
@@ -442,6 +459,9 @@ impl RuntimeSettings {
             }
             if let Some(value) = camera_patch.detect_position_percent {
                 camera.detect_position_percent = value.filter(|percent| *percent != DETECT_POSITION_CENTRE);
+            }
+            if let Some(value) = camera_patch.motion_detection {
+                camera.motion_detection = value;
             }
             if camera == CameraSettings::default() {
                 next.cameras.remove(id);
@@ -871,6 +891,14 @@ mod tests {
             .is_err());
         let centred = placed.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"detect_position_percent":50}}}"#));
         assert_eq!(centred.cameras.get("cam2").and_then(|c| c.detect_position_percent), None);
+
+        assert!(!settings.motion_detection_for("cam2"));
+        let litter = settings.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"litter_box":true}}}"#));
+        assert!(litter.motion_detection_for("cam2") && !litter.motion_detection_for("main"));
+        let off = litter.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"motion_detection":false}}}"#));
+        assert!(!off.motion_detection_for("cam2"));
+        let on = settings.with_patch(&camera_patch(r#"{"cameras":{"main":{"motion_detection":true}}}"#));
+        assert!(on.motion_detection_for("main"));
 
         let renamed = settings.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"name":"  Cagódromo "}}}"#));
         assert_eq!(renamed.camera_name("cam2"), Some("Cagódromo"));

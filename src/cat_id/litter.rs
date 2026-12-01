@@ -1,9 +1,9 @@
 //! Litter-box log: visits per cat on the camera marked as the litter box.
 //!
-//! Every cat sighting on that camera is a visit; who it was comes from the
-//! owner's label or the identifier's confident guess
-//! ([`super::archive::Sighting::cats`]), and how long from `ended_at`.
-//! Sightings labelled «No es un gato» don't count. [`daily`] makes the
+//! Every pet event on that camera is a visit ([`EventType::Pet`]: what the
+//! cat detector saw, plus the motion events the identifier or the owner
+//! named); who it was comes from its tags ([`Event::pets`]) and how long
+//! from `ended_at`. Events that turned out not to be a cat don't count. [`daily`] makes the
 //! per-day table the web and Telegram show, and [`habit_changes`] spots a
 //! cat that suddenly goes far more often, or stops going, compared with its
 //! previous week: one of the first signs of urinary trouble in cats.
@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use serde::Serialize;
 
-use super::archive::Sighting;
+use super::archive::{Event, EventType};
 
 /// Days of history behind the usual rate.
 pub const BASELINE_DAYS: i64 = 7;
@@ -32,22 +32,20 @@ pub struct Visit {
 }
 
 /// The visits among `sightings` (any camera filtering is the caller's).
-pub fn visits(sightings: &[Sighting]) -> Vec<Visit> {
+pub fn visits(sightings: &[Event]) -> Vec<Visit> {
     sightings
         .iter()
-        .filter_map(|sighting| {
-            let cats = sighting.cats();
-            if cats.as_ref().is_some_and(Vec::is_empty) {
-                return None; // not a cat
-            }
+        .filter(|sighting| sighting.kind == EventType::Pet)
+        .map(|sighting| {
+            let pets = sighting.pets();
             let minutes = sighting
                 .ended_at
-                .map(|end| ((end - sighting.taken_at).num_seconds().max(0) as f32) / 60.0);
-            Some(Visit {
-                at: sighting.taken_at,
+                .map(|end| ((end - sighting.started_at).num_seconds().max(0) as f32) / 60.0);
+            Visit {
+                at: sighting.started_at,
                 minutes,
-                cats,
-            })
+                cats: (!pets.is_empty()).then_some(pets),
+            }
         })
         .collect()
 }

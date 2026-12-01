@@ -14,7 +14,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use super::{
-    archive::{CatArchive, CatLabel, Sighting, StoredGuess},
+    archive::{CatArchive, CatLabel, Event, StoredGuess},
     embedder::Embedder,
 };
 
@@ -103,8 +103,8 @@ pub fn min_margin() -> f32 {
 }
 
 /// The classes a labelled sighting's crops stand for (empty when ambiguous).
-fn example_classes(sighting: &Sighting) -> Vec<(String, Class)> {
-    let Some(labelling) = &sighting.label else {
+fn example_classes(sighting: &Event) -> Vec<(String, Class)> {
+    let Some(labelling) = sighting.label() else {
         return Vec::new();
     };
     match &labelling.label {

@@ -34,11 +34,11 @@ pub fn visits(
     let sightings: Vec<_> = archive
         .list(usize::MAX)?
         .into_iter()
-        .filter(|s| s.camera_id == camera_id && s.taken_at >= since)
+        .filter(|s| s.camera_id == camera_id && s.started_at >= since)
         .collect();
     let unknown: Vec<&str> = sightings
         .iter()
-        .filter(|s| s.label.is_none() && s.guess.is_none() && !s.crops.is_empty())
+        .filter(|s| s.review.is_none() && s.identified_at.is_none() && !s.crops.is_empty())
         .map(|s| s.id.as_str())
         .collect();
     if unknown.is_empty() || !embedder.available() {
@@ -54,7 +54,7 @@ pub fn visits(
     let sightings: Vec<_> = archive
         .list(usize::MAX)?
         .into_iter()
-        .filter(|s| s.camera_id == camera_id && s.taken_at >= since)
+        .filter(|s| s.camera_id == camera_id && s.started_at >= since)
         .collect();
     Ok(litter::visits(&sightings))
 }

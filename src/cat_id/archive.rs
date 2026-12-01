@@ -1,4 +1,8 @@
-//! On-disk archive of cat sightings and their labels.
+//! On-disk archive of camera events ([`Event`]) and their labels.
+//!
+//! An event has a type ([`EventType`]: movement, person, pet), the trigger
+//! that fired it ([`Trigger`]) and tags naming who is in it. The folder and
+//! file names still say «sighting», from when only cats were archived.
 //!
 //! Layout under the root (`data/cat-id/` by default, `BMO_CAT_ID_DIR`):
 //!
@@ -70,33 +74,112 @@ pub struct Labelling {
     pub at: DateTime<Utc>,
 }
 
-/// One archived cat-presence event.
+/// What an event is about. It starts as its trigger's default and changes
+/// as the identifier or the owner say what is in the photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventType {
+    /// Something moved; nobody knows (or it isn't) a person or a pet.
+    Movement,
+    /// A person. Nothing produces these yet.
+    Person,
+    /// One of the household's pets; the tags say which.
+    Pet,
+}
+
+/// What made the camera record an event. Never changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    /// The object detector saw a cat.
+    #[default]
+    Detector,
+    /// The motion detector saw something move.
+    Motion,
+}
+
+impl Trigger {
+    /// The type an event has until somebody says otherwise.
+    pub fn default_kind(self) -> EventType {
+        match self {
+            Trigger::Detector => EventType::Pet,
+            Trigger::Motion => EventType::Movement,
+        }
+    }
+}
+
+/// Who put a tag on an event.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Sighting {
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum TagSource {
+    /// The owner, from Telegram (its user id) or the web (0).
+    Owner {
+        /// Telegram user id; 0 for the web.
+        user: i64,
+    },
+    /// The identifier.
+    Identifier {
+        /// Whether it was sure.
+        confident: bool,
+    },
+}
+
+/// A subject inside an event's type: which pet (later, which person).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tag {
+    /// The subject's name («Oreo»).
+    pub name: String,
+    /// Who said so.
+    pub source: TagSource,
+    /// When.
+    pub at: DateTime<Utc>,
+}
+
+/// The owner looked at an event and said what it shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Review {
+    /// Telegram user id; 0 for the web.
+    pub by_user: i64,
+    /// When.
+    pub at: DateTime<Utc>,
+}
+
+/// One archived camera event: what was seen, when, and who it was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredEvent")]
+pub struct Event {
     /// Folder name: `<camera_id>-<event_id>`.
     pub id: String,
-    /// The matching [`crate::recording::CatEvent`] id on the timeline.
+    /// Id within the camera; a detector event shares it with its
+    /// [`crate::recording::CatEvent`] on the timeline.
     pub event_id: String,
     /// Camera that saw it.
     pub camera_id: String,
-    /// When the presence gate fired.
-    pub taken_at: DateTime<Utc>,
+    /// When it started.
+    pub started_at: DateTime<Utc>,
+    /// When it ended, once it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<DateTime<Utc>>,
+    /// What fired it.
+    pub trigger: Trigger,
+    /// What it is about, as far as anyone knows.
+    pub kind: EventType,
+    /// Who is in it.
+    pub tags: Vec<Tag>,
+    /// The owner's review, once given. A reviewed event is kept for good
+    /// and the identifier no longer changes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
+    /// When the identifier last answered for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identified_at: Option<DateTime<Utc>>,
     /// Plain frame file inside the folder.
     pub frame: String,
-    /// One entry per detected cat.
+    /// One entry per detected subject.
     pub crops: Vec<CropRecord>,
-    /// The owner's answer, once given.
-    #[serde(default)]
-    pub label: Option<Labelling>,
-    /// When the presence gate saw the cat leave, once it did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ended_at: Option<DateTime<Utc>>,
-    /// What the identifier thought, the last time it was asked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guess: Option<StoredGuess>,
 }
 
-/// The identifier's answer for a sighting, kept for the litter-box log.
+/// The identifier's answer for an event.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredGuess {
     /// The cats it saw (one per crop it was sure of); empty: not a cat.
@@ -107,30 +190,164 @@ pub struct StoredGuess {
     pub at: DateTime<Utc>,
 }
 
-impl Sighting {
-    /// The cats in this sighting: the owner's label, else the identifier's
-    /// confident guess. `None`: unknown; `Some([])`: not a cat.
-    pub fn cats(&self) -> Option<Vec<String>> {
-        match self.label.as_ref().map(|labelling| &labelling.label) {
-            Some(CatLabel::Cats { names }) => Some(names.clone()),
-            Some(CatLabel::NotACat) => Some(Vec::new()),
-            None => self.guess.as_ref().filter(|guess| guess.confident).map(|guess| guess.names.clone()),
+/// An event as read from disk: the current fields, or the ones of the
+/// `Sighting` records written before events had types and tags.
+#[derive(Deserialize)]
+struct StoredEvent {
+    id: String,
+    event_id: String,
+    camera_id: String,
+    #[serde(alias = "taken_at")]
+    started_at: DateTime<Utc>,
+    #[serde(default)]
+    ended_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    trigger: Trigger,
+    #[serde(default)]
+    kind: Option<EventType>,
+    #[serde(default)]
+    tags: Vec<Tag>,
+    #[serde(default)]
+    review: Option<Review>,
+    #[serde(default)]
+    identified_at: Option<DateTime<Utc>>,
+    frame: String,
+    crops: Vec<CropRecord>,
+    /// Old records: the owner's label.
+    #[serde(default)]
+    label: Option<Labelling>,
+    /// Old records: the identifier's answer.
+    #[serde(default)]
+    guess: Option<StoredGuess>,
+}
+
+impl From<StoredEvent> for Event {
+    fn from(stored: StoredEvent) -> Self {
+        let old = stored.kind.is_none();
+        let mut event = Event {
+            id: stored.id,
+            event_id: stored.event_id,
+            camera_id: stored.camera_id,
+            started_at: stored.started_at,
+            ended_at: stored.ended_at,
+            trigger: stored.trigger,
+            kind: stored.kind.unwrap_or_else(|| stored.trigger.default_kind()),
+            tags: stored.tags,
+            review: stored.review,
+            identified_at: stored.identified_at,
+            frame: stored.frame,
+            crops: stored.crops,
+        };
+        if old {
+            if let Some(guess) = stored.guess {
+                event.apply_guess(&guess);
+            }
+            if let Some(labelling) = stored.label {
+                event.apply_label(&labelling.label, labelling.by_user, labelling.at);
+            }
         }
+        event
     }
 }
 
-/// What the vision loop hands over for a new sighting.
+impl Event {
+    /// The pets known to be in this event: the owner's tags, or the ones the
+    /// identifier was sure of.
+    pub fn pets(&self) -> Vec<String> {
+        if self.kind != EventType::Pet {
+            return Vec::new();
+        }
+        self.tags
+            .iter()
+            .filter(|tag| !matches!(tag.source, TagSource::Identifier { confident: false }))
+            .map(|tag| tag.name.clone())
+            .collect()
+    }
+
+    /// The owner's review as the label it was given with, if reviewed.
+    pub fn label(&self) -> Option<Labelling> {
+        let review = self.review.as_ref()?;
+        let label = if self.kind == EventType::Pet {
+            CatLabel::Cats {
+                names: self.tags.iter().map(|tag| tag.name.clone()).collect(),
+            }
+        } else {
+            CatLabel::NotACat
+        };
+        Some(Labelling {
+            label,
+            by_user: review.by_user,
+            at: review.at,
+        })
+    }
+
+    /// Record the owner's answer, which replaces every earlier tag. Returns
+    /// the label it replaced.
+    pub fn apply_label(&mut self, label: &CatLabel, by_user: i64, at: DateTime<Utc>) -> Option<Labelling> {
+        let previous = self.label();
+        match label {
+            CatLabel::Cats { names } => {
+                self.kind = EventType::Pet;
+                self.tags = names
+                    .iter()
+                    .map(|name| Tag {
+                        name: name.clone(),
+                        source: TagSource::Owner { user: by_user },
+                        at,
+                    })
+                    .collect();
+            }
+            CatLabel::NotACat => {
+                self.kind = EventType::Movement;
+                self.tags.clear();
+            }
+        }
+        self.review = Some(Review { by_user, at });
+        previous
+    }
+
+    /// Record the identifier's answer. It never overrides the owner's
+    /// review; otherwise a confident answer decides the type (a pet, or
+    /// plain movement when it is sure there is none) and an unsure one
+    /// leaves the trigger's default.
+    pub fn apply_guess(&mut self, guess: &StoredGuess) {
+        self.identified_at = Some(guess.at);
+        if self.review.is_some() {
+            return;
+        }
+        self.tags = guess
+            .names
+            .iter()
+            .map(|name| Tag {
+                name: name.clone(),
+                source: TagSource::Identifier {
+                    confident: guess.confident,
+                },
+                at: guess.at,
+            })
+            .collect();
+        self.kind = match (guess.confident, guess.names.is_empty()) {
+            (true, false) => EventType::Pet,
+            (true, true) => EventType::Movement,
+            (false, _) => self.trigger.default_kind(),
+        };
+    }
+}
+
+/// What the vision loop hands over for a new event.
 #[derive(Debug)]
-pub struct NewSighting<'a> {
-    /// Timeline event id.
+pub struct NewEvent<'a> {
+    /// Id within the camera.
     pub event_id: &'a str,
     /// Camera id.
     pub camera_id: &'a str,
-    /// When the presence gate fired.
-    pub taken_at: DateTime<Utc>,
+    /// When it started.
+    pub started_at: DateTime<Utc>,
+    /// What fired it.
+    pub trigger: Trigger,
     /// Plain frame as JPEG.
     pub frame_jpeg: &'a [u8],
-    /// Box, confidence and JPEG crop of each cat.
+    /// Box, confidence and JPEG crop of each subject.
     pub crops: Vec<(NormBox, f32, &'a [u8])>,
 }
 
@@ -174,7 +391,7 @@ impl CatArchive {
     }
 
     /// Store a new sighting and return its record.
-    pub fn save(&self, new: NewSighting<'_>) -> io::Result<Sighting> {
+    pub fn save(&self, new: NewEvent<'_>) -> io::Result<Event> {
         let id = format!("{}-{}", new.camera_id, new.event_id);
         let dir = self.sighting_dir(&id)?;
         fs::create_dir_all(&dir)?;
@@ -189,33 +406,36 @@ impl CatArchive {
                 confidence,
             });
         }
-        let sighting = Sighting {
+        let sighting = Event {
             id,
             event_id: new.event_id.to_string(),
             camera_id: new.camera_id.to_string(),
-            taken_at: new.taken_at,
+            started_at: new.started_at,
+            ended_at: None,
+            trigger: new.trigger,
+            kind: new.trigger.default_kind(),
+            tags: Vec::new(),
+            review: None,
+            identified_at: None,
             frame: FRAME_FILE.to_string(),
             crops,
-            label: None,
-            ended_at: None,
-            guess: None,
         };
         write_record(&dir, &sighting)?;
         Ok(sighting)
     }
 
     /// Read a sighting by id; `None` when it doesn't exist (or expired).
-    pub fn get(&self, id: &str) -> io::Result<Option<Sighting>> {
+    pub fn get(&self, id: &str) -> io::Result<Option<Event>> {
         read_record(&self.sighting_dir(id)?)
     }
 
     /// The newest `limit` sightings, newest first; unreadable ones are skipped.
-    pub fn list(&self, limit: usize) -> io::Result<Vec<Sighting>> {
-        let mut sightings: Vec<Sighting> = read_dir_or_empty(&self.sightings_dir())?
+    pub fn list(&self, limit: usize) -> io::Result<Vec<Event>> {
+        let mut sightings: Vec<Event> = read_dir_or_empty(&self.sightings_dir())?
             .into_iter()
             .filter_map(|entry| read_record(&entry.path()).ok().flatten())
             .collect();
-        sightings.sort_by(|a, b| b.taken_at.cmp(&a.taken_at));
+        sightings.sort_by(|a, b| b.started_at.cmp(&a.started_at));
         sightings.truncate(limit);
         Ok(sightings)
     }
@@ -271,7 +491,7 @@ impl CatArchive {
         &self,
         chat_id: i64,
         message_id: i32,
-    ) -> io::Result<Option<Sighting>> {
+    ) -> io::Result<Option<Event>> {
         let path = self.telegram_dir().join(message_key(chat_id, message_id));
         let id = match fs::read_to_string(&path) {
             Ok(id) => id,
@@ -293,11 +513,11 @@ impl CatArchive {
         label: CatLabel,
         by_user: i64,
         at: DateTime<Utc>,
-    ) -> io::Result<(Sighting, Option<Labelling>)> {
+    ) -> io::Result<(Event, Option<Labelling>)> {
         let dir = self.sighting_dir(id)?;
         let mut sighting = read_record(&dir)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "sighting expired"))?;
-        let previous = sighting.label.replace(Labelling { label, by_user, at });
+        let previous = sighting.apply_label(&label, by_user, at);
         write_record(&dir, &sighting)?;
         Ok((sighting, previous))
     }
@@ -311,11 +531,19 @@ impl CatArchive {
         write_record(&dir, &sighting)
     }
 
+    /// Delete event `id` and its images. A missing one is not an error.
+    pub fn remove(&self, id: &str) -> io::Result<()> {
+        match fs::remove_dir_all(self.sighting_dir(id)?) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     /// Store the identifier's answer for sighting `id`.
     pub fn set_guess(&self, id: &str, guess: StoredGuess) -> io::Result<()> {
         let dir = self.sighting_dir(id)?;
         let Some(mut sighting) = read_record(&dir)? else { return Ok(()) };
-        sighting.guess = Some(guess);
+        sighting.apply_guess(&guess);
         write_record(&dir, &sighting)
     }
 
@@ -328,7 +556,7 @@ impl CatArchive {
         for entry in read_dir_or_empty(&self.sightings_dir())? {
             let dir = entry.path();
             let expired = match read_record(&dir) {
-                Ok(Some(sighting)) => sighting.label.is_none() && sighting.taken_at < cutoff,
+                Ok(Some(sighting)) => sighting.review.is_none() && sighting.started_at < cutoff,
                 // Half-written or unreadable: judge by the folder's age.
                 Ok(None) | Err(_) => modified_before(&dir, cutoff),
             };
@@ -385,7 +613,7 @@ fn modified_before(path: &Path, cutoff: DateTime<Utc>) -> bool {
         .is_ok_and(|modified| DateTime::<Utc>::from(modified) < cutoff)
 }
 
-fn read_record(dir: &Path) -> io::Result<Option<Sighting>> {
+fn read_record(dir: &Path) -> io::Result<Option<Event>> {
     let path = dir.join(RECORD_FILE);
     match fs::metadata(&path) {
         Ok(metadata) if metadata.len() > MAX_RECORD_BYTES => {
@@ -404,7 +632,7 @@ fn read_record(dir: &Path) -> io::Result<Option<Sighting>> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-fn write_record(dir: &Path, sighting: &Sighting) -> io::Result<()> {
+fn write_record(dir: &Path, sighting: &Event) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(sighting)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let temporary = dir.join(format!("{RECORD_FILE}.tmp"));
@@ -421,17 +649,18 @@ mod tests {
         (CatArchive::new(&root), root)
     }
 
-    fn new_sighting(event_id: &str, taken_at: DateTime<Utc>) -> NewSighting<'_> {
+    fn new_sighting(event_id: &str, taken_at: DateTime<Utc>) -> NewEvent<'_> {
         let bbox = NormBox {
             x_min: 0.1,
             y_min: 0.2,
             x_max: 0.3,
             y_max: 0.4,
         };
-        NewSighting {
+        NewEvent {
             event_id,
             camera_id: "main",
-            taken_at,
+            started_at: taken_at,
+            trigger: Trigger::Detector,
             frame_jpeg: b"frame",
             crops: vec![(bbox, 0.8, b"crop".as_slice())],
         }
@@ -465,7 +694,7 @@ mod tests {
             .label(&saved.id, luna.clone(), 7, now)
             .expect("label");
         assert_eq!(previous, None);
-        assert_eq!(labelled.label.as_ref().map(|l| &l.label), Some(&luna));
+        assert_eq!(labelled.label().map(|l| l.label), Some(luna.clone()));
         let (_, previous) = archive
             .label(&saved.id, CatLabel::NotACat, 7, now)
             .expect("relabel");
@@ -474,10 +703,91 @@ mod tests {
             archive
                 .get(&saved.id)
                 .expect("get")
-                .and_then(|s| s.label)
+                .and_then(|s| s.label())
                 .map(|l| l.label),
             Some(CatLabel::NotACat)
         );
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn reads_the_records_written_before_events_had_types() {
+        let read = |json: &str| serde_json::from_str::<Event>(json).expect("old record");
+        let base = r#""id":"cam2-cat-1","event_id":"cat-1","camera_id":"cam2",
+            "taken_at":"2026-11-30T23:17:04Z","frame":"frame.jpg","crops":[]"#;
+        let plain = read(&format!("{{{base},\"label\":null}}"));
+        assert_eq!((plain.trigger, plain.kind), (Trigger::Detector, EventType::Pet));
+        assert!(plain.tags.is_empty() && plain.review.is_none() && plain.pets().is_empty());
+
+        let guessed = read(&format!(
+            r#"{{{base},"guess":{{"names":["Oreo"],"confident":true,"at":"2026-11-30T23:17:05Z"}}}}"#
+        ));
+        assert_eq!(guessed.pets(), ["Oreo"]);
+        assert!(guessed.identified_at.is_some() && guessed.label().is_none());
+
+        let unsure = read(&format!(
+            r#"{{{base},"guess":{{"names":["Oreo"],"confident":false,"at":"2026-11-30T23:17:05Z"}}}}"#
+        ));
+        assert_eq!(unsure.kind, EventType::Pet);
+        assert!(unsure.pets().is_empty());
+
+        let not_a_cat = read(&format!(
+            r#"{{{base},"guess":{{"names":[],"confident":true,"at":"2026-11-30T23:17:05Z"}}}}"#
+        ));
+        assert_eq!(not_a_cat.kind, EventType::Movement);
+
+        let labelled = read(&format!(
+            r#"{{{base},"guess":{{"names":["Oreo"],"confident":true,"at":"2026-11-30T23:17:05Z"}},
+            "label":{{"label":{{"kind":"cats","names":["Rina"]}},"by_user":7,"at":"2026-12-01T21:18:21Z"}}}}"#
+        ));
+        assert_eq!(labelled.pets(), ["Rina"]);
+        assert_eq!(
+            labelled.label().map(|l| (l.label, l.by_user)),
+            Some((CatLabel::Cats { names: vec!["Rina".into()] }, 7))
+        );
+        // What is written now reads back the same.
+        let json = serde_json::to_string(&labelled).expect("json");
+        assert_eq!(read(&json), labelled);
+
+        let rejected = read(&format!(
+            r#"{{{base},"label":{{"label":{{"kind":"not_a_cat"}},"by_user":0,"at":"2026-12-01T21:18:21Z"}}}}"#
+        ));
+        assert_eq!(rejected.kind, EventType::Movement);
+        assert_eq!(rejected.label().map(|l| l.label), Some(CatLabel::NotACat));
+    }
+
+    #[test]
+    fn a_motion_event_is_a_pet_only_once_somebody_says_so() {
+        let (archive, root) = archive();
+        let now = Utc::now();
+        let mut new = new_sighting("motion-1", now);
+        new.trigger = Trigger::Motion;
+        let saved = archive.save(new).expect("save");
+        assert_eq!((saved.trigger, saved.kind), (Trigger::Motion, EventType::Movement));
+
+        let guess = |names: &[&str], confident| StoredGuess {
+            names: names.iter().map(|n| n.to_string()).collect(),
+            confident,
+            at: now,
+        };
+        let get = || archive.get(&saved.id).expect("get").expect("event");
+        archive.set_guess(&saved.id, guess(&["Rina"], false)).expect("guess");
+        assert_eq!(get().kind, EventType::Movement);
+        archive.set_guess(&saved.id, guess(&["Rina"], true)).expect("guess");
+        assert_eq!((get().kind, get().pets()), (EventType::Pet, vec!["Rina".to_string()]));
+        archive.set_guess(&saved.id, guess(&[], true)).expect("guess");
+        assert_eq!(get().kind, EventType::Movement);
+
+        // The owner's word is final: later guesses don't change it.
+        let oreo = CatLabel::Cats { names: vec!["Oreo".into()] };
+        archive.label(&saved.id, oreo, 0, now).expect("label");
+        archive.set_guess(&saved.id, guess(&["Rina"], true)).expect("guess");
+        assert_eq!((get().kind, get().pets()), (EventType::Pet, vec!["Oreo".to_string()]));
+        assert_eq!(get().trigger, Trigger::Motion);
+
+        archive.remove(&saved.id).expect("remove");
+        assert_eq!(archive.get(&saved.id).expect("get"), None);
+        archive.remove(&saved.id).expect("removing twice is fine");
         fs::remove_dir_all(root).ok();
     }
 

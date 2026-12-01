@@ -115,6 +115,9 @@
         <Row title="Vigila el arenero" hint="Sus gatos cuentan como visitas al arenero: registro por gato en Cámaras › Gatos y aviso si alguno cambia de hábitos.">
           <Switch label={`${cam.name} vigila el arenero`} checked={own.litter_box ?? false} disabled={busy} onchange={(v) => litter(cam.id, v)} />
         </Row>
+        <Row title="Detectar movimiento" hint="Guarda lo que se mueve aunque no se reconozca un gato; los cambios de luz no cuentan. Después BMO mira si era uno de tus gatos. Sin aviso de Telegram.">
+          <Switch label={`Detectar movimiento en ${cam.name}`} checked={own.motion_detection ?? own.litter_box ?? false} disabled={busy} onchange={(v) => camera(cam.id, { motion_detection: v })} />
+        </Row>
         <Row title="Detectar gatos" hint={s?.cat_detection ? 'Apagada, esta cámara no busca gatos; las demás siguen.' : 'Apagada en general: enciéndela arriba.'}>
           <Switch label={`Detectar gatos en ${cam.name}`} checked={own.cat_detection ?? true} disabled={busy || !s?.cat_detection} onchange={(v) => camera(cam.id, { cat_detection: v })} />
         </Row>

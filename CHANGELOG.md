@@ -1,5 +1,35 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-01 — Camera events with types, and motion detection
+
+- The archive of cat sightings is now an archive of camera **events**
+  (`cat_id::archive::Event`): each has a type (`movement`, `person`, `pet`),
+  the trigger that fired it (`detector` or `motion`) and tags naming who is
+  in it (the owner's, or the identifier's with its confidence). The type
+  changes as the identifier or the owner say what the photo shows; the
+  trigger never does. Records written before this (`sighting.json` with
+  `label` / `guess`) are read as they are, so no label is lost. `person`
+  exists in the model but nothing produces it yet.
+- Motion detection (`vision/motion.rs`), for the cats the detector misses
+  (on 2026-12-01 it missed a whole litter-box visit under infrared). It
+  compares the structure of the picture, not its brightness: every cell of
+  a small grey grid is expressed relative to its neighbourhood, so lamps,
+  clouds and exposure steps are not motion. Something counts only as a
+  compact blob of a plausible size inside the watched zone that lasts 3 s;
+  most of the frame changing at once (infrared switch, a moved camera) just
+  re-learns the background, and a change that stays put becomes scenery
+  after 90 s.
+- A motion event is archived with a crop of what moved and is **not** a
+  litter-box visit by itself: it becomes one when the identifier (or the
+  owner, in Cámaras › Gatos, where it carries a «Movimiento» badge) says
+  which cat it is. Motion events send no Telegram alert and are not on the
+  Grabaciones timeline yet. While the detector sees a cat, motion is left
+  to the detector's own event, so a visit is not counted twice.
+- Per camera, «Detectar movimiento» in Cámaras › Avisos (`motion_detection`
+  in the camera's settings); when never set it follows «Vigila el arenero».
+- `examples/motion_scan.rs` runs the detector over recorded video (RGB
+  frames from ffmpeg on stdin) to tune it on real footage.
+
 ## 2026-11-29 — Detector sees an undistorted square
 
 - The detector no longer gets the frame stretched to 640×640: it is scaled

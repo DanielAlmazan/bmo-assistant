@@ -1,5 +1,6 @@
-<!-- Cámaras › Gatos: the cats BMO has seen, to say who each one is. Every
-     label goes into the gallery the cat identifier learns from. -->
+<!-- Cámaras › Gatos: the events BMO has archived (cats the detector saw and
+     things that moved), to say who is in each one. Every label goes into the
+     gallery the cat identifier learns from. -->
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, get } from '../lib/api';
@@ -10,7 +11,10 @@
 
   type Label = { kind: 'cats'; names: string[] } | { kind: 'not_a_cat' };
   interface Crop { file: string; confidence: number }
-  interface Sighting { id: string; camera_id: string; taken_at: string; crops: Crop[]; label: { label: Label } | null }
+  interface Sighting {
+    id: string; camera_id: string; started_at?: string; taken_at?: string; crops: Crop[]; label: { label: Label } | null;
+    trigger?: 'detector' | 'motion'; kind?: 'movement' | 'person' | 'pet';
+  }
   interface ListView { names: string[]; sightings: Sighting[] }
 
   let all = $state(false);
@@ -87,13 +91,15 @@
   }
 
   const when = (iso: string) => new Date(iso).toLocaleString('es-ES', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  // `taken_at` is what a server from before events had types sends.
+  const at = (s: Sighting) => s.started_at ?? s.taken_at ?? '';
   const cameraName = (id: string) => cameras.list.find((c) => c.id === id)?.name ?? id;
   const img = (s: Sighting, file: string) => `/api/cat-id/sightings/${encodeURIComponent(s.id)}/${file}`;
 </script>
 
 <main class="page">
   <CamerasHeader picker={false} />
-  <p class="lead">Di quién sale en cada foto. Con cada respuesta BMO aprende a distinguir a tus gatos.</p>
+  <p class="lead">Di quién sale en cada foto. Con cada respuesta BMO aprende a distinguir a tus gatos. Las marcadas «Movimiento» son cosas que se movieron sin que BMO reconociera un gato.</p>
   {#if litter?.camera_id && litter.days.length}
     <section class="group" aria-labelledby="litter">
       <h2 id="litter" class="eyebrow">Arenero · {litter.camera_name}</h2>
@@ -138,13 +144,14 @@
         <article class="card">
           <button type="button" class="photo" onclick={() => (open = sighting)} aria-label="Ver la foto entera">
             {#if sighting.crops.length}
-              <img src={img(sighting, sighting.crops[0].file)} alt="Gato detectado" loading="lazy" width="224" height="224">
+              <img src={img(sighting, sighting.crops[0].file)} alt={sighting.trigger === 'motion' ? 'Lo que se movió' : 'Gato detectado'} loading="lazy" width="224" height="224">
             {:else}
               <img src={img(sighting, 'frame.jpg')} alt="Foto de la cámara" loading="lazy">
             {/if}
             {#if sighting.crops.length > 1}<span class="badge">{sighting.crops.length} gatos</span>{/if}
+            {#if sighting.trigger === 'motion'}<span class="badge motion">Movimiento</span>{/if}
           </button>
-          <small class="meta">{when(sighting.taken_at)} · {cameraName(sighting.camera_id)}</small>
+          <small class="meta">{when(at(sighting))} · {cameraName(sighting.camera_id)}</small>
           <div class="choices">
             {#each choices as [code, text] (code)}
               <button type="button" class="small" class:tonal={chosen === code} aria-pressed={chosen === code}
@@ -158,7 +165,7 @@
 </main>
 
 {#if open}
-  <Sheet title={`${when(open.taken_at)} · ${cameraName(open.camera_id)}`} onclose={() => (open = null)}>
+  <Sheet title={`${when(at(open))} · ${cameraName(open.camera_id)}`} onclose={() => (open = null)}>
     <img class="frame" src={img(open, 'frame.jpg')} alt="Foto entera de la cámara">
     {#if guess}<p class="guess">{guess}</p>{/if}
     <div class="choices">
@@ -177,6 +184,7 @@
   .photo { position: relative; padding: 0; border: 0; border-radius: 12px; overflow: hidden; aspect-ratio: 1; background: var(--bmo-surface-2); }
   .photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .badge { position: absolute; top: 6px; right: 6px; padding: 2px 8px; border-radius: 10px; background: rgba(0, 0, 0, .6); color: #fff; font-size: .75rem; }
+  .badge.motion { right: auto; left: 6px; }
   .meta { color: var(--bmo-muted); font-size: .8125rem; }
   .choices { display: flex; flex-wrap: wrap; gap: 6px; }
   .choices button { flex: 1 1 auto; }
