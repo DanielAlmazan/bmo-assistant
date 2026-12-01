@@ -27,6 +27,10 @@
   let mode: 'live' | 'vod' | null = null;
   let table: Row[] = [];
   let vodEnd = 0;
+  // While a seek is loading, the player still reports the old position:
+  // the timeline must not jump back to it.
+  let settling = false;
+  let requested = 0;
   let status = $state('Cargando…');
   let clipLength = $state(300);
   let center = $state(Date.now());
@@ -54,7 +58,10 @@
     }
     return rows;
   }
+  // Position of a moment in the loaded playlist; `null` when the playlist
+  // doesn't reach it (before its first segment or after its last one).
   function mediaFor(ms: number) {
+    if (!table.length || ms < table[0].wall) return null;
     for (const row of table) {
       if (ms < row.wall) return row.media; // in a gap: the next recording
       if (ms < row.wall + row.duration * 1000) return row.media + (ms - row.wall) / 1000;
@@ -93,6 +100,7 @@
     player.play().catch(() => {});
   }
   function playLive() {
+    settling = true;
     mode = 'live';
     table = [];
     load(cameras.api('archive.m3u8'));
@@ -101,6 +109,8 @@
   }
   async function playAt(ms: number) {
     if (ms >= Date.now() - LIVE_THRESHOLD_MS) return playLive();
+    const request = ++requested;
+    settling = true;
     if (mode === 'vod') {
       const media = mediaFor(ms);
       if (media != null && ms < vodEnd - 2000) { player.currentTime = media; player.play().catch(() => {}); describe(ms); return; }
@@ -109,11 +119,14 @@
     const src = `${cameras.api('archive.m3u8')}?from=${from}&to=${to}`;
     try {
       const response = await fetch(src);
-      if (response.status === 404) { status = 'No hay grabación en ese momento.'; return; }
+      if (request !== requested) return; // a newer seek took over
+      if (response.status === 404) { settling = false; status = 'No hay grabación en ese momento.'; return; }
       if (!response.ok) throw new Error();
-      table = parsePlaylist(await response.text());
-    } catch { status = 'No se pudo cargar la grabación.'; return; }
-    if (!table.length) { status = 'No hay grabación en ese momento.'; return; }
+      const rows = parsePlaylist(await response.text());
+      if (request !== requested) return;
+      if (!rows.length) { settling = false; status = 'No hay grabación en ese momento.'; return; }
+      table = rows;
+    } catch { if (request === requested) { settling = false; status = 'No se pudo cargar la grabación.'; } return; }
     const last = table[table.length - 1];
     vodEnd = last.wall + last.duration * 1000;
     mode = 'vod';
@@ -169,7 +182,10 @@
   onMount(() => {
     ensureTimeline();
     const ended = () => { if (mode === 'vod') void playAt(vodEnd + 500); };
-    const update = () => { const ms = wallNow(); if (ms != null) { timeline.setCursor(ms); center = timeline.center; } };
+    const update = () => { if (settling) return; const ms = wallNow(); if (ms != null) { timeline.setCursor(ms); center = timeline.center; } };
+    const settled = () => { settling = false; };
+    player.addEventListener('playing', settled);
+    player.addEventListener('seeked', settled);
     player.addEventListener('ended', ended);
     player.addEventListener('timeupdate', update);
     const refresh = setInterval(() => loadCoverage().catch(() => {}), 60e3);

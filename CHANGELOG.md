@@ -56,6 +56,14 @@
 - `examples/motion_scan.rs` runs the detector over recorded video (RGB
   frames from ffmpeg on stdin) to tune it on real footage.
 
+## 2026-12-01 — Recordings timeline can go back again
+
+- Cámaras › Grabaciones: once a recording was playing, dragging the timeline
+  to an earlier time jumped to the start of the loaded hour instead of
+  loading that time (a moment before the playlist was treated as a gap
+  inside it). The timeline also no longer snaps back to the old position
+  while the new one loads, and a newer seek cancels an older one.
+
 ## 2026-11-29 — Alerts stay quiet for known false detections
 
 - When the identifier is confident that every crop of a sighting is «No es
