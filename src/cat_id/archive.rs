@@ -286,24 +286,29 @@ impl Event {
     pub fn apply_label(&mut self, label: &CatLabel, by_user: i64, at: DateTime<Utc>) -> Option<Labelling> {
         let previous = self.label();
         match label {
-            CatLabel::Cats { names } => {
-                self.kind = EventType::Pet;
-                self.tags = names
-                    .iter()
-                    .map(|name| Tag {
-                        name: name.clone(),
-                        source: TagSource::Owner { user: by_user },
-                        at,
-                    })
-                    .collect();
-            }
-            CatLabel::NotACat => {
-                self.kind = EventType::Movement;
-                self.tags.clear();
-            }
+            CatLabel::Cats { names } => self.apply_review(EventType::Pet, names, by_user, at),
+            CatLabel::NotACat => self.apply_review(EventType::Movement, &[], by_user, at),
         }
-        self.review = Some(Review { by_user, at });
         previous
+    }
+
+    /// Record the owner's review: the event is a `kind` showing `names`
+    /// (none for plain movement). It replaces every earlier tag.
+    pub fn apply_review(&mut self, kind: EventType, names: &[String], by_user: i64, at: DateTime<Utc>) {
+        self.kind = kind;
+        self.tags = if kind == EventType::Movement {
+            Vec::new()
+        } else {
+            names
+                .iter()
+                .map(|name| Tag {
+                    name: name.clone(),
+                    source: TagSource::Owner { user: by_user },
+                    at,
+                })
+                .collect()
+        };
+        self.review = Some(Review { by_user, at });
     }
 
     /// Record the identifier's answer. It never overrides the owner's
@@ -351,6 +356,13 @@ pub struct NewEvent<'a> {
     pub crops: Vec<(NormBox, f32, &'a [u8])>,
 }
 
+/// The archive folder: `BMO_CAT_ID_DIR`, or [`DEFAULT_ROOT`].
+pub fn root_from_env() -> PathBuf {
+    std::env::var_os(ROOT_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_ROOT))
+}
+
 /// Handle to the archive folder. Cheap to clone; every call hits the disk.
 #[derive(Clone, Debug)]
 pub struct CatArchive {
@@ -365,11 +377,25 @@ impl CatArchive {
 
     /// Archive at `BMO_CAT_ID_DIR`, or [`DEFAULT_ROOT`].
     pub fn from_env() -> Self {
-        Self::new(
-            std::env::var_os(ROOT_ENV)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_ROOT)),
-        )
+        Self::new(root_from_env())
+    }
+
+    /// Record the owner's review of event `id`: what it is and who is in
+    /// it. Returns the updated record.
+    pub fn review(
+        &self,
+        id: &str,
+        kind: EventType,
+        names: &[String],
+        by_user: i64,
+        at: DateTime<Utc>,
+    ) -> io::Result<Event> {
+        let dir = self.sighting_dir(id)?;
+        let mut event = read_record(&dir)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "sighting expired"))?;
+        event.apply_review(kind, names, by_user, at);
+        write_record(&dir, &event)?;
+        Ok(event)
     }
 
     fn sightings_dir(&self) -> PathBuf {
@@ -777,6 +803,14 @@ mod tests {
         assert_eq!((get().kind, get().pets()), (EventType::Pet, vec!["Rina".to_string()]));
         archive.set_guess(&saved.id, guess(&[], true)).expect("guess");
         assert_eq!(get().kind, EventType::Movement);
+
+        // A person, named or not, is not a pet and reads as «not a cat».
+        let ana = ["Ana".to_string()];
+        let person = archive.review(&saved.id, EventType::Person, &ana, 0, now).expect("review");
+        assert_eq!((person.kind, person.pets().len(), person.tags.len()), (EventType::Person, 0, 1));
+        assert_eq!(person.label().map(|l| l.label), Some(CatLabel::NotACat));
+        let nothing = archive.review(&saved.id, EventType::Movement, &ana, 0, now).expect("review");
+        assert!(nothing.tags.is_empty() && nothing.review.is_some());
 
         // The owner's word is final: later guesses don't change it.
         let oreo = CatLabel::Cats { names: vec!["Oreo".into()] };

@@ -1,5 +1,31 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-02 — Cámaras › Eventos: review in two steps, pets and people
+
+- The «Gatos» tab is now **Eventos** (`/eventos`; `/gatos` still opens
+  it): every archived event, «Por revisar / Todos», and a filter button
+  that opens a checklist: event types (Mascotas, Personas, Movimiento)
+  with their names nested under them (a tag belongs to its subject's
+  type), and cameras. Ticking a type shows all of it; ticking names shows
+  only those. The sheet's title carries the number of results and stays on
+  top, «Quitar filtros» / «Ver eventos» stay at the bottom (`Sheet` takes
+  `sticky` and a `footer` snippet), and what is ticked shows as removable
+  chips.
+  The litter-box log stays on top, foldable.
+- Reviewing an event takes two steps in one sheet: «¿Qué es?» (Mascota,
+  Persona, Nada) and «¿Quién?» (one or several names). The whole frame
+  shows a box around what was detected, BMO's guess fills the answer in
+  until it is touched, and a card BMO is sure about can be confirmed with
+  one tap («Sí, es …»).
+- «Quién vive en casa»: a catalogue of pets and people
+  (`cat_id/subjects.rs`, `data/cat-id/subjects.json`, `GET`/`PUT
+  /api/subjects`). Until one is saved, the pets are the names in
+  `BMO_CAT_NAMES`. People are labelled by hand: nothing recognises them.
+- API: `GET /api/events` (`all`, `kind`, `camera`, `limit`),
+  `POST /api/events/{id}/review` (`{"kind","names"}`), `…/guess` and the
+  images; the `/api/cat-id/sightings…` paths keep working. Telegram's
+  buttons are unchanged and read the cats from the catalogue.
+
 ## 2026-12-01 — Camera events with types, and motion detection
 
 - The archive of cat sightings is now an archive of camera **events**

@@ -182,6 +182,7 @@ impl AppServer {
             .route_service("/ajustes", self.page(APP_PAGE))
             .route_service("/camaras", self.page(APP_PAGE))
             .route_service("/gatos", self.page(APP_PAGE))
+            .route_service("/eventos", self.page(APP_PAGE))
             .with_state(state)
             // Phones keep pages without this and would run an old chat
             // client; `no-cache` still revalidates cheaply via Last-Modified.

@@ -10,8 +10,10 @@
 //! are the training data of the identifier that will name the cat in the
 //! alert; unlabelled ones expire after [`archive::UNLABELLED_RETENTION_DAYS`].
 //!
-//! The cats' names come from `BMO_CAT_NAMES` (comma separated, in `.env`),
-//! never from the repository.
+//! Who can be in an event (pets and people) is the catalogue of
+//! [`subjects`], edited from the web; until one is saved, the pets are the
+//! names in `BMO_CAT_NAMES` (comma separated, in `.env`). Names never live
+//! in the repository.
 
 // Archiving and cropping are only called by the vision runtime.
 #![cfg_attr(not(feature = "hailo-vision"), allow(dead_code))]
@@ -22,6 +24,8 @@ pub mod embedder;
 pub mod feedback;
 pub mod identify;
 pub mod litter;
+pub mod subjects;
 
 pub use archive::CatArchive;
 pub use feedback::{CatNames, Correction};
+pub use subjects::Subjects;

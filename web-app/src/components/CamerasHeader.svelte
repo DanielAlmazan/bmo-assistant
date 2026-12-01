@@ -1,13 +1,13 @@
-<!-- Cámaras: title, Directo / Grabaciones / Gatos / Avisos, and the camera picker. -->
+<!-- Cámaras: title, Directo / Grabaciones / Eventos / Avisos, and the camera picker. -->
 <script lang="ts">
   import { onMount } from 'svelte';
   import { cameras } from '../lib/cameras.svelte';
   import { router } from '../lib/router.svelte';
   let { picker = true }: { picker?: boolean } = $props();
   onMount(() => { void cameras.load(); });
-  const PAGES = [['/live', 'Directo'], ['/review', 'Grabaciones'], ['/gatos', 'Gatos'], ['/camaras', 'Avisos']];
+  const PAGES = [['/live', 'Directo'], ['/review', 'Grabaciones'], ['/eventos', 'Eventos'], ['/camaras', 'Avisos']];
   const keep = $derived(cameras.id === 'main' ? '' : `?camera=${encodeURIComponent(cameras.id)}`);
-  const current = $derived(router.path === '/camera' ? '/live' : router.path);
+  const current = $derived(router.path === '/camera' ? '/live' : router.path === '/gatos' ? '/eventos' : router.path);
 </script>
 
 <header class="page-head"><h1>Cámaras</h1></header>

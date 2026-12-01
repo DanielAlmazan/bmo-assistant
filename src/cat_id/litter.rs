@@ -214,7 +214,7 @@ pub fn summary(days: &[Day], names: &[String], camera: &str) -> String {
     let unknown = today.map_or(0, |day| day.unknown);
     if unknown > 0 {
         text.push_str(&format!(
-            "• Sin identificar hoy: {unknown} (etiquétalas en Cámaras › Gatos para que cuenten)\n"
+            "• Sin identificar hoy: {unknown} (revísalas en Cámaras › Eventos para que cuenten)\n"
         ));
     }
     text.trim_end().to_string()

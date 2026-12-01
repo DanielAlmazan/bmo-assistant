@@ -11,7 +11,8 @@ pub const NAMES_ENV: &str = "BMO_CAT_NAMES";
 const MAX_NAMES: usize = 16;
 const MAX_NAME_CHARS: usize = 32;
 
-/// The household's cats, as named in `BMO_CAT_NAMES`.
+/// The household's cats: the pets of the subjects catalogue
+/// ([`super::subjects`]), or the names in `BMO_CAT_NAMES` until one is saved.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CatNames {
     names: Vec<String>,
@@ -34,8 +35,16 @@ impl CatNames {
         Self { names }
     }
 
-    /// Names from `BMO_CAT_NAMES`; empty when unset.
+    /// The cats' names: the catalogue's pets, or `BMO_CAT_NAMES` when no
+    /// catalogue has been saved; empty when neither exists.
     pub fn from_env() -> Self {
+        Self {
+            names: super::Subjects::current().names(super::archive::EventType::Pet),
+        }
+    }
+
+    /// Names from `BMO_CAT_NAMES` alone; empty when unset.
+    pub fn from_env_variable() -> Self {
         Self::parse(&std::env::var(NAMES_ENV).unwrap_or_default())
     }
 

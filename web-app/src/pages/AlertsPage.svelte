@@ -112,7 +112,7 @@
             onchange={(e) => rename(cam.id, e.currentTarget)}
             onkeydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}>
         </Row>
-        <Row title="Vigila el arenero" hint="Sus gatos cuentan como visitas al arenero: registro por gato en Cámaras › Gatos y aviso si alguno cambia de hábitos.">
+        <Row title="Vigila el arenero" hint="Sus gatos cuentan como visitas al arenero: registro por gato en Cámaras › Eventos y aviso si alguno cambia de hábitos.">
           <Switch label={`${cam.name} vigila el arenero`} checked={own.litter_box ?? false} disabled={busy} onchange={(v) => litter(cam.id, v)} />
         </Row>
         <Row title="Detectar movimiento" hint="Guarda lo que se mueve aunque no se reconozca un gato; los cambios de luz no cuentan. Después BMO mira si era uno de tus gatos. Sin aviso de Telegram.">
