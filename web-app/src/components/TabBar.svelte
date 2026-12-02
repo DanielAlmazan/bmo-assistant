@@ -36,10 +36,24 @@
   a:focus-visible { outline: none; }
   a:focus-visible .pill { outline: 2px solid var(--bmo-primary); outline-offset: 2px; }
   .logo { display: none; }
+  /* Phones: a floating, opaque bar with a bevelled, slightly metallic body. It
+     stays clear of the edges because iOS 26 Safari paints nothing fixed under
+     its collapsed toolbar, so a bar glued to the bottom leaves a gap there; for
+     the same reason its drop shadow must fit in the 8 px below it. */
   @media (max-width: 899px) {
-    .tabs { left: 0; right: 0; bottom: 0; grid-template-columns: repeat(5, minmax(0, 1fr));
-      padding: 6px max(4px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
-      border-top: 1px solid var(--bmo-line); }
+    .tabs { left: max(12px, env(safe-area-inset-left)); right: max(12px, env(safe-area-inset-right));
+      bottom: calc(env(safe-area-inset-bottom) + 8px); grid-template-columns: repeat(5, minmax(0, 1fr));
+      padding: 4px 6px; border-radius: 31px;
+      border: 1px solid color-mix(in srgb, var(--bmo-line-strong) 55%, var(--bmo-surface));
+      background: linear-gradient(180deg,
+        color-mix(in srgb, var(--bmo-surface-2), white 10%) 0%,
+        var(--bmo-surface-2) 42%,
+        color-mix(in srgb, var(--bmo-surface-2), black 14%) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), inset 0 -2px 3px rgba(0, 0, 0, .22),
+        0 1px 3px rgba(0, 0, 0, .3); }
+    a { min-height: 52px; gap: 2px; }
+    /* The current tab is a key pressed into the body. */
+    a[aria-current='page'] .pill { box-shadow: inset 0 2px 3px rgba(0, 0, 0, .35), 0 1px 0 rgba(255, 255, 255, .16); }
   }
   @media (min-width: 900px) {
     .tabs { top: 0; bottom: 0; left: 0; width: 88px; grid-auto-rows: min-content; align-content: start; gap: 8px; padding: 20px 0;
