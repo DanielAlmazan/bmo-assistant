@@ -27,6 +27,8 @@ const FRAME_TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(5);
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 /// People below this confidence don't veto cat detections.
 const PERSON_MIN_CONFIDENCE: f32 = 0.5;
+/// Grey of the bars around a letterboxed frame (YOLO's usual padding).
+const LETTERBOX_GREY: u8 = 114;
 /// A cat whose box has at least this fraction of its area inside a person's
 /// box is treated as a false positive when the person filter is on.
 const CAT_INSIDE_PERSON_RATIO: f32 = 0.6;
@@ -545,12 +547,14 @@ pub fn run(
             let current = settings.borrow();
             MotionScene {
                 enabled: current.motion_detection_for(&input.camera_id),
+                cat_min_confidence: current.cat_min_confidence_for(&input.camera_id),
+                ignore_cats_on_person: current.ignore_cats_on_person,
                 zone: detector_zone(frame.rgb_size, current.detect_position_for(&input.camera_id)),
                 camera_id: &input.camera_id,
             }
         };
         if !detection_enabled {
-            motion.step(&frame, &motion_scene, false, &cat_archive, &mut jpegs, &mut crop_jpegs);
+            motion.step(&frame, &motion_scene, false, &mut detector, &cat_archive, &mut jpegs, &mut crop_jpegs);
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
@@ -594,7 +598,7 @@ pub fn run(
         let transition = gate.observe(confidence.is_some());
         // A cat the detector sees is the detector's event, not a motion one.
         let cat_in_view = confidence.is_some() || gate.present;
-        motion.step(&frame, &motion_scene, cat_in_view, &cat_archive, &mut jpegs, &mut crop_jpegs);
+        motion.step(&frame, &motion_scene, cat_in_view, &mut detector, &cat_archive, &mut jpegs, &mut crop_jpegs);
         if let Some(transition) = transition {
             match transition {
                 PresenceTransition::Entered => {
@@ -649,6 +653,7 @@ pub fn run(
                             event_id: &id,
                             camera_id: &input.camera_id,
                             trigger: crate::cat_id::archive::Trigger::Detector,
+                            kind: None,
                             subjects: &subjects,
                             started_at: now,
                         },
@@ -711,6 +716,8 @@ struct EventDraft<'a> {
     event_id: &'a str,
     camera_id: &'a str,
     trigger: crate::cat_id::archive::Trigger,
+    /// The type, when it is already known; `None` takes the trigger's default.
+    kind: Option<crate::cat_id::archive::EventType>,
     subjects: &'a [(crate::cat_id::crop::NormBox, f32)],
     started_at: chrono::DateTime<Utc>,
 }
@@ -744,6 +751,7 @@ fn archive_event(
         camera_id: draft.camera_id,
         started_at: taken_at,
         trigger: draft.trigger,
+        kind: draft.kind,
         frame_jpeg: plain_jpeg,
         crops: crops.iter().map(|(bbox, confidence, jpeg)| (*bbox, *confidence, &jpeg[..])).collect(),
     };
@@ -769,6 +777,10 @@ struct MotionScene<'a> {
     enabled: bool,
     /// Horizontal span of the frame that is watched (the detector's square).
     zone: (f32, f32),
+    /// The cat detector's threshold and person filter, for the look at the
+    /// whole frame when a motion starts.
+    cat_min_confidence: f32,
+    ignore_cats_on_person: bool,
     camera_id: &'a str,
 }
 
@@ -777,8 +789,9 @@ struct MotionScene<'a> {
 const MOTION_HOLD_AFTER_CAT: Duration = Duration::from_secs(10);
 
 /// Turns [`MotionDetector`] steps into archived [`crate::cat_id::archive::Event`]s
-/// with the motion trigger. It never alerts: the identifier decides later
-/// whether what moved was a pet.
+/// with the motion trigger. It never alerts. When a motion starts the model
+/// looks at the whole frame once ([`motion_subjects`]): a person makes it a
+/// person event; otherwise the identifier decides later whether it was a pet.
 struct MotionWatch {
     detector: MotionDetector,
     clock: Instant,
@@ -805,6 +818,7 @@ impl MotionWatch {
         frame: &Frame,
         scene: &MotionScene<'_>,
         cat_in_view: bool,
+        detector: &mut HailoYoloDetector,
         archive: &crate::cat_id::CatArchive,
         jpegs: &mut Jpegs,
         crop_jpegs: &mut Jpegs,
@@ -850,6 +864,12 @@ impl MotionWatch {
                         return;
                     }
                 };
+                // The blob only says that something moved inside the watched
+                // square. One look at the whole frame says what: a cat, else
+                // a person, else just that movement.
+                let seen = whole_frame_detections(detector, &preview, size);
+                let (kind, subjects) =
+                    motion_subjects(&seen, scene.cat_min_confidence, scene.ignore_cats_on_person, bbox);
                 self.open = archive_event(
                     archive,
                     crop_jpegs,
@@ -860,7 +880,8 @@ impl MotionWatch {
                         event_id: &event_id,
                         camera_id: scene.camera_id,
                         trigger: crate::cat_id::archive::Trigger::Motion,
-                        subjects: &[(bbox, 0.0)],
+                        kind,
+                        subjects: &subjects,
                         started_at: now,
                     },
                 );
@@ -881,6 +902,92 @@ impl MotionWatch {
             Ok(()) => tracing::info!(id, "motion event ended"),
             Err(error) => tracing::warn!(%error, id, "failed to record when the motion ended"),
         }
+    }
+}
+
+/// Run the detector over a whole preview frame, letterboxed into its square,
+/// with the boxes mapped back to the frame. Empty when the frame has another
+/// shape or inference fails: the motion event is then archived as it was.
+fn whole_frame_detections(detector: &mut HailoYoloDetector, preview: &[u8], size: (u32, u32)) -> Vec<Detection> {
+    let Some((square, bars)) = letterbox(preview, size) else {
+        tracing::warn!(?size, "preview is not {DETECTOR_SIDE} wide and landscape; motion event keeps its blob");
+        return Vec::new();
+    };
+    match detector.detect(&square) {
+        Ok(detections) => detections.iter().map(|detection| bars.to_frame(detection)).collect(),
+        Err(error) => {
+            tracing::warn!(%error, "whole-frame detection failed; motion event keeps its blob");
+            Vec::new()
+        }
+    }
+}
+
+/// Where a letterboxed frame sits inside the detector's square: its first
+/// row and its height, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Letterbox {
+    top: u32,
+    height: u32,
+}
+
+impl Letterbox {
+    /// Map a detection on the square back to the frame's own coordinates.
+    fn to_frame(self, detection: &Detection) -> Detection {
+        let side = DETECTOR_SIDE as f32;
+        let map = |y: f32| ((y * side - self.top as f32) / self.height as f32).clamp(0.0, 1.0);
+        Detection {
+            y_min: map(detection.y_min),
+            y_max: map(detection.y_max),
+            ..detection.clone()
+        }
+    }
+}
+
+/// Centre a landscape RGB frame [`DETECTOR_SIDE`] wide in the detector's
+/// square, with grey bars above and below. `None` for any other shape.
+fn letterbox(rgb: &[u8], (width, height): (u32, u32)) -> Option<(Vec<u8>, Letterbox)> {
+    if width != DETECTOR_SIDE || height == 0 || height > width || rgb.len() != (width * height * 3) as usize {
+        return None;
+    }
+    let side = DETECTOR_SIDE as usize;
+    let top = (DETECTOR_SIDE - height) / 2;
+    let mut square = vec![LETTERBOX_GREY; side * side * 3];
+    let start = top as usize * side * 3;
+    square[start..start + rgb.len()].copy_from_slice(rgb);
+    Some((square, Letterbox { top, height }))
+}
+
+/// What a motion event shows, from one detection pass over the whole frame,
+/// in order of priority: the cats the detector accepts (the type stays the
+/// trigger's default, since the identifier names them later), else the
+/// largest confident person (a person event), else the moving `blob`.
+fn motion_subjects(
+    detections: &[Detection],
+    cat_min_confidence: f32,
+    ignore_cats_on_person: bool,
+    blob: crate::cat_id::crop::NormBox,
+) -> (Option<crate::cat_id::archive::EventType>, Vec<(crate::cat_id::crop::NormBox, f32)>) {
+    let norm = |d: &Detection| crate::cat_id::crop::NormBox {
+        x_min: d.x_min,
+        y_min: d.y_min,
+        x_max: d.x_max,
+        y_max: d.y_max,
+    };
+    let cats = select_cats(detections, cat_min_confidence, ignore_cats_on_person).accepted;
+    if !cats.is_empty() {
+        return (None, cats.iter().map(|cat| (norm(cat), cat.confidence)).collect());
+    }
+    let area = |d: &Detection| (d.x_max - d.x_min) * (d.y_max - d.y_min);
+    let person = detections
+        .iter()
+        .filter(|d| d.class_id == PERSON_CLASS_ID && d.confidence >= PERSON_MIN_CONFIDENCE)
+        .max_by(|a, b| area(a).total_cmp(&area(b)));
+    match person {
+        Some(person) => (
+            Some(crate::cat_id::archive::EventType::Person),
+            vec![(norm(person), person.confidence)],
+        ),
+        None => (None, vec![(blob, 0.0)]),
     }
 }
 
@@ -1213,6 +1320,49 @@ mod tests {
         assert!((mapped.x_min - 248.0 / 1136.0).abs() < 1e-6);
         assert!((mapped.x_max - 888.0 / 1136.0).abs() < 1e-6);
         assert_eq!((mapped.y_min, mapped.y_max), (0.25, 0.75));
+    }
+
+    #[test]
+    fn letterbox_centres_the_frame_and_maps_boxes_back() {
+        let (width, height) = (DETECTOR_SIDE, 360u32);
+        let rgb = vec![7u8; (width * height * 3) as usize];
+        let (square, bars) = letterbox(&rgb, (width, height)).expect("letterbox");
+        assert_eq!(bars, Letterbox { top: 140, height: 360 });
+        let row = DETECTOR_SIDE as usize * 3;
+        assert_eq!(square[139 * row], LETTERBOX_GREY);
+        assert_eq!(square[140 * row], 7);
+        assert_eq!(square[499 * row], 7);
+        assert_eq!(square[500 * row], LETTERBOX_GREY);
+        // The frame's top and bottom edges, as the model sees them.
+        let mapped = bars.to_frame(&det(PERSON_CLASS_ID, 0.9, 0.2, 140.0 / 640.0, 0.6, 500.0 / 640.0));
+        assert!(mapped.y_min.abs() < 1e-6 && (mapped.y_max - 1.0).abs() < 1e-6);
+        assert_eq!((mapped.x_min, mapped.x_max), (0.2, 0.6));
+        assert!(letterbox(&rgb, (width, 361)).is_none(), "wrong length");
+        assert!(letterbox(&[0; 320 * 180 * 3], (320, 180)).is_none(), "not the detector's width");
+    }
+
+    #[test]
+    fn a_motion_event_shows_a_cat_before_a_person_before_the_blob() {
+        use crate::cat_id::archive::EventType;
+        let blob = crate::cat_id::crop::NormBox { x_min: 0.1, y_min: 0.4, x_max: 0.3, y_max: 0.8 };
+        let person = det(PERSON_CLASS_ID, 0.8, 0.5, 0.0, 1.0, 1.0);
+        let small_person = det(PERSON_CLASS_ID, 0.9, 0.0, 0.0, 0.1, 0.2);
+        let cat = det(CAT_CLASS_ID, 0.7, 0.1, 0.5, 0.3, 0.8);
+
+        let (kind, subjects) = motion_subjects(&[person.clone(), cat.clone()], 0.5, true, blob);
+        assert_eq!(kind, None, "a cat keeps the trigger's default type");
+        assert_eq!(subjects.len(), 1);
+        assert_eq!((subjects[0].0.x_min, subjects[0].1), (0.1, 0.7));
+
+        let (kind, subjects) = motion_subjects(&[small_person, person.clone()], 0.5, true, blob);
+        assert_eq!(kind, Some(EventType::Person));
+        assert_eq!((subjects[0].0.x_min, subjects[0].1), (0.5, 0.8), "the largest person");
+
+        let unsure = det(PERSON_CLASS_ID, 0.3, 0.5, 0.0, 1.0, 1.0);
+        let weak_cat = det(CAT_CLASS_ID, 0.2, 0.1, 0.5, 0.3, 0.8);
+        let (kind, subjects) = motion_subjects(&[unsure, weak_cat], 0.5, true, blob);
+        assert_eq!(kind, None);
+        assert_eq!(subjects, vec![(blob, 0.0)]);
     }
 
     #[test]

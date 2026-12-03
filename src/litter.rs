@@ -39,6 +39,8 @@ pub fn visits(
     let unknown: Vec<&str> = sightings
         .iter()
         .filter(|s| s.review.is_none() && s.identified_at.is_none() && !s.crops.is_empty())
+        // A person the detector saw is not a question for the cat identifier.
+        .filter(|s| s.kind != crate::cat_id::archive::EventType::Person)
         .map(|s| s.id.as_str())
         .collect();
     if unknown.is_empty() || !embedder.available() {

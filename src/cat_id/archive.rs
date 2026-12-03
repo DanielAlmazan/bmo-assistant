@@ -317,7 +317,8 @@ impl Event {
     /// leaves the trigger's default.
     pub fn apply_guess(&mut self, guess: &StoredGuess) {
         self.identified_at = Some(guess.at);
-        if self.review.is_some() {
+        // The detector saw a person: the cat identifier has no say in that.
+        if self.review.is_some() || self.kind == EventType::Person {
             return;
         }
         self.tags = guess
@@ -350,6 +351,9 @@ pub struct NewEvent<'a> {
     pub started_at: DateTime<Utc>,
     /// What fired it.
     pub trigger: Trigger,
+    /// Its type when the vision loop already knows it (a person the
+    /// detector saw); `None` takes the trigger's default.
+    pub kind: Option<EventType>,
     /// Plain frame as JPEG.
     pub frame_jpeg: &'a [u8],
     /// Box, confidence and JPEG crop of each subject.
@@ -439,7 +443,7 @@ impl CatArchive {
             started_at: new.started_at,
             ended_at: None,
             trigger: new.trigger,
-            kind: new.trigger.default_kind(),
+            kind: new.kind.unwrap_or_else(|| new.trigger.default_kind()),
             tags: Vec::new(),
             review: None,
             identified_at: None,
@@ -687,9 +691,25 @@ mod tests {
             camera_id: "main",
             started_at: taken_at,
             trigger: Trigger::Detector,
+            kind: None,
             frame_jpeg: b"frame",
             crops: vec![(bbox, 0.8, b"crop".as_slice())],
         }
+    }
+
+    #[test]
+    fn a_person_event_keeps_its_type_whatever_the_identifier_says() {
+        let (archive, root) = archive();
+        let now = Utc::now();
+        let mut new = new_sighting("motion-1", now);
+        new.trigger = Trigger::Motion;
+        new.kind = Some(EventType::Person);
+        let mut saved = archive.save(new).expect("save");
+        assert_eq!(saved.kind, EventType::Person);
+        saved.apply_guess(&StoredGuess { names: vec!["Luna".into()], confident: true, at: now });
+        assert_eq!(saved.kind, EventType::Person);
+        assert!(saved.tags.is_empty() && saved.identified_at.is_some());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

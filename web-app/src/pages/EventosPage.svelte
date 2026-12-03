@@ -148,6 +148,8 @@
     const event = open;
     guess = '';
     if (!event || !event.crops.length) return;
+    // A person the detector saw: the cat identifier has nothing to add.
+    if (event.kind === 'person' && !event.review) { guess = ''; return; }
     guess = 'Pensando…';
     get<GuessView>(`/api/events/${encodeURIComponent(event.id)}/guess`).then((view) => {
       if (open?.id !== event.id) return;
