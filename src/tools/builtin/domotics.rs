@@ -213,6 +213,18 @@ impl Tool for ControlDevice {
                 }
             }
         }
+        if !clause.except.is_empty() {
+            // "apaga todo menos la cocina": the order minus what it names.
+            let left_out = match ctx.excepted(clause) {
+                Ok(devices) => devices,
+                Err(reason) => return ClauseMatch::Invalid(reason),
+            };
+            actions.retain(|a| !left_out.contains(&a.device));
+            if actions.is_empty() {
+                let what = if on { "encender" } else { "apagar" };
+                return ClauseMatch::Invalid(format!("Así no queda nada que {what}."));
+            }
+        }
         let past = match (scene, on) {
             (true, _) => "He activado",
             (false, true) => "He encendido",

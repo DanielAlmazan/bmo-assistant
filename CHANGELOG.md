@@ -1,5 +1,21 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-03 — Orders with exceptions («menos», «excepto», «salvo», «pero no»)
+
+- «Apaga todas las luces menos luz despacho», «enciende el salón pero no
+  la tira led», «apaga todo excepto la cocina y el pasillo»: what follows
+  the exception word is subtracted from the order. `split_clauses` keeps
+  it out of the clause list and stores it in `Clause::except` (also the
+  short verb-less clauses after it, and for every clause sharing the
+  verb: «apaga el salón y la cocina menos la lámpara»);
+  `ResolveContext::excepted` resolves it to devices and `control_device`
+  removes them.
+- An exception BMO does not know («menos el garaje»), or one that leaves
+  nothing to switch, cancels the sentence: running the whole order would
+  do exactly what was asked not to. «por lo menos», «al menos» are not
+  exceptions.
+- Not yet tested on the Pi.
+
 ## 2026-12-02 — Cámaras › Eventos: review in two steps, pets and people
 
 - The «Gatos» tab is now **Eventos** (`/eventos`; `/gatos` still opens

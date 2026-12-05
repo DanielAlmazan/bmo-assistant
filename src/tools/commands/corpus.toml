@@ -360,3 +360,53 @@ expect = "rechazada"
 [[case]]
 text = "enciende la cafetera"
 expect = ["control_device Outlet_9=on"]
+
+# --- Domótica: excepciones («menos», «excepto», «salvo», «pero no») ---
+[[case]]
+text = "Apaga todas las luces menos luz despacho"
+expect = ["control_device lampara=off luz cocina=off luz pasillo=off tira led=off"]
+
+[[case]]
+text = "Enciende las luces menos la del salón"
+expect = ["control_device interruptor despacho=on luz cocina=on luz pasillo=on"]
+
+[[case]]
+text = "apaga todo excepto la cocina y el pasillo"
+expect = ["control_device Outlet_9=off cacharro=off enchufe impresora=off enchufe monitor=off interruptor despacho=off lampara=off tira led=off ventilador=off"]
+
+[[case]]
+text = "apaga todo, salvo los enchufes, por favor"
+expect = ["control_device Outlet_9=off cacharro=off interruptor despacho=off lampara=off luz cocina=off luz pasillo=off tira led=off"]
+
+[[case]]
+text = "enciende el salón pero no la tira led"
+expect = ["control_device lampara=on"]
+
+# La excepción vale para todo lo que comparte el verbo.
+[[case]]
+text = "apaga el salón y la cocina menos la lámpara"
+expect = ["control_device tira led=off", "control_device luz cocina=off"]
+
+# Tras la excepción, otra orden con su verbo.
+[[case]]
+text = "apaga las luces menos la cocina y enciende el ventilador"
+expect = ["control_device interruptor despacho=off lampara=off luz pasillo=off tira led=off", "control_device ventilador=on"]
+
+[[case]]
+text = "activa el modo noche menos la lámpara"
+expect = ["control_device tira led=off luz cocina=off"]
+
+# Una excepción que no se conoce cancela la orden: hacerla entera sería
+# justo lo que se pidió evitar.
+[[case]]
+text = "apaga todo menos el garaje"
+expect = "rechazada"
+
+[[case]]
+text = "apaga la cocina menos la cocina"
+expect = "rechazada"
+
+# «por lo menos» no es una excepción.
+[[case]]
+text = "enciende por lo menos la luz del pasillo"
+expect = ["control_device luz pasillo=on"]

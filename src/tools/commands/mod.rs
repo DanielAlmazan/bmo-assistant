@@ -125,6 +125,10 @@ pub struct Clause {
     pub verb: Option<Verb>,
     /// Whether [`Clause::verb`] came from an earlier clause.
     pub inherited: bool,
+    /// What the order leaves out: "apaga todo menos la cocina y el
+    /// pasillo" carries the clauses "la cocina" and "el pasillo" here
+    /// (see [`ResolveContext::excepted`]).
+    pub except: Vec<Clause>,
 }
 
 impl Clause {
@@ -161,12 +165,82 @@ fn verb_of(normalized: &str) -> Option<Verb> {
     })
 }
 
+/// Words that open an exception: "apaga todo menos la cocina".
+const EXCEPT_WORDS: &[&str] = &["menos", "excepto", "salvo"];
+
+/// Words before "menos" that make it something else ("por lo menos", "al
+/// menos", "más o menos", "ni más ni menos").
+const NOT_EXCEPT_BEFORE: &[&str] = &["lo", "al", "o", "ni"];
+
+/// Split `text` at its exception marker ("menos", "excepto", "salvo",
+/// "pero no"): what comes before and what is left out. `None` without a
+/// marker or with nothing after it.
+fn split_exception(text: &str) -> Option<(String, String)> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let keys: Vec<String> = words.iter().map(|w| normalize(w)).collect();
+    let (at, len) = keys.iter().enumerate().find_map(|(i, key)| {
+        if EXCEPT_WORDS.contains(&key.as_str()) {
+            let idiom = i > 0 && NOT_EXCEPT_BEFORE.contains(&keys[i - 1].as_str());
+            (!idiom).then_some((i, 1))
+        } else if key == "pero" && keys.get(i + 1).is_some_and(|next| next == "no") {
+            Some((i, 2))
+        } else {
+            None
+        }
+    })?;
+    let tail = words[at + len..].join(" ");
+    if normalize(&tail).is_empty() {
+        return None;
+    }
+    Some((words[..at].join(" "), tail))
+}
+
+/// A clause for `text`, taking `previous_verb` when it is short and has
+/// none of its own.
+fn clause_of(text: &str, previous_verb: Option<Verb>) -> Clause {
+    let normalized = normalize(text);
+    let own = verb_of(&normalized);
+    let short = normalized.split(' ').count() <= MAX_INHERIT_WORDS;
+    let (verb, inherited) = match own {
+        Some(verb) => (Some(verb), false),
+        None if short => (previous_verb, previous_verb.is_some()),
+        None => (None, false),
+    };
+    Clause {
+        text: text.trim().to_string(),
+        normalized,
+        verb,
+        inherited,
+        except: Vec::new(),
+    }
+}
+
+/// The clauses at the end of `clauses` that share one verb ("apaga el
+/// salón" + "la cocina"): the last one and, while they inherited their
+/// verb, the ones before it. `None` when the last clause is not an order.
+fn order_run(clauses: &[Clause]) -> Option<std::ops::Range<usize>> {
+    let last = clauses.len().checked_sub(1)?;
+    clauses[last].verb?;
+    let mut start = last;
+    while clauses[start].inherited && start > 0 {
+        start -= 1;
+    }
+    Some(start..clauses.len())
+}
+
 /// Split `message` into clauses at punctuation (`,` `;` `:` `.`) and at the connectors
 /// "y", "e", "luego", "después", "además", "también", handing the verb
 /// down to short verb-less clauses.
+///
+/// An exception ("menos", "excepto", "salvo", "pero no") is not a clause
+/// of its own: what follows it goes to [`Clause::except`] of the order it
+/// belongs to (every clause sharing that verb), and so do the short
+/// verb-less clauses after it ("… menos la cocina y el pasillo").
 pub fn split_clauses(message: &str) -> Vec<Clause> {
-    let mut clauses = Vec::new();
+    let mut clauses: Vec<Clause> = Vec::new();
     let mut previous_verb = None;
+    // Clauses whose exception list is still being said.
+    let mut open: Option<std::ops::Range<usize>> = None;
     for chunk in message.split([',', ';', ':', '.', '\n']) {
         let mut current: Vec<&str> = Vec::new();
         let mut pieces: Vec<String> = Vec::new();
@@ -188,26 +262,49 @@ pub fn split_clauses(message: &str) -> Vec<Clause> {
             pieces.push(current.join(" "));
         }
         for text in pieces {
-            let normalized = normalize(&text);
-            if normalized.is_empty() {
+            let clause = clause_of(&text, previous_verb);
+            if clause.normalized.is_empty() {
                 continue;
             }
-            let own = verb_of(&normalized);
-            let short = normalized.split(' ').count() <= MAX_INHERIT_WORDS;
-            let (verb, inherited) = match own {
-                Some(verb) => (Some(verb), false),
-                None if short => (previous_verb, previous_verb.is_some()),
-                None => (None, false),
-            };
-            if own.is_some() {
-                previous_verb = own;
+            if let Some((head, tail)) = split_exception(&text) {
+                // "apaga el salón menos la lámpara", or ", menos la
+                // lámpara" after the order.
+                if !normalize(&head).is_empty() {
+                    let head = clause_of(&head, previous_verb);
+                    if head.verb.is_some() {
+                        if !head.inherited {
+                            previous_verb = head.verb;
+                        }
+                        clauses.push(head);
+                    }
+                }
+                let ordered = normalize(&head).is_empty()
+                    || clauses.last().is_some_and(|c| c.text == head.trim());
+                if let Some(run) = order_run(&clauses).filter(|_| ordered) {
+                    let exception = clause_of(&tail, None);
+                    for clause in &mut clauses[run.clone()] {
+                        clause.except.push(exception.clone());
+                    }
+                    open = Some(run);
+                    continue;
+                }
+            } else if let Some(run) = &open {
+                // "… menos la cocina y el pasillo": one more exception.
+                if clause.inherited && !clause.is_filler() {
+                    let exception = clause_of(&text, None);
+                    for clause in &mut clauses[run.clone()] {
+                        clause.except.push(exception.clone());
+                    }
+                    continue;
+                }
             }
-            clauses.push(Clause {
-                text: text.trim().to_string(),
-                normalized,
-                verb,
-                inherited,
-            });
+            if !clause.is_filler() {
+                open = None;
+            }
+            if clause.verb.is_some() && !clause.inherited {
+                previous_verb = clause.verb;
+            }
+            clauses.push(clause);
         }
     }
     clauses
@@ -585,6 +682,43 @@ impl ResolveContext {
             i = end;
         }
         phrases
+    }
+
+    /// Devices the exceptions of `clause` leave out ("… menos la cocina"
+    /// → the kitchen's devices). An exception that names nothing known, a
+    /// routine or something ambiguous is an error (Spanish, for the user):
+    /// running the order without honouring it would do exactly what the
+    /// user asked not to.
+    pub fn excepted(&self, clause: &Clause) -> Result<Vec<String>, String> {
+        let mut devices: Vec<String> = Vec::new();
+        let mut unknown: Vec<String> = Vec::new();
+        for exception in &clause.except {
+            let targets = self.targets(exception);
+            if targets.is_empty() {
+                unknown.push(target_words(exception));
+                continue;
+            }
+            unknown.extend(self.unknown_phrases(exception));
+            for target in targets {
+                match target {
+                    Target::Device { name, .. } => devices.push(name),
+                    Target::Room { devices: found, .. } | Target::Group { devices: found, .. } => {
+                        devices.extend(found);
+                    }
+                    Target::All => devices.extend(self.device_names()),
+                    Target::Scene { name } => {
+                        return Err(format!(
+                            "«{name}» es una rutina: no puedo dejarla fuera de una orden."
+                        ));
+                    }
+                    Target::Invalid(reason) => return Err(reason),
+                }
+            }
+        }
+        if !unknown.is_empty() {
+            return Err(unknown_sentence(&unknown));
+        }
+        Ok(devices)
     }
 
     /// Everything one clause names: catalogue phrases first, then a kind
