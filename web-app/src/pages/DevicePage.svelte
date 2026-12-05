@@ -35,7 +35,7 @@
       : form?.kind === 'plug' ? 'Es un enchufe: «apaga las luces» no lo toca, «apaga los enchufes» sí.'
       : form?.kind === 'other' ? 'Ni luz ni enchufe: solo se enciende o apaga por su nombre o su estancia.'
       : 'Sin tipo: solo se enciende o apaga por su nombre o su estancia.');
-  const source = $derived(device?.wifi ? 'Wi‑Fi (nube de eWeLink)' : device?.live?.source === 'matter' ? 'Matter' : device?.live ? 'Zigbee' : 'Sin conexión');
+  const source = $derived(device?.wifi ? 'Wi‑Fi (nube de eWeLink)' : device?.live?.source === 'matter' ? 'Matter' : device?.live?.source === 'bravia' ? 'Tele Sony (red de casa)' : device?.live ? 'Zigbee' : 'Sin conexión');
   const plug = $derived(form?.kind === 'plug');
   const stateText = $derived(!device ? '' : !(device.reachable || device.wifi) ? 'Sin conexión'
     : device.on ? (plug ? 'Encendido' : 'Encendida') : (plug ? 'Apagado' : 'Apagada'));
@@ -111,6 +111,10 @@
         <Switch checked={device.on} label={`${device.title} encendido`} disabled={switching} onchange={toggle} />
       {/if}
     </section>
+
+    {#if device.live?.source === 'bravia'}
+      <a class="button tonal" href="/mando"><Icon name="tv" size={20} />Abrir el mando</a>
+    {/if}
 
     <div class="field">
       <label for="dev-label">Nombre</label>

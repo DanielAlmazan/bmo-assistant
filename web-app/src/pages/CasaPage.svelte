@@ -45,6 +45,7 @@
     }
   }
 
+  const tvDevice = $derived(home.devices.find((d) => d.live?.source === 'bravia'));
   const lightsOn = $derived(home.devices.filter((d) => d.group === 'light' && d.on && d.reachable));
   const plugsOn = $derived(home.devices.filter((d) => d.group === 'plug' && d.on && d.reachable).length);
   const groups = $derived((['light', 'plug', 'other'] as Group[]).filter((g) => home.devices.some((d) => d.live && d.group === g)));
@@ -149,6 +150,16 @@
       {/if}
     </section>
 
+    {#if tvDevice}
+      <a class="list remote-link" href="/mando">
+        <span class="item">
+          <span class="tile-icon c-other"><Icon name="tv" /></span>
+          <span class="grow"><span class="title">Mando de la tele</span><small>{tvDevice.title} · {!tvDevice.reachable ? 'No contesta' : tvDevice.on ? 'Encendida' : 'Apagada'} · y la barra de sonido</small></span>
+          <span class="chev"><Icon name="chevron" size={20} /></span>
+        </span>
+      </a>
+    {/if}
+
     {#if groups.length > 1}
       <div class="chips" role="group" aria-label="Filtrar">
         {#each ['all', ...groups] as id (id)}
@@ -234,6 +245,8 @@
 
 <style>
   .add-menu { margin-top: -8px; }
+  .remote-link { text-decoration: none; color: inherit; display: block; }
+  .remote-link:hover .item { background: var(--bmo-surface-2); }
   .summary { background: var(--bmo-screen); color: var(--bmo-screen-ink); border-radius: 24px; padding: 16px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
   .mini-bmo { width: 52px; height: 52px; border-radius: 16px; background: #5fc4ae; display: grid; place-items: center; flex: none; }
   .scr { width: 40px; height: 30px; border-radius: 7px; background: #d3ebcb; position: relative; }

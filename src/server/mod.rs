@@ -2,6 +2,7 @@
 
 mod cat_id;
 mod catalog;
+mod tv;
 
 use crate::settings::{RuntimeSettings, SettingsError, SettingsPatch};
 use crate::state::{AppState, BmoState};
@@ -171,6 +172,7 @@ impl AppServer {
             )
             .route("/ws", get(ws_handler))
             .merge(catalog::routes())
+            .merge(tv::routes())
             .merge(cat_id::routes())
             // Every page is the web app (web-app/, built into web/app), which
             // picks the screen from the path.
@@ -180,6 +182,7 @@ impl AppServer {
             .route_service("/rutinas", self.page(APP_PAGE))
             .route_service("/dispositivos", self.page(APP_PAGE))
             .route_service("/ajustes", self.page(APP_PAGE))
+            .route_service("/mando", self.page(APP_PAGE))
             .route_service("/camaras", self.page(APP_PAGE))
             .route_service("/gatos", self.page(APP_PAGE))
             .route_service("/eventos", self.page(APP_PAGE))

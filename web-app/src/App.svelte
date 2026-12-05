@@ -6,6 +6,7 @@
   import CasaPage from './pages/CasaPage.svelte';
   import DevicePage from './pages/DevicePage.svelte';
   import RutinasPage from './pages/RutinasPage.svelte';
+  import MandoPage from './pages/MandoPage.svelte';
   // The video pages bring hls.js (~500 KB): loaded only when opened.
   const livePage = () => import('./pages/LivePage.svelte');
   const reviewPage = () => import('./pages/ReviewPage.svelte');
@@ -15,7 +16,7 @@
 
   const TITLES: Record<string, string> = {
     '/': 'BMO', '/dispositivos': 'Casa', '/casa': 'Casa', '/rutinas': 'Rutinas', '/comandos': 'Rutinas',
-    '/live': 'Directo', '/camera': 'Directo', '/review': 'Grabaciones', '/camaras': 'Avisos de gatos', '/eventos': 'Eventos', '/gatos': 'Eventos', '/ajustes': 'Ajustes',
+    '/live': 'Directo', '/camera': 'Directo', '/review': 'Grabaciones', '/camaras': 'Avisos de gatos', '/eventos': 'Eventos', '/gatos': 'Eventos', '/ajustes': 'Ajustes', '/mando': 'Mando',
   };
   $effect(() => {
     const title = TITLES[router.path];
@@ -32,6 +33,8 @@
     {:else}
       <CasaPage />
     {/if}
+  {:else if router.path === '/mando'}
+    <MandoPage />
   {:else if router.path === '/rutinas' || router.path === '/comandos'}
     <RutinasPage />
   {:else if router.path === '/live' || router.path === '/camera'}

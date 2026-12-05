@@ -433,11 +433,20 @@ async fn build_domotics(
         domotics::MatterClient::start(url)
     });
 
+    // ── Sony BRAVIA TV (local IP control) ─────────────────────────
+    let tv = domotics::BraviaConfig::from_env().and_then(|config| {
+        tracing::info!(host = %config.host, name = %config.name, "TV: BRAVIA control on");
+        domotics::BraviaClient::start(config)
+            .map_err(|e| tracing::warn!("TV: could not start the client: {e:#}"))
+            .ok()
+    });
+
     // Devices are discovered from MQTT messages after connecting, so the
     // list is still empty here: keep Zigbee whenever the broker answered.
     domotics::Domotics::new(
         zigbee_connected.then(|| (*zigbee).clone()),
         matter,
         ewelink.map(|a| (*a).clone()),
+        tv,
     )
 }

@@ -37,7 +37,7 @@ export interface Catalog { rooms: Room[]; devices: DeviceEntry[]; scenes: Scene[
 export interface LiveDevice {
   name: string;
   state: string | null;
-  source: 'zigbee' | 'matter';
+  source: 'zigbee' | 'matter' | 'bravia';
   kind: Kind | null;
   reachable: boolean;
 }

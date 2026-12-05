@@ -7,15 +7,19 @@
 //!   bridge such as the Sonoff ZBBridge-U publishes; the bridge can stay
 //!   shared with Alexa.
 //! - **eWeLink** (cloud): historical fallback and the only Wi-Fi backend.
+//! - **BRAVIA** (local): a Sony TV over its IP control API; its power is
+//!   one more on/off device.
 //!
 //! Zigbee and Matter devices are both "local": an order goes to whichever
 //! backend knows the device's name (Matter first), so the catalogue only
 //! needs the name.
 
+mod bravia;
 mod ewelink;
 mod matter;
 mod zigbee2mqtt;
 
+pub use bravia::{BraviaClient, BraviaConfig, BraviaError, Input as TvInput};
 pub use ewelink::EwelinkClient;
 pub use matter::{Device as MatterDevice, MatterClient};
 pub use zigbee2mqtt::{Device as ZigbeeDevice, StateChange, ZigbeeClient};
@@ -62,6 +66,8 @@ pub enum DeviceSource {
     Zigbee,
     /// A Matter controller (python-matter-server).
     Matter,
+    /// A Sony BRAVIA TV (its IP control API).
+    Bravia,
 }
 
 /// What a backend says a device probably is, when it can tell (Matter
@@ -83,6 +89,7 @@ pub struct Domotics {
     zigbee: Option<Arc<ZigbeeClient>>,
     matter: Option<Arc<MatterClient>>,
     ewelink: Option<Arc<EwelinkClient>>,
+    bravia: Option<BraviaClient>,
     /// On/off changes of every local backend, merged.
     changes: broadcast::Sender<StateChange>,
 }
@@ -95,8 +102,9 @@ impl Domotics {
         zigbee: Option<ZigbeeClient>,
         matter: Option<MatterClient>,
         ewelink: Option<EwelinkClient>,
+        bravia: Option<BraviaClient>,
     ) -> Option<Self> {
-        if zigbee.is_none() && matter.is_none() && ewelink.is_none() {
+        if zigbee.is_none() && matter.is_none() && ewelink.is_none() && bravia.is_none() {
             return None;
         }
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
@@ -108,10 +116,14 @@ impl Domotics {
         if let Some(m) = &matter {
             forward_changes(m.subscribe_changes(), changes.clone());
         }
+        if let Some(tv) = &bravia {
+            forward_changes(tv.subscribe_changes(), changes.clone());
+        }
         Some(Self {
             zigbee,
             matter,
             ewelink: ewelink.map(Arc::new),
+            bravia,
             changes,
         })
     }
@@ -124,9 +136,14 @@ impl Domotics {
         }
     }
 
+    /// The TV, when one is configured (for the remote page).
+    pub fn tv(&self) -> Option<&BraviaClient> {
+        self.bravia.as_ref()
+    }
+
     /// Turn devices on/off by name, all at once, and wait (up to
-    /// `timeout`) for each device to confirm. Names Matter knows go to
-    /// Matter, the rest to Zigbee2MQTT; with eWeLink configured, a device
+    /// `timeout`) for each device to confirm. The TV's name goes to the
+    /// TV, names Matter knows go to Matter, the rest to Zigbee2MQTT; with eWeLink configured, a device
     /// Zigbee could not switch is retried through the cloud. Results come
     /// back in the order of `orders`.
     pub async fn set_many(
@@ -138,19 +155,35 @@ impl Domotics {
             Some(m) => m.list_devices().await.into_iter().map(|d| d.name).collect(),
             None => HashSet::new(),
         };
-        let (to_matter, to_zigbee): (Vec<(String, bool)>, Vec<(String, bool)>) = orders
+        let tv_name = self.bravia.as_ref().map(|tv| tv.name().to_string());
+        let (to_tv, rest): (Vec<(String, bool)>, Vec<(String, bool)>) = orders
             .iter()
             .cloned()
+            .partition(|(name, _)| tv_name.as_deref() == Some(name.as_str()));
+        let (to_matter, to_zigbee): (Vec<(String, bool)>, Vec<(String, bool)>) = rest
+            .into_iter()
             .partition(|(name, _)| matter_names.contains(name) || self.only_matter());
+        let tv_results = async {
+            match &self.bravia {
+                Some(tv) => {
+                    join_all(to_tv.iter().map(|(name, on)| async move {
+                        (name.clone(), tv.set_power(*on, timeout).await)
+                    }))
+                    .await
+                }
+                None => Vec::new(),
+            }
+        };
         let matter_results = async {
             match &self.matter {
                 Some(m) if !to_matter.is_empty() => m.set_states(&to_matter, timeout).await,
                 _ => Vec::new(),
             }
         };
-        let (mut results, zigbee_results) =
-            tokio::join!(matter_results, self.set_zigbee(&to_zigbee, timeout));
+        let (mut results, zigbee_results, tv_results) =
+            tokio::join!(matter_results, self.set_zigbee(&to_zigbee, timeout), tv_results);
         results.extend(zigbee_results);
+        results.extend(tv_results);
         results.sort_by_key(|(name, _)| orders.iter().position(|(n, _)| n == name));
         results
     }
@@ -202,10 +235,11 @@ impl Domotics {
         }
     }
 
-    /// On/off changes of local (Zigbee and Matter) devices, for routines;
-    /// `None` without a local backend.
+    /// On/off changes of local (Zigbee, Matter and TV) devices, for
+    /// routines; `None` without a local backend.
     pub fn subscribe_changes(&self) -> Option<broadcast::Receiver<StateChange>> {
-        (self.zigbee.is_some() || self.matter.is_some()).then(|| self.changes.subscribe())
+        (self.zigbee.is_some() || self.matter.is_some() || self.bravia.is_some())
+            .then(|| self.changes.subscribe())
     }
 
     /// Whether a Wi-Fi backend is available (today only eWeLink, and only
@@ -224,7 +258,7 @@ impl Domotics {
         ewelink_set(ewelink, name, on).await
     }
 
-    /// Local devices (Zigbee2MQTT and Matter) with their last state.
+    /// Local devices (Zigbee2MQTT, Matter and the TV) with their last state.
     /// Never touches the eWeLink cloud, so it is cheap enough to call on
     /// every message. Zigbee2MQTT's own `bridge` topic is not a device.
     pub async fn local_devices(&self) -> Vec<DeviceInfo> {
@@ -247,6 +281,9 @@ impl Domotics {
                     .into_iter()
                     .map(DeviceInfo::from_matter),
             );
+        }
+        if let Some(tv) = &self.bravia {
+            devices.push(DeviceInfo::from_tv(tv.device().await));
         }
         devices.sort_by(|a, b| a.name.cmp(&b.name));
         devices
@@ -297,6 +334,17 @@ impl DeviceInfo {
             kind_hint: None,
             uid: None,
             reachable: true,
+        }
+    }
+
+    fn from_tv(d: bravia::Device) -> Self {
+        Self {
+            name: d.name,
+            state: d.on.map(|on| if on { "ON" } else { "OFF" }.to_string()),
+            source: DeviceSource::Bravia,
+            kind_hint: None,
+            uid: None,
+            reachable: d.reachable,
         }
     }
 

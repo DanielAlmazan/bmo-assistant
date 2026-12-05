@@ -1,5 +1,29 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-05 — Sony BRAVIA TV as a device, and a remote API
+
+- New local backend `domotics/bravia.rs`: the TV's IP control API with the
+  pre-shared key (`BMO_BRAVIA_HOST`, `BMO_BRAVIA_PSK`, optional
+  `BMO_BRAVIA_NAME`, `BMO_BRAVIA_MAC`). The TV's power is an on/off device
+  («Tele», kind «other»): «enciende la tele», routines' device triggers and
+  the Casa page work like for any switch. Power-on sends Wake-on-LAN
+  (address asked from the TV) and waits up to 8 s for it to report.
+- `/api/tv/...` for the remote page: state, power, any remote key (IRCC
+  names read from the TV), installed apps with their official icons
+  (fetched from the TV, cached in `data/cache/bravia/icons/`, never in the
+  repo), open an app, inputs, switch input, type text.
+- The soundbar (BRAVIA Theatre Bar 8) only speaks AirPlay on the network:
+  power, volume and mute go through the TV over HDMI eARC/CEC.
+- Remote page «Mando» (`/mando`, from Casa › «Mando de la tele» or the TV's
+  device page): TV tab with power, inputs, volume and channel rockers, D-pad,
+  playback, apps with their icons, numbers, typing, colour keys and picture
+  and subtitle keys; soundbar tab with power, mute, volume steps (the level
+  can't be read while the bar plays) and speaker switch. Held keys repeat.
+- App icons: the TV's icon server never closes the connection, so the body is
+  read until the PNG ends (IEND) or the stream goes quiet.
+- Tested on the Pi: state, keys, apps, icons and inputs read from the real TV,
+  power-on from the web. Waking it from deep standby over Wi-Fi is untested.
+
 ## 2026-12-03 — Orders with exceptions («menos», «excepto», «salvo», «pero no»)
 
 - «Apaga todas las luces menos luz despacho», «enciende el salón pero no
