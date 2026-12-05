@@ -8,7 +8,7 @@
 #
 # Usage:
 #   scripts/install-units.sh                         # bmo-ai + bmo-tts
-#   scripts/install-units.sh --with camera,camera-yi,face,hdmi-sink,matter,zigbee
+#   scripts/install-units.sh --with camera,camera-yi,face,hdmi-sink,https,matter,zigbee
 #   scripts/install-units.sh --dry-run               # only report what would change
 #   scripts/install-units.sh --dest DIR              # render into another folder
 #   scripts/install-units.sh --with face --enable    # also daemon-reload + enable --now
@@ -19,6 +19,8 @@
 #              BMO_CAMERA2_ENABLED=1 in .env)
 #   face       bmo-face.service (full-screen face on a Wayland display) + desktop launcher
 #   hdmi-sink  hdmi-audio-sink.service (Raspberry Pi HDMI as PipeWire sink `hdmi_stereo`)
+#   https      bmo-https.service, Caddy serving the home network over HTTPS with a
+#              login (prefer scripts/setup-https.sh, which also fetches Caddy)
 #   matter     bmo-matter.service, the Matter controller (python-matter-server) in
 #              a podman or docker container
 #   zigbee     bmo-zigbee2mqtt.service (needs Zigbee2MQTT installed, see Z2M_DIR)
@@ -42,14 +44,14 @@ while (($#)); do
         --dest) dest="${2:?--dest needs a folder}"; apps_dir="${dest}/applications"; shift 2 ;;
         --dry-run) dry_run=1; shift ;;
         --enable) enable=1; shift ;;
-        -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 64 ;;
     esac
 done
 
 has() { [[ ",${with}," == *",$1,"* ]]; }
 for part in ${with//,/ }; do
-    case "${part}" in camera|camera-yi|face|hdmi-sink|matter|zigbee) ;; *) echo "unknown part: ${part}" >&2; exit 64 ;; esac
+    case "${part}" in camera|camera-yi|face|hdmi-sink|https|matter|zigbee) ;; *) echo "unknown part: ${part}" >&2; exit 64 ;; esac
 done
 
 units=(bmo-ai.service bmo-tts.service)
@@ -57,6 +59,7 @@ has camera && units+=(bmo-camera.service bmo-ai.service.d/camera-source.conf)
 has camera-yi && units+=(bmo-camera-yi.service)
 has face && units+=(bmo-face.service)
 has hdmi-sink && units+=(hdmi-audio-sink.service)
+has https && units+=(bmo-https.service)
 has matter && units+=(bmo-matter.service)
 has zigbee && units+=(bmo-zigbee2mqtt.service)
 

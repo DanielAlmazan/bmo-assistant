@@ -1,0 +1,2 @@
+# DuckDNS (github.com/caddy-dns/duckdns), free *.duckdns.org names.
+dns duckdns {$DUCKDNS_API_TOKEN}

@@ -44,6 +44,9 @@ node_modules/
 /data/cat-id/
 # Matter fabric, keys and paired nodes (bmo-matter.service): secrets
 /data/matter/
+/data/caddy/
+/data/lan-sessions.json
+/data/lan-sessions.json.tmp
 # Local audio clips
 /data/audio/
 # HA Supervised deprecated per TODO
@@ -61,6 +64,7 @@ node_modules/
 
 # External binaries (regenerable from build-deps)
 /tools/llama-cli
+/tools/caddy/
 /tools/llama-cli.*
 /tools/piper/piper/
 

@@ -2,6 +2,7 @@
 
 mod cat_id;
 mod catalog;
+mod lan_gate;
 mod tv;
 
 use crate::settings::{RuntimeSettings, SettingsError, SettingsPatch};
@@ -220,8 +221,37 @@ impl AppServer {
         let addr = format!("{}:{}", self.config.host, self.config.port);
         let listener = tokio::net::TcpListener::bind(&addr).await?;
         tracing::info!("Server listening on {addr}");
-        axum::serve(listener, self.router()).await?;
+        let main = axum::serve(listener, self.router());
+        let Some(lan_port) = lan_port()? else {
+            main.await?;
+            return Ok(());
+        };
+        // The home network's TLS proxy (Caddy) comes in here: same app, but
+        // every request needs a login (`lan_gate`).
+        let lan_addr = format!("127.0.0.1:{lan_port}");
+        let lan_listener = match tokio::net::TcpListener::bind(&lan_addr).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                // Another program on that port must not take BMO down.
+                tracing::error!(%error, "Home-network port {lan_addr} unavailable (BMO_LAN_PORT); serving without it");
+                main.await?;
+                return Ok(());
+            }
+        };
+        tracing::info!("Home-network port (login required) listening on {lan_addr}");
+        let lan = axum::serve(lan_listener, lan_gate::LanGate::from_env().protect(self.router()));
+        tokio::try_join!(main.into_future(), lan.into_future())?;
         Ok(())
+    }
+}
+
+/// Port of the home network's login-gated listener (`BMO_LAN_PORT`), if any.
+fn lan_port() -> anyhow::Result<Option<u16>> {
+    match std::env::var("BMO_LAN_PORT") {
+        Ok(port) if !port.trim().is_empty() => Ok(Some(
+            port.trim().parse().map_err(|_| anyhow::anyhow!("BMO_LAN_PORT must be a port number"))?,
+        )),
+        _ => Ok(None),
     }
 }
 

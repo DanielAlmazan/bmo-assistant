@@ -1,0 +1,9 @@
+# OVH (github.com/caddy-dns/ovh). Keys from https://eu.api.ovh.com/createToken/
+# with GET/POST/PUT/DELETE on /domain/zone/<zone>/*, where <zone> is the
+# domain (example.com), not the full name.
+dns ovh {
+	endpoint {$OVH_ENDPOINT:ovh-eu}
+	application_key {$OVH_APPLICATION_KEY}
+	application_secret {$OVH_APPLICATION_SECRET}
+	consumer_key {$OVH_CONSUMER_KEY}
+}

@@ -1,0 +1,4 @@
+# deSEC (github.com/caddy-dns/desec), free *.dedyn.io names.
+dns desec {
+	token {$DESEC_TOKEN}
+}

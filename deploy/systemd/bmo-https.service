@@ -1,0 +1,29 @@
+# HTTPS for the home network: Caddy in front of bmo-ai's login-gated port.
+# Installed by scripts/setup-https.sh (or scripts/install-units.sh --with https).
+# Port 443 needs net.ipv4.ip_unprivileged_port_start<=443 (setup-https.sh says how).
+[Unit]
+Description=BMO HTTPS for the home network (Caddy)
+After=network-online.target bmo-ai.service
+
+[Service]
+Type=notify
+WorkingDirectory=@BMO_DIR@
+# Certificates and ACME account live in data/, never in /tmp.
+Environment=XDG_DATA_HOME=@BMO_DIR@/data/caddy/data
+Environment=XDG_CONFIG_HOME=@BMO_DIR@/data/caddy/config
+# BMO_LAN_HOST, BMO_LAN_ADDRESS, BMO_LAN_PORT, BMO_DNS_PROVIDER and its API keys.
+EnvironmentFile=-@BMO_DIR@/.env
+
+ExecStart=@BMO_DIR@/tools/caddy/caddy run --config @BMO_DIR@/deploy/caddy/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=10
+StandardOutput=append:@BMO_DIR@/data/logs/https.log
+StandardError=append:@BMO_DIR@/data/logs/https.log
+
+NoNewPrivileges=yes
+ProtectHome=read-only
+ReadWritePaths=@BMO_DIR@/data
+
+[Install]
+WantedBy=default.target

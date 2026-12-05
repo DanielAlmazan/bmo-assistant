@@ -1,0 +1,28 @@
+# HTTPS for the home network (bmo-https.service, set up by scripts/setup-https.sh).
+#
+# A name in your own DNS zone points at the machine's LAN address; Let's
+# Encrypt issues its certificate through the DNS-01 challenge, using the DNS
+# provider's API (dns/<BMO_DNS_PROVIDER>.caddy), so no port is opened on the
+# router. Caddy forwards to bmo-ai's login-gated port
+# (BMO_LAN_PORT), never to the main one. Every value comes from .env.
+
+{
+	admin off
+	# Only 443 is served: no port-80 redirect listener.
+	auto_https disable_redirects
+}
+
+{$BMO_LAN_HOST} {
+	# Only the LAN address(es): Tailscale Serve already owns 443 on the tailnet IP.
+	bind {$BMO_LAN_ADDRESS}
+	tls {
+		import dns/{$BMO_DNS_PROVIDER:ovh}.caddy
+		# The home router may refuse to resolve names that point at private
+		# addresses; ask public resolvers when checking the challenge.
+		resolvers 1.1.1.1 9.9.9.9
+	}
+	reverse_proxy 127.0.0.1:{$BMO_LAN_PORT} {
+		# The MJPEG camera and the device events stream.
+		flush_interval -1
+	}
+}

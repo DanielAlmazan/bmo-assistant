@@ -1,0 +1,2 @@
+# Cloudflare (github.com/caddy-dns/cloudflare). API token with Zone:DNS:Edit.
+dns cloudflare {$CLOUDFLARE_API_TOKEN}

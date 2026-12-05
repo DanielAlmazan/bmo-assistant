@@ -1,5 +1,24 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-05 — HTTPS on the home network, with a login
+
+- BMO can be reached at home without Tailscale: Caddy (`bmo-https.service`,
+  `deploy/caddy/Caddyfile`, set up by `scripts/setup-https.sh`) serves a
+  name in your own DNS zone over HTTPS, with a Let's Encrypt certificate
+  obtained through the DNS-01 challenge with the DNS provider's API (OVH,
+  Cloudflare, DuckDNS or deSEC, `BMO_DNS_PROVIDER`), so nothing is opened
+  on the router. On a new machine: fill the `BMO_LAN_*` block of `.env` and
+  run `scripts/setup-https.sh`.
+- Caddy forwards to a second loopback port of bmo-ai (`BMO_LAN_PORT`) where
+  every request needs a session (`server/lan_gate.rs`): the login page
+  `/acceso` asks once for `BMO_LAN_PASSWORD` and leaves a year-long cookie;
+  sessions persist in `data/lan-sessions.json`. Failed logins are slowed
+  down and paused after ten in 15 minutes. Without a password that port
+  refuses everything. Tailscale Serve keeps using the main port, no login.
+  The password is re-read from `.env` when the file changes, so a new one
+  applies without a restart (open sessions stay open). If the port is taken
+  by another program, bmo-ai keeps running without it.
+
 ## 2026-12-05 — Sony BRAVIA TV as a device, and a remote API
 
 - New local backend `domotics/bravia.rs`: the TV's IP control API with the
