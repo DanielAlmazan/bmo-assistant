@@ -5,6 +5,7 @@ mod cat_id;
 mod health;
 mod litter;
 mod config;
+mod display;
 mod domotics;
 mod lipsync;
 mod llm;

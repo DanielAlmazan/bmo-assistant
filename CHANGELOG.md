@@ -1,5 +1,17 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-07 — Walkie-talkie messages are heard whole
+
+- The walkie-talkie played through ffmpeg's PulseAudio output, which exits
+  without draining its buffer: the last two seconds of every message were
+  lost, and a short message was lost entirely while the server reported it
+  as played. ffmpeg now only decodes, to `data/cache/walkie/message.wav`,
+  and `pw-play` plays it on `BMO_WALKIE_SINK`, like BMO's own voice.
+- With the screen off (night mode or a double tap) the HDMI link is down
+  and so is the speaker. A message now puts BMO in *Speaking*, which makes
+  the face switch the screen on, and waits for the display to come back
+  (`src/display.rs`, read from `/sys/class/drm`) before it plays.
+
 ## 2026-12-05 — HTTPS on the home network, with a login
 
 - BMO can be reached at home without Tailscale: Caddy (`bmo-https.service`,

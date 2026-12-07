@@ -608,9 +608,44 @@ async fn play_walkie_talkie(
             "BMO or another walkie-talkie message is playing",
         )
     })?;
+
+    // The speaker is on the HDMI output, silent while the face keeps the
+    // screen off. Looking busy makes the face switch it on; then wait for
+    // the link to carry sound again.
+    let was_idle = *state.bmo_state.read().await == BmoState::Idle;
+    let screen_was_off = crate::display::is_off();
+    if was_idle {
+        state.set_state(BmoState::Speaking).await;
+    }
+    if screen_was_off && !crate::display::wait_until_audible().await {
+        tracing::warn!("the display stayed off; the walkie-talkie message may not be heard");
+    }
+    let result = decode_and_play(content_type, &audio).await;
+    if was_idle {
+        state.set_state(BmoState::Idle).await;
+    }
+    result
+}
+
+/// Where the decoded walkie-talkie message is kept while it plays.
+const WALKIE_TALKIE_WAV: &str = "data/cache/walkie/message.wav";
+
+/// Decodes a browser recording with ffmpeg and plays it on the speaker.
+///
+/// ffmpeg only decodes, to a WAV file that `pw-play` then plays: ffmpeg's
+/// own PulseAudio output exits without draining its buffer, which cut the
+/// last two seconds of every message and all of a short one.
+async fn decode_and_play(content_type: &str, audio: &[u8]) -> Result<StatusCode, (StatusCode, &'static str)> {
     let ffmpeg_bin =
         std::env::var("BMO_WALKIE_FFMPEG").unwrap_or_else(|_| "/usr/bin/ffmpeg".to_string());
     let audio_sink = std::env::var("BMO_WALKIE_SINK").unwrap_or_else(|_| "hdmi_stereo".to_string());
+    let wav_path = std::path::Path::new(WALKIE_TALKIE_WAV);
+    if let Some(dir) = wav_path.parent()
+        && let Err(error) = tokio::fs::create_dir_all(dir).await
+    {
+        tracing::error!(%error, "failed to create the walkie-talkie cache folder");
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "audio player unavailable"));
+    }
     let mut child = tokio::process::Command::new(&ffmpeg_bin)
         .args([
             "-hide_banner",
@@ -626,9 +661,10 @@ async fn play_walkie_talkie(
             "-ar",
             "48000",
             "-f",
-            "pulse",
+            "wav",
+            "-y",
         ])
-        .arg(&audio_sink)
+        .arg(wav_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -649,13 +685,13 @@ async fn play_walkie_talkie(
             "audio player unavailable",
         )
     })?;
-    let write_result = stdin.write_all(&audio).await;
+    let write_result = stdin.write_all(audio).await;
     drop(stdin);
 
     let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
         .await
         .map_err(|_| {
-            tracing::warn!("walkie-talkie playback timed out");
+            tracing::warn!("walkie-talkie decoding timed out");
             (StatusCode::REQUEST_TIMEOUT, "audio playback timed out")
         })?
         .map_err(|error| {
@@ -679,9 +715,37 @@ async fn play_walkie_talkie(
         return Err((StatusCode::BAD_REQUEST, "invalid audio message"));
     }
 
+    let started = std::time::Instant::now();
+    let mut player = tokio::process::Command::new("pw-play")
+        .args(["--target", &audio_sink])
+        .arg(wav_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            tracing::error!(%error, "failed to start pw-play for the walkie-talkie");
+            (StatusCode::INTERNAL_SERVER_ERROR, "audio player unavailable")
+        })?;
+    let status = tokio::time::timeout(std::time::Duration::from_secs(30), player.wait())
+        .await
+        .map_err(|_| {
+            tracing::warn!("walkie-talkie playback timed out");
+            (StatusCode::REQUEST_TIMEOUT, "audio playback timed out")
+        })?
+        .map_err(|error| {
+            tracing::error!(%error, "walkie-talkie player failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "audio playback failed")
+        })?;
+    if !status.success() {
+        tracing::error!(%status, sink = audio_sink, "pw-play could not play the walkie-talkie message");
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "audio playback failed"));
+    }
+
     tracing::info!(
         content_type,
         bytes = audio.len(),
+        played_ms = started.elapsed().as_millis() as u64,
         "walkie-talkie audio played"
     );
     Ok(StatusCode::NO_CONTENT)
