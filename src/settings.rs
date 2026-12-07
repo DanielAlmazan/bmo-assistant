@@ -126,6 +126,10 @@ pub struct CameraSettings {
     /// the litter-box camera must not miss a visit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_detection: Option<bool>,
+    /// Loudness of the walkie-talkie on the camera's own speaker, 0 to 100;
+    /// `None` is [`SPEAKER_VOLUME_ORIGINAL`], the camera's own level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_volume_percent: Option<u8>,
 }
 
 impl Default for CameraSettings {
@@ -138,6 +142,7 @@ impl Default for CameraSettings {
             litter_box: false,
             detect_position_percent: None,
             motion_detection: None,
+            speaker_volume_percent: None,
         }
     }
 }
@@ -167,6 +172,10 @@ pub struct CameraSettingsPatch {
     /// this camera's own motion switch.
     #[serde(default, deserialize_with = "double_option")]
     pub motion_detection: Option<Option<bool>>,
+    /// Absent: unchanged; `null`: back to the camera's own level; a number:
+    /// the walkie-talkie's loudness on the camera speaker (0 … 100).
+    #[serde(default, deserialize_with = "double_option")]
+    pub speaker_volume_percent: Option<Option<u8>>,
 }
 
 /// Distinguish an absent field (`None`) from an explicit `null` (`Some(None)`).
@@ -180,6 +189,9 @@ where
 
 /// Default detector position: the centre of the frame.
 pub const DETECT_POSITION_CENTRE: u8 = 50;
+
+/// Camera speaker volume that plays the message as recorded (no gain).
+pub const SPEAKER_VOLUME_ORIGINAL: u8 = 50;
 
 /// Longest camera name accepted, in characters.
 pub const MAX_CAMERA_NAME_CHARS: usize = 40;
@@ -299,6 +311,15 @@ impl RuntimeSettings {
         self.cameras.iter().find(|(_, camera)| camera.litter_box).map(|(id, _)| id.as_str())
     }
 
+    /// Walkie-talkie loudness on camera `id`'s own speaker, 0 to 100
+    /// ([`SPEAKER_VOLUME_ORIGINAL`] unless set).
+    pub fn speaker_volume_for(&self, id: &str) -> u8 {
+        self.camera(id)
+            .speaker_volume_percent
+            .unwrap_or(SPEAKER_VOLUME_ORIGINAL)
+            .min(100)
+    }
+
     /// Where camera `id`'s detector square sits, 0.0 (left) to 1.0 (right).
     pub fn detect_position_for(&self, id: &str) -> f32 {
         let percent = self
@@ -377,6 +398,11 @@ impl RuntimeSettings {
                         "el nombre de la cámara debe tener como mucho {MAX_CAMERA_NAME_CHARS} caracteres, sin saltos de línea"
                     )));
                 }
+            }
+            if camera.speaker_volume_percent.is_some_and(|percent| percent > 100) {
+                return Err(SettingsError::Invalid(
+                    "el volumen del altavoz de la cámara va de 0 a 100 %".into(),
+                ));
             }
             if camera.detect_position_percent.is_some_and(|percent| percent > 100) {
                 return Err(SettingsError::Invalid(
@@ -462,6 +488,9 @@ impl RuntimeSettings {
             }
             if let Some(value) = camera_patch.motion_detection {
                 camera.motion_detection = value;
+            }
+            if let Some(value) = camera_patch.speaker_volume_percent {
+                camera.speaker_volume_percent = value.filter(|percent| *percent != SPEAKER_VOLUME_ORIGINAL);
             }
             if camera == CameraSettings::default() {
                 next.cameras.remove(id);
@@ -891,6 +920,17 @@ mod tests {
             .is_err());
         let centred = placed.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"detect_position_percent":50}}}"#));
         assert_eq!(centred.cameras.get("cam2").and_then(|c| c.detect_position_percent), None);
+
+        assert_eq!(settings.speaker_volume_for("cam2"), SPEAKER_VOLUME_ORIGINAL);
+        let loud = settings.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"speaker_volume_percent":80}}}"#));
+        assert!(loud.validate().is_ok());
+        assert_eq!(loud.speaker_volume_for("cam2"), 80);
+        assert!(settings
+            .with_patch(&camera_patch(r#"{"cameras":{"cam2":{"speaker_volume_percent":101}}}"#))
+            .validate()
+            .is_err());
+        let back = loud.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"speaker_volume_percent":50}}}"#));
+        assert_eq!(back.cameras.get("cam2").and_then(|c| c.speaker_volume_percent), None);
 
         assert!(!settings.motion_detection_for("cam2"));
         let litter = settings.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"litter_box":true}}}"#));

@@ -1,5 +1,22 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-07 — Walkie-talkie through the camera's own speaker
+
+- The walkie-talkie on a second camera's page used to play on BMO's speaker,
+  in another room. A camera can now name its own speaker with
+  `BMO_CAMERA<N>_SPEAKER_URL` (yi-hack's `/cgi-bin/speaker.sh`): the message
+  is decoded to raw 16 kHz mono PCM and posted there (`server/walkie.rs`), up
+  to 16 s, one message at a time.
+- The «Hablar» card on the live page was redesigned: icon and title naming
+  the speaker, a push-to-talk button with a timer, and a volume slider for
+  that speaker. On a camera it is the per-camera `speaker_volume_percent`
+  setting (50 % = as recorded, sent as yi-hack's `voldb` gain, 0 % mutes),
+  previewed with the chime through `POST /api/cameras/{id}/speaker-test`; on
+  BMO it is the system volume of Ajustes › Voz.
+- `/api/cameras` says where each camera talks (`talk`: `bmo` for the main
+  camera, `camera` with a speaker URL); the page hides «Hablar» on cameras
+  without one and says which speaker played the message.
+
 ## 2026-12-07 — Walkie-talkie messages are heard whole
 
 - The walkie-talkie played through ffmpeg's PulseAudio output, which exits

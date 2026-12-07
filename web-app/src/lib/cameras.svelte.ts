@@ -5,8 +5,10 @@ import { get } from './api';
 import { router } from './router.svelte';
 
 /** One camera, as the server lists it: `name` is the one shown (renamed in
- * Avisos or configured), `default_name` the configured one. */
-export interface Camera { id: string; name: string; default_name: string; vision: boolean }
+ * Avisos or configured), `default_name` the configured one; `talk` is where
+ * the walkie-talkie is heard (BMO's speaker or the camera's), absent when
+ * the camera has none. */
+export interface Camera { id: string; name: string; default_name: string; vision: boolean; talk?: 'bmo' | 'camera' }
 
 class Cameras {
   list = $state<Camera[]>([]);

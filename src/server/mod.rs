@@ -4,6 +4,7 @@ mod cat_id;
 mod catalog;
 mod lan_gate;
 mod tv;
+mod walkie;
 
 use crate::settings::{RuntimeSettings, SettingsError, SettingsPatch};
 use crate::state::{AppState, BmoState};
@@ -74,6 +75,11 @@ struct CameraInfo {
     default_name: String,
     /// Whether cat detection is configured for this camera.
     vision: bool,
+    /// Where the walkie-talkie is heard from this camera's page: `bmo`
+    /// (BMO's own speaker, the main camera), `camera` (the camera's
+    /// speaker, `BMO_CAMERA<N>_SPEAKER_URL`); absent, no walkie-talkie.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    talk: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -174,6 +180,7 @@ impl AppServer {
             .route("/ws", get(ws_handler))
             .merge(catalog::routes())
             .merge(tv::routes())
+            .merge(walkie::routes())
             .merge(cat_id::routes())
             // Every page is the web app (web-app/, built into web/app), which
             // picks the screen from the path.
@@ -277,6 +284,11 @@ async fn list_cameras(State(state): State<Arc<AppState>>) -> Json<Vec<CameraInfo
                 name: settings.camera_name(&camera.id).unwrap_or(&camera.name).to_string(),
                 default_name: camera.name.clone(),
                 vision: camera.vision,
+                talk: if camera.id == crate::cameras::MAIN_ID {
+                    Some("bmo")
+                } else {
+                    camera.speaker_url.as_ref().map(|_| "camera")
+                },
             })
             .collect(),
     )
@@ -577,6 +589,7 @@ const WALKIE_TALKIE_MAX_SECONDS: &str = "20";
 
 async fn play_walkie_talkie(
     State(state): State<Arc<AppState>>,
+    Query(query): Query<CameraQuery>,
     headers: HeaderMap,
     audio: Bytes,
 ) -> Result<StatusCode, (StatusCode, &'static str)> {
@@ -601,6 +614,17 @@ async fn play_walkie_talkie(
         bytes = audio.len(),
         "walkie-talkie audio received"
     );
+
+    // Another camera's page talks through that camera's own speaker.
+    let camera = camera_for(&state, query.camera.as_deref())
+        .map_err(|status| (status, "unknown camera"))?;
+    if camera.id != crate::cameras::MAIN_ID {
+        let Some(url) = camera.speaker_url.as_deref() else {
+            return Err((StatusCode::NOT_FOUND, "this camera has no speaker"));
+        };
+        let volume = state.settings.current().speaker_volume_for(&camera.id);
+        return walkie::play_on_camera(&camera, url, volume, content_type, audio).await;
+    }
 
     let _playback_guard = state.speaker_lock.try_lock().map_err(|_| {
         (

@@ -20,8 +20,15 @@
 //! | `BMO_CAMERA<N>_EVENT_DIR` | the recordings folder | the recordings folder |
 //! | `BMO_CAMERA<N>_UDP_PORT` | `5601` | `5599 + N` |
 //! | `BMO_CAMERA<N>_VISION` | on (cat detection) | on |
+//! | `BMO_CAMERA<N>_SPEAKER_URL` | none | none |
 //!
 //! `BMO_CAMERA_NAME` (default `Principal`) names the main camera.
+//!
+//! `BMO_CAMERA<N>_SPEAKER_URL` is the camera's own speaker for the
+//! walkie-talkie: an HTTP endpoint that takes raw 16 kHz mono PCM, such as
+//! yi-hack's `http://<camera>/cgi-bin/speaker.sh` (append `?vol=2` to
+//! double its gain). Without it the camera has no walkie-talkie; the main
+//! camera always talks through BMO's own speaker.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -53,6 +60,8 @@ pub struct Camera {
     pub udp_port: u16,
     /// Whether cat detection should run on this camera.
     pub vision: bool,
+    /// The camera's own speaker endpoint for the walkie-talkie, if any.
+    pub speaker_url: Option<String>,
 }
 
 /// Every camera configured for this process.
@@ -85,6 +94,7 @@ impl Cameras {
             event_root: crate::recording::event_root(),
             udp_port: MAIN_UDP_PORT,
             vision: true,
+            speaker_url: None,
         };
         let mut ports = HashSet::from([MAIN_UDP_PORT]);
         let mut extra = Vec::new();
@@ -136,6 +146,13 @@ impl Cameras {
                 archive_root,
                 udp_port,
                 vision: var("VISION").is_none_or(|flag| parse_flag(&flag)),
+                speaker_url: var("SPEAKER_URL").filter(|url| {
+                    let valid = url.starts_with("http://") || url.starts_with("https://");
+                    if !valid {
+                        tracing::warn!(camera = number, "camera speaker URL is not http(s); ignored");
+                    }
+                    valid
+                }),
             });
         }
         Self { main, extra }
@@ -203,6 +220,8 @@ mod tests {
         assert_eq!(yi.event_root, yi.archive_root);
         assert_eq!(yi.udp_port, 5601);
         assert!(yi.vision);
+        assert_eq!(yi.speaker_url, None);
+        assert_eq!(cameras.main.speaker_url, None);
         assert_ne!(yi.live_dir, cameras.main.live_dir);
         assert_ne!(yi.archive_root, cameras.main.archive_root);
     }
@@ -247,6 +266,19 @@ mod tests {
         assert_eq!(cameras.get(Some(MAIN_ID)).map(|c| c.id.as_str()), Some(MAIN_ID));
         assert_eq!(cameras.get(Some("cam2")).map(|c| c.id.as_str()), Some("cam2"));
         assert!(cameras.get(Some("garaje")).is_none());
+    }
+
+    #[test]
+    fn speaker_url_must_be_http() {
+        let url = "http://192.0.2.50/cgi-bin/speaker.sh?vol=2";
+        let cameras = cameras(&[
+            ("BMO_CAMERA2_ENABLED", "1"),
+            ("BMO_CAMERA2_SPEAKER_URL", url),
+            ("BMO_CAMERA3_ENABLED", "1"),
+            ("BMO_CAMERA3_SPEAKER_URL", "/cgi-bin/speaker.sh"),
+        ]);
+        assert_eq!(cameras.extra[0].speaker_url.as_deref(), Some(url));
+        assert_eq!(cameras.extra[1].speaker_url, None);
     }
 
     #[test]
