@@ -111,10 +111,12 @@ The OpenWakeWord wake word needs Python 3.11
 cp .env.example .env && chmod 600 .env   # secrets and your home's values
 ```
 
-- **`.env`**: Telegram bot token and who may use it, LLM engine, the
-  microphone the camera records… Every variable is explained in the file.
-- **`config.toml`**: your location in `[weather]` (Alicante by default), the
-  microphone in `[audio]` and the wake word in `[wake_word]`.
+- **`.env`**: Telegram bot token and who may use it, your location for the
+  weather (`BMO_WEATHER_*`), LLM engine, the microphone the camera records…
+  Every variable is explained in the file.
+- **`config.toml`**: shared defaults (tracked in git), the microphone in
+  `[audio]` and the wake word in `[wake_word]`. Anything personal goes in
+  `.env`, which overrides it.
 
 ### 7. Services
 

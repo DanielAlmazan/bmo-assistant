@@ -1,5 +1,16 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-08 — The weather location lives in .env
+
+- The house's place for «¿qué tiempo hace?» no longer sits in the tracked
+  `config.toml`: `BMO_WEATHER_PLACE`, `_LATITUDE`, `_LONGITUDE` and
+  `_TIMEZONE` in `.env` override `[weather]` (`WeatherConfig::apply_env`).
+  A coordinate that is not a number or is out of range stops startup, so a
+  typo never reports another city's weather. Without them BMO reports
+  central Madrid.
+- Rule: `config.toml` holds shared defaults; anything personal goes in
+  `.env`.
+
 ## 2026-12-07 — Walkie-talkie through the camera's own speaker
 
 - The walkie-talkie on a second camera's page used to play on BMO's speaker,

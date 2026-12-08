@@ -39,7 +39,7 @@ pub struct AppConfig {
 /// Where `get_weather` reports the weather for (Open-Meteo coordinates).
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct WeatherConfig {
-    /// Name used in replies ("Ahora en Alicante…").
+    /// Name used in replies ("Ahora en Madrid…").
     #[serde(default = "default_weather_place")]
     pub place: String,
     /// Latitude in degrees.
@@ -53,6 +53,43 @@ pub struct WeatherConfig {
     pub timezone: String,
 }
 
+impl WeatherConfig {
+    /// Overlays the per-house values from the environment (`.env`):
+    /// `BMO_WEATHER_PLACE`, `BMO_WEATHER_LATITUDE`, `BMO_WEATHER_LONGITUDE`
+    /// and `BMO_WEATHER_TIMEZONE`. Empty variables are ignored; a coordinate
+    /// that is not a number or out of range is an error, so a typo never
+    /// silently reports another city's weather.
+    pub fn apply_env(&mut self, var: impl Fn(&str) -> Option<String>) -> anyhow::Result<()> {
+        let get = |name: &str| {
+            var(name)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        if let Some(place) = get("BMO_WEATHER_PLACE") {
+            self.place = place;
+        }
+        if let Some(timezone) = get("BMO_WEATHER_TIMEZONE") {
+            self.timezone = timezone;
+        }
+        for (name, slot, limit) in [
+            ("BMO_WEATHER_LATITUDE", &mut self.latitude, 90.0),
+            ("BMO_WEATHER_LONGITUDE", &mut self.longitude, 180.0),
+        ] {
+            if let Some(raw) = get(name) {
+                let value: f64 = raw.parse().map_err(|_| {
+                    anyhow::anyhow!("{name} must be a number in degrees, got {raw:?}")
+                })?;
+                anyhow::ensure!(
+                    value.is_finite() && value.abs() <= limit,
+                    "{name} must be between -{limit} and {limit}"
+                );
+                *slot = value;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Default for WeatherConfig {
     fn default() -> Self {
         Self {
@@ -64,9 +101,11 @@ impl Default for WeatherConfig {
     }
 }
 
-// Default location (central Madrid).
+// A neutral placeholder (central Madrid). The real place is per house and
+// goes in `.env` (`BMO_WEATHER_*`, see `WeatherConfig::apply_env`), so it
+// never lands in the repository.
 fn default_weather_place() -> String {
-    "Alicante".to_string()
+    "Madrid".to_string()
 }
 fn default_weather_latitude() -> f64 {
     40.417
@@ -435,6 +474,7 @@ impl AppConfig {
                 config.telegram.bot_token = Some(token);
             }
         }
+        config.weather.apply_env(|name| std::env::var(name).ok())?;
 
         config.validate()?;
         Ok(config)
@@ -521,6 +561,36 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn weather_place_comes_from_the_environment() {
+        let mut weather = WeatherConfig::default();
+        let env = |name: &str| match name {
+            "BMO_WEATHER_PLACE" => Some("Lugo".to_string()),
+            "BMO_WEATHER_LATITUDE" => Some(" 43.01 ".to_string()),
+            "BMO_WEATHER_LONGITUDE" => Some("-7.56".to_string()),
+            "BMO_WEATHER_TIMEZONE" => Some(String::new()),
+            _ => None,
+        };
+        weather.apply_env(env).expect("valid env");
+        assert_eq!(weather.place, "Lugo");
+        assert_eq!(weather.latitude, 43.01);
+        assert_eq!(weather.longitude, -7.56);
+        assert_eq!(weather.timezone, "Europe/Madrid");
+    }
+
+    #[test]
+    fn weather_env_rejects_bad_coordinates() {
+        for (name, raw) in [
+            ("BMO_WEATHER_LATITUDE", "91"),
+            ("BMO_WEATHER_LONGITUDE", "-181"),
+            ("BMO_WEATHER_LATITUDE", "cuarenta"),
+        ] {
+            let mut weather = WeatherConfig::default();
+            let env = |n: &str| (n == name).then(|| raw.to_string());
+            assert!(weather.apply_env(env).is_err(), "{name}={raw}");
+        }
+    }
 
     #[test]
     fn test_parse_minimal_config() {

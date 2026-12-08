@@ -78,8 +78,10 @@ model_path = "models/qwen2.5-3b-q4km.gguf"  # relative to the project folder
 context_size = 4096
 
 [weather]
-# Location for «¿qué tiempo hace?» (Open-Meteo, no key needed). Central Alicante.
-place = "Alicante"
+# Location for «¿qué tiempo hace?» (Open-Meteo, no key needed). Your own place
+# goes in .env (BMO_WEATHER_PLACE, _LATITUDE, _LONGITUDE, _TIMEZONE), which
+# overrides these; without it BMO reports central Madrid.
+place = "Madrid"
 latitude = 40.417
 longitude = -3.704
 timezone = "Europe/Madrid"
