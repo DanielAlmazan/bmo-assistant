@@ -481,6 +481,12 @@ impl RuntimeSettings {
                 camera.cat_min_confidence_percent = value;
             }
             if let Some(value) = camera_patch.litter_box {
+                // Motion that only followed the litter-box mark keeps going
+                // when the mark is taken away: unmarking the camera must not
+                // silently stop recording what moves in front of it.
+                if camera.litter_box && !value && camera.motion_detection.is_none() {
+                    camera.motion_detection = Some(true);
+                }
                 camera.litter_box = value;
             }
             if let Some(value) = camera_patch.detect_position_percent {
@@ -937,6 +943,10 @@ mod tests {
         assert!(litter.motion_detection_for("cam2") && !litter.motion_detection_for("main"));
         let off = litter.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"motion_detection":false}}}"#));
         assert!(!off.motion_detection_for("cam2"));
+        let unmarked = litter.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"litter_box":false}}}"#));
+        assert!(unmarked.motion_detection_for("cam2"), "unmarking keeps motion on");
+        let unmarked_off = off.with_patch(&camera_patch(r#"{"cameras":{"cam2":{"litter_box":false}}}"#));
+        assert!(!unmarked_off.motion_detection_for("cam2"), "an explicit switch is kept");
         let on = settings.with_patch(&camera_patch(r#"{"cameras":{"main":{"motion_detection":true}}}"#));
         assert!(on.motion_detection_for("main"));
 

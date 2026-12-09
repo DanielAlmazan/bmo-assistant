@@ -1,5 +1,25 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-09 — Person events on the whole frame; whole cat events in Grabaciones
+
+- A person at the litter-box camera was never recorded: the cat detector
+  only looks at its square, and a face right at the lens was either shorter
+  than the motion detector's 3 s or bigger than its largest blob. Each frame
+  now also gets a whole-frame (letterboxed) detector pass on cameras whose
+  motion switch is on (`PersonWatch`, `vision/runtime.rs`): a person seen
+  for 1 s opens a `person` event (trigger `detector`), closed after 8 s
+  without one. Never alerts. Motion events are held while a person is in
+  view, as they already were for cats. The cat detector still watches only
+  its square, the litter-box zone.
+- Unmarking a camera as the litter box no longer switches its motion
+  detection off silently: a motion switch that only followed the mark is
+  kept on. The switch in Cámaras › Avisos is now «Detectar movimiento y
+  personas».
+- Grabaciones › Gatos: each event shows the cat's crop as a thumbnail,
+  start, end and length, and has «Ver» and «Descargar», which fetches the
+  whole event as an MP4 (5 s either side, up to 30 min). The archive's
+  coverage API adds a `thumbnail` URL to every event. An event left open by
+  a restart says «Fin sin registrar» instead of growing forever.
 ## 2026-12-09 — Whisper no longer repeats itself
 
 - On short clips Whisper sometimes wrote a sentence twice («Oye BMO, ¿qué

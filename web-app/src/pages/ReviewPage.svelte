@@ -10,20 +10,34 @@
 
   // «Ver» on a cat starts this long before it was detected.
   const LEAD_MS = 3000;
+  // A downloaded event keeps this much before its start and after its end,
+  // and is cut at the server's longest clip.
+  const CLIP_LEAD_S = 5, CLIP_TAIL_S = 5, CLIP_MAX_S = 30 * 60;
+  // An event with no end older than this was left open by a restart; its
+  // clip then covers this much after the start.
+  const STALE_OPEN_MS = 3600e3, UNKNOWN_END_MS = 60e3;
   // A recorded playlist covers this much time around the requested moment.
   const VOD_BEFORE_S = 120, VOD_AFTER_S = 3600;
   // Closer than this to «now» plays the live playlist instead.
   const LIVE_THRESHOLD_MS = 30e3;
   const fmt = (d: number) => new Date(d).toLocaleString('es-ES', { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  const hm = (d: number) => new Date(d).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  const hms = (d: number) => new Date(d).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  /** «2 min 05 s», «40 s». */
+  function span(ms: number) {
+    const s = Math.max(1, Math.round(ms / 1000)), m = Math.floor(s / 60);
+    return m ? `${m} min ${String(s % 60).padStart(2, '0')} s` : `${s} s`;
+  }
 
   interface Coverage { spans: [number, number][]; events: [number, number, number][]; now: number }
+  /** A cat event as the list shows it. `ongoing`: the cat is still there. */
+  interface CatItem { start: number; end: number; ongoing: boolean; unknownEnd?: boolean; confidence: number; thumbnail?: string }
   interface Row { media: number; wall: number; duration: number }
   let player: HTMLVideoElement;
   let canvas: HTMLCanvasElement;
   let timeline: BmoTimeline;
   let hls: Hls | null = null;
   let coverage = $state<Coverage>({ spans: [], events: [], now: Date.now() });
+  let items = $state<CatItem[]>([]);
   let mode: 'live' | 'vod' | null = null;
   let table: Row[] = [];
   let vodEnd = 0;
@@ -40,7 +54,14 @@
     const from = Math.floor(center / 1000), to = Math.min(from + clipLength, Math.floor(Date.now() / 1000));
     return `${cameras.api('archive/clip.mp4')}?from=${from}&to=${Math.max(to, from + 1)}`;
   });
-  const events = $derived(coverage.events.slice().reverse());
+  const events = $derived(items.slice().reverse());
+  /** The whole event as an MP4, a few seconds either side. */
+  function eventClip(item: CatItem) {
+    const from = Math.floor(item.start / 1000) - CLIP_LEAD_S;
+    const end = Math.min(Math.ceil(item.end / 1000) + CLIP_TAIL_S, Math.floor(coverage.now / 1000));
+    const to = Math.min(Math.max(end, from + 1), from + CLIP_MAX_S);
+    return `${cameras.api('archive/clip.mp4')}?from=${from}&to=${to}`;
+  }
 
   function parsePlaylist(text: string) {
     const rows: Row[] = [];
@@ -153,11 +174,18 @@
     const response = await fetch(`${cameras.api('archive/coverage')}?from=${now - 72 * 3600}&to=${now}`);
     if (!response.ok) throw new Error();
     const data = await response.json();
+    const serverNow = Date.parse(data.now);
+    items = data.events.map((e: { started_at: string; ended_at?: string; confidence: number; thumbnail?: string }) => {
+      const start = Date.parse(e.started_at);
+      if (e.ended_at) return { start, end: Date.parse(e.ended_at), ongoing: false, confidence: e.confidence, thumbnail: e.thumbnail };
+      // No end: the cat is still there, unless a restart left the event open.
+      const ongoing = serverNow - start < STALE_OPEN_MS;
+      return { start, end: ongoing ? serverNow : start + UNKNOWN_END_MS, ongoing, unknownEnd: !ongoing, confidence: e.confidence, thumbnail: e.thumbnail };
+    });
     coverage = {
       spans: data.spans.map((s: { start: string; end: string }) => [Date.parse(s.start), Date.parse(s.end)]),
-      events: data.events.map((e: { started_at: string; ended_at?: string; confidence: number }) =>
-        [Date.parse(e.started_at), e.ended_at ? Date.parse(e.ended_at) : Date.parse(e.started_at) + 5000, e.confidence]),
-      now: Date.parse(data.now),
+      events: items.map((i) => [i.start, i.ongoing ? i.start + 5000 : i.end, i.confidence]),
+      now: serverNow,
     };
     const oldest = coverage.spans.length ? coverage.spans[0][0] : coverage.now - 24 * 3600e3;
     timeline.setData({ spans: coverage.spans, events: coverage.events, now: coverage.now, oldest });
@@ -242,12 +270,22 @@
     <h2 id="cats">Gatos</h2>
     {#if events.length}
       <div class="list">
-        {#each events.slice(0, shown) as [start, end, confidence] (start)}
-          <button type="button" class="item" onclick={() => seeCat(start)}>
-            <span class="tile-icon c-red"><Icon name="camera" /></span>
-            <span class="grow"><span class="title">{fmt(start)}</span><small>hasta las {hm(end)} · {Math.round(confidence * 100)} %</small></span>
-            <span class="chev"><Icon name="play" size={18} /></span>
-          </button>
+        {#each events.slice(0, shown) as item (item.start)}
+          <div class="item cat">
+            <button type="button" class="thumb" onclick={() => seeCat(item.start)} aria-label={`Ver el gato de ${fmt(item.start)}`}>
+              {#if item.thumbnail}
+                <img src={item.thumbnail} alt="" loading="lazy" width="64" height="64">
+              {:else}
+                <span class="tile-icon c-red"><Icon name="camera" /></span>
+              {/if}
+            </button>
+            <span class="grow">
+              <span class="title">{fmt(item.start)}</span>
+              <small>{item.ongoing ? 'Sigue ahí' : item.unknownEnd ? 'Fin sin registrar' : `hasta las ${hms(item.end)} · ${span(item.end - item.start)}`} · {Math.round(item.confidence * 100)} %</small>
+            </span>
+            <button type="button" class="icon" aria-label={`Ver el gato de ${fmt(item.start)}`} onclick={() => seeCat(item.start)}><Icon name="play" size={20} /></button>
+            <a class="button icon" href={eventClip(item)} download aria-label={`Descargar el gato de ${fmt(item.start)}`}><Icon name="download" size={20} /></a>
+          </div>
         {/each}
       </div>
       {#if events.length > shown}<button type="button" onclick={() => (shown += 20)}>Mostrar más</button>{/if}
@@ -282,5 +320,10 @@
   .legend .rec { background: var(--bmo-primary); }
   .legend .cat { background: var(--bmo-yellow); }
   .muted { margin: 0; color: var(--bmo-muted); font-size: .875rem; }
+  .cat { gap: 12px; }
+  .cat .grow { display: flex; flex-direction: column; min-width: 0; }
+  .thumb { flex: none; width: 64px; height: 64px; padding: 0; border: 0; border-radius: 12px; overflow: hidden; background: var(--bmo-surface-2);
+    display: inline-flex; align-items: center; justify-content: center; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
   h2 { margin: 0; }
 </style>

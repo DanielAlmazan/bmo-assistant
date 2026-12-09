@@ -434,11 +434,32 @@ async fn archive_segment(
 struct CoverageResponse {
     spans: Vec<archive::Span>,
     /// Cat events that overlap the range, oldest first.
-    events: Vec<recording::CatEvent>,
+    events: Vec<CoverageEvent>,
     /// Server time, so the page draws «now» with the Pi's clock.
     now: chrono::DateTime<chrono::Utc>,
     /// How far back the live playlist reaches, in seconds.
     live_window_seconds: i64,
+}
+
+/// A cat event on the timeline, with the photo the detector archived.
+#[derive(Debug, Serialize)]
+struct CoverageEvent {
+    #[serde(flatten)]
+    event: recording::CatEvent,
+    /// URL of the event's thumbnail: the crop of the first cat, else the
+    /// whole frame; absent when nothing was archived (e.g. it was pruned).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumbnail: Option<String>,
+}
+
+/// Thumbnail URL of cat event `event_id` of camera `camera_id`, if its
+/// photos are still in the archive.
+fn event_thumbnail(archive: &crate::cat_id::CatArchive, camera_id: &str, event_id: &str) -> Option<String> {
+    let sighting = format!("{camera_id}-{event_id}");
+    let file = ["cat-0.jpg", "frame.jpg"]
+        .into_iter()
+        .find(|file| archive.image_path(&sighting, file).is_some())?;
+    Some(format!("/api/events/{sighting}/{file}"))
 }
 
 /// Continuous recording spans in `[from, to]` (the last 24 h by default).
@@ -455,9 +476,21 @@ async fn archive_coverage(
         archive_range(&query, archive::MAX_COVERAGE_SECONDS)?
     };
     let segments = scan_archive(camera.archive_root, from, to).await?;
-    let event_root = camera.event_root;
-    let mut events = tokio::task::spawn_blocking(move || {
-        recording::list_retained_cat_events(&event_root, now, recording::retention_hours())
+    let (event_root, camera_id) = (camera.event_root, camera.id);
+    let events = tokio::task::spawn_blocking(move || {
+        let mut events = recording::list_retained_cat_events(&event_root, now, recording::retention_hours())?;
+        events.retain(|event| event.started_at <= to && event.ended_at.unwrap_or(now) >= from);
+        events.reverse();
+        let archive = crate::cat_id::CatArchive::from_env();
+        Ok::<_, std::io::Error>(
+            events
+                .into_iter()
+                .map(|event| {
+                    let thumbnail = event_thumbnail(&archive, &camera_id, &event.id);
+                    CoverageEvent { event, thumbnail }
+                })
+                .collect::<Vec<_>>(),
+        )
     })
     .await
     .map_err(|error| {
@@ -468,8 +501,6 @@ async fn archive_coverage(
         tracing::warn!(%error, "failed to list cat events");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
-    events.retain(|event| event.started_at <= to && event.ended_at.unwrap_or(now) >= from);
-    events.reverse();
     Ok(Json(CoverageResponse {
         spans: archive::coverage(&segments),
         events,

@@ -81,7 +81,8 @@ pub struct Labelling {
 pub enum EventType {
     /// Something moved; nobody knows (or it isn't) a person or a pet.
     Movement,
-    /// A person. Nothing produces these yet.
+    /// A person: the detector saw one on the whole frame, or a motion
+    /// started with one in view.
     Person,
     /// One of the household's pets; the tags say which.
     Pet,
@@ -91,7 +92,8 @@ pub enum EventType {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
-    /// The object detector saw a cat.
+    /// The object detector saw a cat (in its square) or a person (on the
+    /// whole frame; those events are created as [`EventType::Person`]).
     #[default]
     Detector,
     /// The motion detector saw something move.

@@ -32,6 +32,11 @@ const LETTERBOX_GREY: u8 = 114;
 /// A cat whose box has at least this fraction of its area inside a person's
 /// box is treated as a false positive when the person filter is on.
 const CAT_INSIDE_PERSON_RATIO: f32 = 0.6;
+/// Time a person must be seen on the whole frame before a person event
+/// opens: short, because someone peeking at the camera stays a second or two.
+const PERSON_ENTER: Duration = Duration::from_secs(1);
+/// Time without a person before the person event closes.
+const PERSON_EXIT: Duration = Duration::from_secs(8);
 /// Colour (RGB) and thickness of the box drawn on alert photos.
 const ALERT_BOX_COLOR: [u8; 3] = [255, 214, 0];
 const ALERT_BOX_THICKNESS: usize = 4;
@@ -487,6 +492,7 @@ pub fn run(
     let mut detector = HailoYoloDetector::new(hef_path)?;
     let mut gate = PresenceGate::new(config.cat_enter_frames, config.cat_exit_frames);
     let mut motion = MotionWatch::new();
+    let mut people = PersonWatch::new(config.camera_fps);
     let event_root = input.event_root.clone();
     let retention_hours = crate::recording::retention_hours();
     let mut events =
@@ -553,8 +559,12 @@ pub fn run(
                 camera_id: &input.camera_id,
             }
         };
+        // People are looked for on the whole frame, not just the cat square,
+        // so someone anywhere in view (even right at the lens) is recorded.
+        let person_in_view =
+            people.step(&frame, &jpeg, &motion_scene, &mut detector, &cat_archive, &mut crop_jpegs);
         if !detection_enabled {
-            motion.step(&frame, &motion_scene, false, &mut detector, &cat_archive, &mut jpegs, &mut crop_jpegs);
+            motion.step(&frame, &motion_scene, person_in_view, &mut detector, &cat_archive, &mut jpegs, &mut crop_jpegs);
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
@@ -596,9 +606,18 @@ pub fn run(
             );
         }
         let transition = gate.observe(confidence.is_some());
-        // A cat the detector sees is the detector's event, not a motion one.
+        // A cat or a person the detector sees is the detector's event, not a
+        // motion one.
         let cat_in_view = confidence.is_some() || gate.present;
-        motion.step(&frame, &motion_scene, cat_in_view, &mut detector, &cat_archive, &mut jpegs, &mut crop_jpegs);
+        motion.step(
+            &frame,
+            &motion_scene,
+            cat_in_view || person_in_view,
+            &mut detector,
+            &cat_archive,
+            &mut jpegs,
+            &mut crop_jpegs,
+        );
         if let Some(transition) = transition {
             match transition {
                 PresenceTransition::Entered => {
@@ -784,9 +803,9 @@ struct MotionScene<'a> {
     camera_id: &'a str,
 }
 
-/// Time motion is ignored for after the detector saw a cat: its last steps
-/// out of the frame belong to the detector's event.
-const MOTION_HOLD_AFTER_CAT: Duration = Duration::from_secs(10);
+/// Time motion is ignored for after the detector saw a cat or a person:
+/// their last steps out of the frame belong to the detector's event.
+const MOTION_HOLD_AFTER_SUBJECT: Duration = Duration::from_secs(10);
 
 /// Turns [`MotionDetector`] steps into archived [`crate::cat_id::archive::Event`]s
 /// with the motion trigger. It never alerts. When a motion starts the model
@@ -817,7 +836,7 @@ impl MotionWatch {
         &mut self,
         frame: &Frame,
         scene: &MotionScene<'_>,
-        cat_in_view: bool,
+        subject_in_view: bool,
         detector: &mut HailoYoloDetector,
         archive: &crate::cat_id::CatArchive,
         jpegs: &mut Jpegs,
@@ -834,8 +853,8 @@ impl MotionWatch {
             return;
         }
         let step = self.detector.observe(&frame.preview, frame.preview_size, self.clock.elapsed(), scene.zone);
-        if cat_in_view {
-            self.hold_until = Some(Instant::now() + MOTION_HOLD_AFTER_CAT);
+        if subject_in_view {
+            self.hold_until = Some(Instant::now() + MOTION_HOLD_AFTER_SUBJECT);
         }
         if self.hold_until.is_some_and(|until| Instant::now() < until) {
             // The detector's own event covers this; drop ours if one is open.
@@ -843,7 +862,7 @@ impl MotionWatch {
             self.best = None;
             if let Some(id) = self.open.take() {
                 match archive.remove(&id) {
-                    Ok(()) => tracing::info!(%id, "motion event dropped: the detector saw the cat"),
+                    Ok(()) => tracing::info!(%id, "motion event dropped: the detector saw a cat or a person"),
                     Err(error) => tracing::warn!(%error, %id, "failed to drop a motion event"),
                 }
             }
@@ -867,7 +886,10 @@ impl MotionWatch {
                 // The blob only says that something moved inside the watched
                 // square. One look at the whole frame says what: a cat, else
                 // a person, else just that movement.
-                let seen = whole_frame_detections(detector, &preview, size);
+                let seen = whole_frame_detections(detector, &preview, size).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "whole-frame detection failed; motion event keeps its blob");
+                    Vec::new()
+                });
                 let (kind, subjects) =
                     motion_subjects(&seen, scene.cat_min_confidence, scene.ignore_cats_on_person, bbox);
                 self.open = archive_event(
@@ -905,21 +927,146 @@ impl MotionWatch {
     }
 }
 
-/// Run the detector over a whole preview frame, letterboxed into its square,
-/// with the boxes mapped back to the frame. Empty when the frame has another
-/// shape or inference fails: the motion event is then archived as it was.
-fn whole_frame_detections(detector: &mut HailoYoloDetector, preview: &[u8], size: (u32, u32)) -> Vec<Detection> {
-    let Some((square, bars)) = letterbox(preview, size) else {
-        tracing::warn!(?size, "preview is not {DETECTOR_SIDE} wide and landscape; motion event keeps its blob");
-        return Vec::new();
-    };
-    match detector.detect(&square) {
-        Ok(detections) => detections.iter().map(|detection| bars.to_frame(detection)).collect(),
-        Err(error) => {
-            tracing::warn!(%error, "whole-frame detection failed; motion event keeps its blob");
-            Vec::new()
+/// Number of frames at `fps` that covers `duration`, at least one.
+fn frames_for(duration: Duration, fps: u32) -> u32 {
+    (duration.as_secs_f32() * fps.max(1) as f32).ceil().max(1.0) as u32
+}
+
+/// Opens a person event when the detector sees a person on the whole frame
+/// for [`PERSON_ENTER`], and closes it after [`PERSON_EXIT`] without one.
+/// It follows the camera's motion switch and never alerts. The cat detector
+/// only looks at its square (the litter-box zone), so this is the pass that
+/// catches someone anywhere in view, even with a face filling the lens.
+struct PersonWatch {
+    gate: PresenceGate,
+    /// Archive id of the open person event.
+    open: Option<Arc<str>>,
+    /// Whether the last whole-frame pass found an error, so it is logged once.
+    failing: bool,
+}
+
+impl PersonWatch {
+    fn new(fps: u32) -> Self {
+        Self {
+            gate: PresenceGate::new(frames_for(PERSON_ENTER, fps), frames_for(PERSON_EXIT, fps)),
+            open: None,
+            failing: false,
         }
     }
+
+    /// Look for people on `frame` and open or close the person event.
+    /// Returns whether a person is in view (seen now or still present).
+    fn step(
+        &mut self,
+        frame: &Frame,
+        plain_jpeg: &[u8],
+        scene: &MotionScene<'_>,
+        detector: &mut HailoYoloDetector,
+        archive: &crate::cat_id::CatArchive,
+        crop_jpegs: &mut Jpegs,
+    ) -> bool {
+        if !scene.enabled {
+            self.gate.reset();
+            if let Some(id) = self.open.take() {
+                close_event(archive, &id, Utc::now());
+            }
+            return false;
+        }
+        let detections = match whole_frame_detections(detector, &frame.preview, frame.preview_size) {
+            Ok(detections) => {
+                self.failing = false;
+                detections
+            }
+            Err(error) => {
+                if !self.failing {
+                    tracing::warn!(%error, "whole-frame detection failed; no person events until it works");
+                }
+                self.failing = true;
+                Vec::new()
+            }
+        };
+        let person = main_person(&detections);
+        match self.gate.observe(person.is_some()) {
+            Some(PresenceTransition::Entered) => {
+                // The gate only enters on a frame with a person.
+                if let Some(person) = person {
+                    let now = Utc::now();
+                    let event_id = format!("person-{}", now.timestamp_millis());
+                    self.open = archive_event(
+                        archive,
+                        crop_jpegs,
+                        &frame.preview,
+                        frame.preview_size,
+                        plain_jpeg,
+                        EventDraft {
+                            event_id: &event_id,
+                            camera_id: scene.camera_id,
+                            trigger: crate::cat_id::archive::Trigger::Detector,
+                            kind: Some(crate::cat_id::archive::EventType::Person),
+                            subjects: &[(norm_box(person), person.confidence)],
+                            started_at: now,
+                        },
+                    );
+                }
+            }
+            Some(PresenceTransition::Exited) => {
+                // The person left when the gate's exit streak began.
+                if let Some(id) = self.open.take() {
+                    let ended = Utc::now() - chrono::Duration::from_std(PERSON_EXIT).unwrap_or_default();
+                    close_event(archive, &id, ended);
+                }
+            }
+            None => {}
+        }
+        person.is_some() || self.gate.present
+    }
+}
+
+/// Record when the archived person event `id` ended.
+fn close_event(archive: &crate::cat_id::CatArchive, id: &str, ended: chrono::DateTime<Utc>) {
+    match archive.set_ended(id, ended) {
+        Ok(()) => tracing::info!(id, "person event ended"),
+        Err(error) => tracing::warn!(%error, id, "failed to record when the person left"),
+    }
+}
+
+/// The largest confident person among `detections`.
+fn main_person(detections: &[Detection]) -> Option<&Detection> {
+    let area = |d: &Detection| (d.x_max - d.x_min) * (d.y_max - d.y_min);
+    detections
+        .iter()
+        .filter(|d| d.class_id == PERSON_CLASS_ID && d.confidence >= PERSON_MIN_CONFIDENCE)
+        .max_by(|a, b| area(a).total_cmp(&area(b)))
+}
+
+/// A detection's box as the archive stores it.
+fn norm_box(d: &Detection) -> crate::cat_id::crop::NormBox {
+    crate::cat_id::crop::NormBox {
+        x_min: d.x_min,
+        y_min: d.y_min,
+        x_max: d.x_max,
+        y_max: d.y_max,
+    }
+}
+
+/// Why a whole-frame detection pass gave nothing.
+#[derive(Debug, Error)]
+enum WholeFrameError {
+    #[error("preview is {0:?}, not {DETECTOR_SIDE} wide and landscape")]
+    Shape((u32, u32)),
+    #[error(transparent)]
+    Hailo(#[from] HailoVisionError),
+}
+
+/// Run the detector over a whole preview frame, letterboxed into its square,
+/// with the boxes mapped back to the frame.
+fn whole_frame_detections(
+    detector: &mut HailoYoloDetector,
+    preview: &[u8],
+    size: (u32, u32),
+) -> Result<Vec<Detection>, WholeFrameError> {
+    let (square, bars) = letterbox(preview, size).ok_or(WholeFrameError::Shape(size))?;
+    Ok(detector.detect(&square)?.iter().map(|detection| bars.to_frame(detection)).collect())
 }
 
 /// Where a letterboxed frame sits inside the detector's square: its first
@@ -967,25 +1114,14 @@ fn motion_subjects(
     ignore_cats_on_person: bool,
     blob: crate::cat_id::crop::NormBox,
 ) -> (Option<crate::cat_id::archive::EventType>, Vec<(crate::cat_id::crop::NormBox, f32)>) {
-    let norm = |d: &Detection| crate::cat_id::crop::NormBox {
-        x_min: d.x_min,
-        y_min: d.y_min,
-        x_max: d.x_max,
-        y_max: d.y_max,
-    };
     let cats = select_cats(detections, cat_min_confidence, ignore_cats_on_person).accepted;
     if !cats.is_empty() {
-        return (None, cats.iter().map(|cat| (norm(cat), cat.confidence)).collect());
+        return (None, cats.iter().map(|cat| (norm_box(cat), cat.confidence)).collect());
     }
-    let area = |d: &Detection| (d.x_max - d.x_min) * (d.y_max - d.y_min);
-    let person = detections
-        .iter()
-        .filter(|d| d.class_id == PERSON_CLASS_ID && d.confidence >= PERSON_MIN_CONFIDENCE)
-        .max_by(|a, b| area(a).total_cmp(&area(b)));
-    match person {
+    match main_person(detections) {
         Some(person) => (
             Some(crate::cat_id::archive::EventType::Person),
-            vec![(norm(person), person.confidence)],
+            vec![(norm_box(person), person.confidence)],
         ),
         None => (None, vec![(blob, 0.0)]),
     }
@@ -1363,6 +1499,38 @@ mod tests {
         let (kind, subjects) = motion_subjects(&[unsure, weak_cat], 0.5, true, blob);
         assert_eq!(kind, None);
         assert_eq!(subjects, vec![(blob, 0.0)]);
+    }
+
+    #[test]
+    fn main_person_is_the_largest_confident_one() {
+        let close = det(PERSON_CLASS_ID, 0.6, 0.2, 0.0, 0.8, 1.0);
+        let far = det(PERSON_CLASS_ID, 0.95, 0.0, 0.0, 0.1, 0.3);
+        let unsure_huge = det(PERSON_CLASS_ID, 0.3, 0.0, 0.0, 1.0, 1.0);
+        let cat = det(CAT_CLASS_ID, 0.9, 0.0, 0.0, 1.0, 1.0);
+        let seen = [far, unsure_huge.clone(), close, cat.clone()];
+        assert_eq!(main_person(&seen).map(|d| d.x_min), Some(0.2));
+        assert!(main_person(&[unsure_huge, cat]).is_none());
+    }
+
+    #[test]
+    fn person_gate_opens_within_a_second_and_closes_after_the_exit_time() {
+        assert_eq!(frames_for(PERSON_ENTER, 2), 2);
+        assert_eq!(frames_for(PERSON_EXIT, 2), 16);
+        assert_eq!(frames_for(Duration::from_millis(100), 0), 1, "never zero frames");
+        // A face at the lens for ~2 s at 2 fps (as on 2026-12-08) opens an event.
+        let mut gate = PresenceGate::new(frames_for(PERSON_ENTER, 2), frames_for(PERSON_EXIT, 2));
+        assert_eq!(gate.observe(true), None);
+        assert_eq!(gate.observe(true), Some(PresenceTransition::Entered));
+        for _ in 0..15 {
+            assert_eq!(gate.observe(false), None);
+        }
+        assert_eq!(gate.observe(false), Some(PresenceTransition::Exited));
+    }
+
+    #[test]
+    fn whole_frame_detection_rejects_other_shapes() {
+        assert!(letterbox(&[0; 10], (640, 360)).is_none(), "wrong buffer length");
+        assert!(letterbox(&vec![0; 320 * 180 * 3], (320, 180)).is_none(), "not detector-wide");
     }
 
     #[test]
