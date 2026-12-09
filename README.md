@@ -212,6 +212,7 @@ It does not cover what isn't this project's:
 
 ## Documentation
 
+- [docs/introduccion.md](docs/introduccion.md): why BMO exists and how it is built, with photos (in Spanish).
 - [docs/architecture.md](docs/architecture.md): architecture and code rules.
 - [AGENTS.md](AGENTS.md): hardware and constraints (partly out of date).
 - [CHANGELOG.md](CHANGELOG.md): change history.

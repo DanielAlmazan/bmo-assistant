@@ -98,3 +98,6 @@ __pycache__/
 /CLAUDE.md
 /TODO.md
 /web-app/node_modules/
+
+# Seeed's reSpeaker XVF3800 host tool and its venv (third-party, fetched locally)
+/tools/xvf_host/
