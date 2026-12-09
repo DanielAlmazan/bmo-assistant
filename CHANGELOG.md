@@ -1,5 +1,13 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-09 — Whisper no longer repeats itself
+
+- On short clips Whisper sometimes wrote a sentence twice («Oye BMO, ¿qué
+  tal? Oye BMO, ¿qué tal?»), and its temperature fallback then re-decoded
+  up to five times: a 3.7 s web clip took 34 s on the Pi. The fallback is
+  off (`set_temperature_inc(0.0)`) and `stt::collapse_repeats` drops a
+  sentence identical to the one before it, ignoring case and punctuation.
+
 ## 2026-12-09 — Microphone in the web chat
 
 - The chat sheet on the BMO page has a microphone button: the browser

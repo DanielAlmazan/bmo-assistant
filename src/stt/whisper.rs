@@ -52,6 +52,11 @@ impl SpeechToTextEngine for WhisperStt {
         params.set_print_realtime(false);
         params.set_print_special(false);
         params.set_print_timestamps(false);
+        // No temperature fallback: when the greedy pass repeats itself
+        // («No les. No les. No les.») whisper.cpp re-decoded up to five
+        // times, which took a 3.7 s web clip to 34 s on the Pi. The
+        // repetition is trimmed below instead.
+        params.set_temperature_inc(0.0);
         if let Some(audio_ctx) = fitted_audio_ctx(audio.len()) {
             // Short command: size the encoder to the clip instead of
             // Whisper's fixed 30 s window. Measured on the Pi 5 with
@@ -81,7 +86,7 @@ impl SpeechToTextEngine for WhisperStt {
             }
         }
 
-        let text = super::strip_non_speech(text.trim());
+        let text = super::collapse_repeats(&super::strip_non_speech(text.trim()));
         // «Bimo» as heard → «BMO» as written (see `pronunciation`).
         Ok(crate::pronunciation::from_speech(&text).into_owned())
     }
