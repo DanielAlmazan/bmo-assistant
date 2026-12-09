@@ -35,6 +35,10 @@ rtsp_path="${BMO_RTSP_PATH:-ch0_0.h264}"
 rtsp_user="${BMO_RTSP_USER:-}"
 rtsp_pass="${BMO_RTSP_PASS:-}"
 rtsp_transport="${BMO_RTSP_TRANSPORT:-tcp}"   # tcp is far more reliable over Wi-Fi
+# Seconds without data from the camera before ffmpeg gives up and the loop
+# reconnects. Without it a camera that stops sending (but keeps the TCP
+# connection open) was only noticed by the playlist watchdog, 30-40 s later.
+rtsp_timeout_seconds="${BMO_RTSP_TIMEOUT_SECONDS:-10}"
 if [[ -n "${BMO_RTSP_URL:-}" ]]; then
     rtsp_url="${BMO_RTSP_URL}"
 elif [[ -n "${rtsp_user}" ]]; then
@@ -64,6 +68,11 @@ fi
 
 if [[ ! "${vision_udp_port}" =~ ^[0-9]+$ ]] || ((vision_udp_port <= 0 || vision_udp_port > 65535)); then
     echo "BMO_VISION_UDP_PORT must be a UDP port number" >&2
+    exit 64
+fi
+
+if [[ ! "${rtsp_timeout_seconds}" =~ ^[0-9]+$ ]] || ((rtsp_timeout_seconds <= 0)); then
+    echo "BMO_RTSP_TIMEOUT_SECONDS must be a positive integer" >&2
     exit 64
 fi
 
@@ -195,10 +204,12 @@ while true; do
     esac
 
     # -rtsp_transport tcp: survive Wi-Fi packet loss.
+    # -timeout: socket I/O timeout in microseconds (rtsp_timeout_seconds).
     # -use_wallclock_as_timestamps: RTSP timestamps from the camera are
     #   unreliable; stamp on arrival so the HLS/MP4 segmenters stay happy.
     ffmpeg -nostdin -hide_banner -loglevel error -nostats \
         -rtsp_transport "${rtsp_transport}" \
+        -timeout "$((rtsp_timeout_seconds * 1000000))" \
         -fflags +nobuffer -probesize 2M -analyzeduration 1000000 \
         -use_wallclock_as_timestamps 1 \
         -i "${rtsp_url}" \

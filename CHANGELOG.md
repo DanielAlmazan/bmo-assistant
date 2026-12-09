@@ -20,6 +20,12 @@
   whole event as an MP4 (5 s either side, up to 30 min). The archive's
   coverage API adds a `thumbnail` URL to every event. An event left open by
   a restart says «Fin sin registrar» instead of growing forever.
+- The RTSP recorder gives up after `BMO_RTSP_TIMEOUT_SECONDS` (10 s) without
+  data from the camera (ffmpeg `-timeout`) and reconnects. A YI that stopped
+  sending used to be noticed only by the playlist watchdog, 35-40 s later,
+  which on a bad night (90 stalls between 23:00 and 02:00) left the archive
+  and the detector blind for a large share of the time.
+
 ## 2026-12-09 — Whisper no longer repeats itself
 
 - On short clips Whisper sometimes wrote a sentence twice («Oye BMO, ¿qué
