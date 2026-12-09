@@ -66,6 +66,9 @@ pub struct AppState {
     pub weather: std::sync::OnceLock<Arc<crate::tools::builtin::weather::GetWeather>>,
     /// Snapshot of the last cat alert, for the face (`/api/cat-photo`).
     pub last_cat_photo: RwLock<Option<Arc<[u8]>>>,
+    /// The speech-to-text engine the voice loop uses, shared with the web
+    /// chat's microphone (`/api/transcribe`). Set once at startup by `main.rs`.
+    pub stt: std::sync::OnceLock<Arc<dyn crate::stt::SpeechToTextEngine>>,
 }
 
 /// Lets a client ask the local voice loop to start listening right away.
@@ -182,6 +185,7 @@ impl AppState {
             listen: ListenTrigger::new(),
             weather: std::sync::OnceLock::new(),
             last_cat_photo: RwLock::new(None),
+            stt: std::sync::OnceLock::new(),
         }
     }
 

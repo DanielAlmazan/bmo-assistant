@@ -1,5 +1,16 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-09 — Microphone in the web chat
+
+- The chat sheet on the BMO page has a microphone button: the browser
+  records up to 20 s (MediaRecorder), posts it to `POST /api/transcribe`
+  (`server/transcribe.rs`), ffmpeg decodes it to 16 kHz mono and the same
+  Whisper engine as the voice loop (`AppState.stt`) transcribes it. The text
+  is sent as an ordinary chat message, so commands and replies take the
+  typed path. On phones the audio session switches to `play-and-record`
+  while recording (Safari refuses the microphone otherwise) and the speaker
+  is unlocked from the tap, so the reply can play on the device.
+
 ## 2026-12-08 — The weather location lives in .env
 
 - The house's place for «¿qué tiempo hace?» no longer sits in the tracked

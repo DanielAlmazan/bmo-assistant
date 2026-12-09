@@ -86,6 +86,24 @@ class Bmo {
     return true;
   }
 
+  /**
+   * Readies this device's speaker for a reply sent later, outside the tap
+   * (the chat microphone sends once the transcription arrives). Call it from
+   * a tap: phones only let a page start audio from a gesture.
+   */
+  unlockAudio() {
+    this.#unlockAudio();
+  }
+
+  /**
+   * Lets the page record: Safari refuses the microphone while the audio
+   * session is `playback`. Nothing plays here, because starting playback
+   * while capture starts makes iOS cut the recording short.
+   */
+  prepareRecording() {
+    this.#setAudioSession('play-and-record');
+  }
+
   /** Asks BMO to listen through its own microphone (only while idle). */
   listen() {
     if (this.#ws && this.#ws.readyState === WebSocket.OPEN) this.#ws.send(JSON.stringify({ action: 'listen' }));
@@ -197,16 +215,20 @@ class Bmo {
     return audio;
   }
 
-  // Must run inside a user gesture.
-  #unlockAudio() {
-    if (!this.audioHere) return;
+  #setAudioSession(type: 'playback' | 'play-and-record') {
     try {
-      // Safari 17+: play even with the iPhone's silent switch on.
       const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
-      if (session) session.type = 'playback';
+      if (session) session.type = type;
     } catch (error) {
       console.warn('audioSession not set', error);
     }
+  }
+
+  // Must run inside a user gesture.
+  #unlockAudio() {
+    if (!this.audioHere) return;
+    // Safari 17+: play even with the iPhone's silent switch on.
+    this.#setAudioSession('playback');
     const audio = this.#ensureAudio();
     if (this.#current) return;
     audio.src = this.#silence();

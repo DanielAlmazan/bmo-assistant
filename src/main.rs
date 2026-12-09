@@ -122,6 +122,10 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    if app_state.stt.set(stt.clone()).is_err() {
+        tracing::warn!("STT handle was already set");
+    }
+
     // ── LLM engine ──────────────────────────────────────────────────────
     //
     // Engine selection at runtime via `LLM_ENGINE` env var. Build-time

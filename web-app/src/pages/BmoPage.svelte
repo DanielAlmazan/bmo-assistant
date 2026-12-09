@@ -89,6 +89,84 @@
     void tick().then(() => { if (log) log.scrollTop = log.scrollHeight; });
   });
 
+  // ---- Microphone: tap to talk, tap again to send ---------------------------
+  // The clip goes to /api/transcribe (Whisper on BMO) and what it heard is
+  // sent as an ordinary chat message.
+  const MAX_RECORDING_MS = 20000;
+  let recorder: MediaRecorder | null = null;
+  let stream: MediaStream | null = null;
+  let chunks: Blob[] = [];
+  let limit = 0;
+  let recording = $state(false);
+  let transcribing = $state(false);
+  let micStatus = $state('');
+
+  async function toggleMic() {
+    if (recording) {
+      stopRecording();
+      // Free the microphone before playing anything, then use this tap (a
+      // gesture) to let the reply play on this device.
+      stream?.getTracks().forEach((track) => track.stop());
+      bmo.unlockAudio();
+      return;
+    }
+    if (recorder || transcribing) return;
+    bmo.prepareRecording();
+    micStatus = '';
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      micStatus = window.isSecureContext ? 'Este navegador no puede grabar audio.' : 'El micrófono web requiere HTTPS.';
+      return;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
+      const preferred = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((t) => MediaRecorder.isTypeSupported(t));
+      recorder = preferred ? new MediaRecorder(stream, { mimeType: preferred }) : new MediaRecorder(stream);
+      chunks = [];
+      recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      recorder.onstop = sendRecording;
+      recorder.start(250);
+      recording = true;
+      limit = window.setTimeout(stopRecording, MAX_RECORDING_MS);
+    } catch (error) {
+      releaseMic();
+      const name = error instanceof DOMException ? error.name : '';
+      console.warn('microphone unavailable', error);
+      micStatus = !window.isSecureContext ? 'El micrófono web requiere HTTPS.'
+        : name === 'NotAllowedError' ? 'El navegador no deja usar el micrófono: permítelo en los ajustes de la web.'
+        : `No se pudo acceder al micrófono${name ? ` (${name})` : ''}.`;
+    }
+  }
+  function stopRecording() {
+    if (recorder && recorder.state === 'recording') recorder.stop();
+    else releaseMic();
+  }
+  function releaseMic() {
+    clearTimeout(limit);
+    stream?.getTracks().forEach((track) => track.stop());
+    stream = null;
+    recorder = null;
+    recording = false;
+  }
+  async function sendRecording() {
+    const mime = (recorder?.mimeType || 'audio/webm').split(';')[0];
+    const blob = new Blob(chunks, { type: mime });
+    releaseMic();
+    if (!blob.size) return;
+    transcribing = true;
+    try {
+      const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'Content-Type': mime }, body: blob });
+      if (!response.ok) throw new Error(String(response.status));
+      const heard = String((await response.json()).text ?? '').trim();
+      if (!heard) micStatus = 'No te he entendido; prueba otra vez.';
+      else if (!bmo.send(heard)) text = heard;
+    } catch {
+      micStatus = 'No se pudo entender el audio.';
+    } finally {
+      transcribing = false;
+    }
+  }
+  onMount(() => releaseMic);
+
   function send(message = text) {
     if (bmo.send(message) && message === text) text = '';
     // Sending hides the keyboard, so the face shows while BMO answers.
@@ -124,7 +202,7 @@
           <div class="msg {message.who}">{message.text}</div>
         {/if}
       {:else}
-        <p class="hello">Escribe a BMO, o háblale por su micrófono diciendo «Bimo».</p>
+        <p class="hello">Escribe a BMO, o toca el micrófono para hablarle.</p>
       {/each}
     </div>
     <div class="suggestions" role="group" aria-label="Sugerencias">
@@ -135,8 +213,16 @@
     <form class="composer" onsubmit={(event) => { event.preventDefault(); send(); }}>
       <label for="chat-input" class="sr-only">Mensaje para BMO</label>
       <input id="chat-input" type="text" bind:this={input} bind:value={text} onfocus={() => (expanded = true)} onblur={() => (expanded = false)} placeholder="Escribe a BMO…" autocomplete="off" enterkeyhint="send">
-      <button type="submit" class="send" aria-label="Enviar" disabled={!bmo.connected || !text.trim()}><Icon name="send" /></button>
+      {#if text.trim()}
+        <button type="submit" class="send" aria-label="Enviar" disabled={!bmo.connected}><Icon name="send" /></button>
+      {:else}
+        <button type="button" class="send mic" class:recording aria-label={recording ? 'Dejar de grabar y enviar' : 'Hablar a BMO'}
+          aria-pressed={recording} disabled={!bmo.connected || transcribing} onclick={toggleMic}><Icon name={recording ? 'send' : 'mic'} /></button>
+      {/if}
     </form>
+    {#if recording}<p class="status-line rec">Te escucho… toca de nuevo para enviar.</p>
+    {:else if transcribing}<p class="status-line">Entendiendo lo que has dicho…</p>
+    {:else if micStatus}<p class="status-line">{micStatus}</p>{/if}
     {#if bmo.status}<p class="status-line">{bmo.status}</p>{/if}
   </section>
 </div>
@@ -182,6 +268,10 @@
   .composer input { flex: 1; min-height: 52px; border-radius: 26px; padding: 0 20px; }
   .send { width: 52px; min-height: 52px; padding: 0; border: 0; background: var(--bmo-primary); color: var(--bmo-on-primary); flex: none; }
   .send:hover { background: var(--bmo-primary); filter: brightness(1.06); }
+  .send.recording, .send.recording:hover { background: var(--bmo-red); color: #fff; animation: pulse 1.2s ease-in-out infinite; }
+  .status-line.rec { color: var(--bmo-red); font-weight: 600; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--bmo-red) 25%, transparent); } }
+  @media (prefers-reduced-motion: reduce) { .send.recording { animation: none; } }
   .status-line { margin: 0; font-size: .8125rem; color: var(--bmo-muted); padding: 0 8px; }
   @media (min-width: 900px) {
     .bmo-page { height: 100dvh; min-height: 100dvh; flex-direction: row; }

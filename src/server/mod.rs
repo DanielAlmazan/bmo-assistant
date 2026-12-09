@@ -3,6 +3,7 @@
 mod cat_id;
 mod catalog;
 mod lan_gate;
+mod transcribe;
 mod tv;
 mod walkie;
 
@@ -181,6 +182,7 @@ impl AppServer {
             .merge(catalog::routes())
             .merge(tv::routes())
             .merge(walkie::routes())
+            .merge(transcribe::routes())
             .merge(cat_id::routes())
             // Every page is the web app (web-app/, built into web/app), which
             // picks the screen from the path.
