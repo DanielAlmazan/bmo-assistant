@@ -1,5 +1,15 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-12 — Shorter YI stalls
+
+- The 10 s RTSP timeout never fires when the YI stalls: it keeps sending
+  broken RTP packets (`bad cseq`) and malformed audio, so the socket is
+  never silent. The playlist watchdog was what restarted ffmpeg, about 35 s
+  after the stall (37 times on 2026-12-11). It now checks every 2 s and
+  restarts after `BMO_LIVE_STALL_SECONDS` (12 s, was 30) without a new
+  segment, once `BMO_LIVE_STARTUP_GRACE_SECONDS` (30 s) have passed since
+  ffmpeg started.
+
 ## 2026-12-09 — Person events on the whole frame; whole cat events in Grabaciones
 
 - A person at the litter-box camera was never recorded: the cat detector

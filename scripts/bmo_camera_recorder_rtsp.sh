@@ -135,8 +135,12 @@ cleanup() {
 
 # tee + fifo drops a failed output and keeps running with the others, so the
 # relay can go on while the archive (and so the live view) froze. Restart
-# ffmpeg when the HLS muxer's playlist stops changing.
-live_stall_seconds="${BMO_LIVE_STALL_SECONDS:-30}"
+# ffmpeg when the HLS muxer's playlist stops changing. The playlist changes
+# every segment (2 s), so 12 s without a change is a dead stream; ffmpeg's
+# own -timeout never fires when the camera keeps sending broken RTP packets.
+# The first check waits for the startup grace (RTSP connect + first segment).
+live_stall_seconds="${BMO_LIVE_STALL_SECONDS:-12}"
+live_startup_grace_seconds="${BMO_LIVE_STARTUP_GRACE_SECONDS:-30}"
 # A stalled ffmpeg (tee + fifo blocked on a dead RTSP read) can ignore SIGINT
 # for good, which once froze the camera for hours. Escalate INT -> TERM -> KILL.
 stop_ffmpeg() {  # ffmpeg pid
@@ -154,9 +158,9 @@ watch_live_output() {  # ffmpeg pid
     local started now age
     started="$(date +%s)"
     while kill -0 "$1" 2>/dev/null; do
-        sleep 10
+        sleep 2
         now="$(date +%s)"
-        ((now - started < live_stall_seconds)) && continue
+        ((now - started < live_startup_grace_seconds)) && continue
         age="$((now - $(stat -c %Y "${live_dir}/index.m3u8" 2>/dev/null || echo "${started}")))"
         if ((age > live_stall_seconds)); then
             echo "$(date -Is) live playlist stale for ${age}s; restarting ffmpeg" >&2
