@@ -23,7 +23,7 @@
   interface ListView { subjects: Subject[]; sightings: CamEvent[] }
   interface CatDay { visits: number; minutes: number }
   interface LitterView { camera_id: string | null; camera_name: string | null; names: string[]; days: { date: string; cats: Record<string, CatDay>; unknown: number }[] }
-  interface Reidentified { checked: number; guessed: number; recognised: number; nobody: number }
+  interface Reidentified { checked: number; guessed: number; recognised: number; nobody: number; changed: number }
   interface GuessView { guesses: ({ name: string | null; confident: boolean } | null)[]; reason?: string }
 
   const KINDS: [Kind, string][] = [['pet', 'Mascota'], ['person', 'Persona'], ['movement', 'Nada']];
@@ -227,7 +227,8 @@
           done.nobody ? `creo que en ${n(done.nobody)} no hay nadie` : '',
         ].filter(Boolean).join(' y ');
         reidentified = `He vuelto a mirar ${eventos(done.checked)}. Ahora ${found}: ${done.recognised + done.nobody === 1 ? 'confírmalo' : 'confírmalos'} abajo.`;
-      } else reidentified = `He vuelto a mirar ${eventos(done.checked)}, pero no he cambiado de opinión en ninguno.`;
+      } else if (done.changed) reidentified = `He vuelto a mirar ${eventos(done.checked)} y he cambiado de opinión en ${done.changed === 1 ? 'uno' : done.changed}: ${done.changed === 1 ? 'échale' : 'échales'} un vistazo abajo.`;
+      else reidentified = `He vuelto a mirar ${eventos(done.checked)}, pero no he cambiado de opinión en ninguno.`;
       if (done.recognised) get<LitterView>('/api/litter?days=7').then((view) => { litter = view; }).catch(() => {});
     } catch (e) {
       toast.show(e instanceof Error ? e.message : 'No se pudieron re-evaluar', true);

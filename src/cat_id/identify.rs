@@ -269,6 +269,29 @@ pub struct Reidentified {
     pub recognised: usize,
     /// Person detections it now is sure show nobody.
     pub nobody: usize,
+    /// Events whose type or tags are not what they were before.
+    pub changed: usize,
+}
+
+/// Whether two versions of an event say the same about what it shows.
+fn same_opinion(before: &Event, after: &Event) -> bool {
+    before.kind == after.kind
+        && before.tags.len() == after.tags.len()
+        && before
+            .tags
+            .iter()
+            .zip(&after.tags)
+            .all(|(a, b)| a.name == b.name && a.source == b.source)
+}
+
+/// Whether `gallery` has at least two classes with enough examples for
+/// [`classify`] to answer anything.
+fn can_guess(gallery: &[Example]) -> bool {
+    let mut counts: BTreeMap<&Class, usize> = BTreeMap::new();
+    for example in gallery {
+        *counts.entry(&example.class).or_default() += 1;
+    }
+    counts.values().filter(|&&count| count >= MIN_EXAMPLES).count() >= 2
 }
 
 /// Guess every unreviewed event again against today's galleries (each built
@@ -280,15 +303,25 @@ pub fn reidentify_pending(archive: &CatArchive, embedder: &Embedder) -> anyhow::
     let events = archive.list(usize::MAX)?;
     let mut done = Reidentified::default();
     let cats: Vec<&Event> = events.iter().filter(|e| needs_identifying(e)).collect();
-    if !cats.is_empty() {
-        let gallery = gallery(archive, embedder)?;
+    // The two passes don't depend on each other: a failing cat gallery
+    // still lets the person detections be checked.
+    let cat_gallery = if cats.is_empty() {
+        None
+    } else {
+        gallery(archive, embedder)
+            .inspect_err(|error| tracing::warn!(%error, "could not build the cat gallery"))
+            .ok()
+    };
+    if let Some(gallery) = cat_gallery {
         for event in cats {
             match identify_with(archive, embedder, &gallery, &event.id) {
                 Ok(guesses) => {
                     done.checked += 1;
                     done.guessed += usize::from(stored_guess(&guesses).is_some());
-                    let now_sure = stored(archive, &event.id).is_some_and(|e| recognised(&e));
+                    let after = stored(archive, &event.id);
+                    let now_sure = after.as_ref().is_some_and(recognised);
                     done.recognised += usize::from(now_sure && !recognised(event));
+                    done.changed += usize::from(after.is_some_and(|e| !same_opinion(event, &e)));
                 }
                 Err(error) => tracing::warn!(%error, id = %event.id, "could not re-identify an event"),
             }
@@ -302,8 +335,10 @@ pub fn reidentify_pending(archive: &CatArchive, embedder: &Embedder) -> anyhow::
                 Ok(guess) => {
                     done.checked += 1;
                     done.guessed += usize::from(guess.is_some());
-                    let now_sure = stored(archive, &event.id).is_some_and(|e| surely_nobody(&e));
+                    let after = stored(archive, &event.id);
+                    let now_sure = after.as_ref().is_some_and(surely_nobody);
                     done.nobody += usize::from(now_sure && !surely_nobody(event));
+                    done.changed += usize::from(after.is_some_and(|e| !same_opinion(event, &e)));
                 }
                 Err(error) => tracing::warn!(%error, id = %event.id, "could not re-check a person event"),
             }
@@ -323,15 +358,15 @@ fn stored(archive: &CatArchive, id: &str) -> Option<Event> {
 }
 
 /// The class the crop of a reviewed person detection stands for: the owner
-/// said there was a person, or nothing ([`Class::NotACat`]).
+/// said there was a person, or nothing, or a pet ([`Class::NotACat`]).
 fn person_example_classes(event: &Event) -> Vec<(String, Class)> {
     if event.review.is_none() || !event.is_person_detection() || event.crops.len() != 1 {
         return Vec::new();
     }
     let class = match event.kind {
         EventType::Person => Class::Person,
-        EventType::Movement => Class::NotACat,
-        EventType::Pet => return Vec::new(),
+        // «Nada», or a pet the detector took for a person: nobody either way.
+        EventType::Movement | EventType::Pet => Class::NotACat,
     };
     vec![(event.crops[0].file.clone(), class)]
 }
@@ -376,6 +411,11 @@ pub fn check_new_people(archive: &CatArchive, embedder: &Embedder) -> anyhow::Re
         return Ok(0);
     }
     let gallery = person_gallery(archive, embedder)?;
+    // Until the owner has answered enough «Persona» and «Nada», there is
+    // nothing to compare with: leave the events for a later tick.
+    if !can_guess(&gallery) {
+        return Ok(0);
+    }
     let mut nobody = 0;
     for event in &fresh {
         match identify_person_with(archive, embedder, &gallery, &event.id) {
@@ -519,6 +559,8 @@ mod tests {
         assert_eq!(person_example_classes(&person("person", true)), vec![("cat-0.jpg".to_string(), Class::Person)]);
         assert_eq!(person_example_classes(&person("movement", true)), vec![("cat-0.jpg".to_string(), Class::NotACat)]);
         assert!(person_example_classes(&person("person", false)).is_empty());
+        // A pet the detector took for a person is «nobody» too.
+        assert_eq!(person_example_classes(&person("pet", true)), vec![("cat-0.jpg".to_string(), Class::NotACat)]);
         // A cat event reviewed as «Nada» is the cat gallery's business.
         assert!(person_example_classes(&event("movement", none.clone(), true, 1)).is_empty());
 

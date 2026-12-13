@@ -19,6 +19,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 use chrono::{DateTime, Duration, Utc};
@@ -425,11 +426,13 @@ impl CatArchive {
         at: DateTime<Utc>,
     ) -> io::Result<Event> {
         let dir = self.sighting_dir(id)?;
-        let mut event = read_record(&dir)?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "sighting expired"))?;
-        event.apply_review(kind, names, by_user, at);
-        write_record(&dir, &event)?;
-        Ok(event)
+        updating(|| {
+            let mut event = read_record(&dir)?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "sighting expired"))?;
+            event.apply_review(kind, names, by_user, at);
+            write_record(&dir, &event)?;
+            Ok(event)
+        })
     }
 
     fn sightings_dir(&self) -> PathBuf {
@@ -530,7 +533,7 @@ impl CatArchive {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "crop not found"))?
             .with_extension("jpg.emb");
         let bytes: Vec<u8> = embedding.iter().flat_map(|value| value.to_le_bytes()).collect();
-        fs::write(path, bytes)
+        write_atomically(&path, &bytes)
     }
 
     /// Remember that Telegram message `message_id` in `chat_id` shows `sighting_id`.
@@ -575,20 +578,24 @@ impl CatArchive {
         at: DateTime<Utc>,
     ) -> io::Result<(Event, Option<Labelling>)> {
         let dir = self.sighting_dir(id)?;
-        let mut sighting = read_record(&dir)?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "sighting expired"))?;
-        let previous = sighting.apply_label(&label, by_user, at);
-        write_record(&dir, &sighting)?;
-        Ok((sighting, previous))
+        updating(|| {
+            let mut sighting = read_record(&dir)?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "sighting expired"))?;
+            let previous = sighting.apply_label(&label, by_user, at);
+            write_record(&dir, &sighting)?;
+            Ok((sighting, previous))
+        })
     }
 
     /// Record when the cat of sighting `id` left. A missing sighting (the
     /// event started before the archive existed) is not an error.
     pub fn set_ended(&self, id: &str, at: DateTime<Utc>) -> io::Result<()> {
         let dir = self.sighting_dir(id)?;
-        let Some(mut sighting) = read_record(&dir)? else { return Ok(()) };
-        sighting.ended_at = Some(at);
-        write_record(&dir, &sighting)
+        updating(|| {
+            let Some(mut sighting) = read_record(&dir)? else { return Ok(()) };
+            sighting.ended_at = Some(at);
+            write_record(&dir, &sighting)
+        })
     }
 
     /// Delete event `id` and its images. A missing one is not an error.
@@ -603,17 +610,21 @@ impl CatArchive {
     /// ([`Event::apply_person_guess`]).
     pub fn set_person_guess(&self, id: &str, nobody: bool, at: DateTime<Utc>) -> io::Result<()> {
         let dir = self.sighting_dir(id)?;
-        let Some(mut event) = read_record(&dir)? else { return Ok(()) };
-        event.apply_person_guess(nobody, at);
-        write_record(&dir, &event)
+        updating(|| {
+            let Some(mut event) = read_record(&dir)? else { return Ok(()) };
+            event.apply_person_guess(nobody, at);
+            write_record(&dir, &event)
+        })
     }
 
     /// Store the identifier's answer for sighting `id`.
     pub fn set_guess(&self, id: &str, guess: StoredGuess) -> io::Result<()> {
         let dir = self.sighting_dir(id)?;
-        let Some(mut sighting) = read_record(&dir)? else { return Ok(()) };
-        sighting.apply_guess(&guess);
-        write_record(&dir, &sighting)
+        updating(|| {
+            let Some(mut sighting) = read_record(&dir)? else { return Ok(()) };
+            sighting.apply_guess(&guess);
+            write_record(&dir, &sighting)
+        })
     }
 
     /// Delete unlabelled sightings older than [`UNLABELLED_RETENTION_DAYS`]
@@ -701,12 +712,38 @@ fn read_record(dir: &Path) -> io::Result<Option<Event>> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+/// Held while a record is read, changed and written back, so two writers
+/// (the vision loop, the identifiers, the owner's review) never lose each
+/// other's changes. Every writer lives in this process.
+static RECORD_LOCK: Mutex<()> = Mutex::new(());
+
+/// Run a read-modify-write of a record under [`RECORD_LOCK`].
+fn updating<T>(change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let _guard = RECORD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    change()
+}
+
 fn write_record(dir: &Path, sighting: &Event) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(sighting)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let temporary = dir.join(format!("{RECORD_FILE}.tmp"));
-    fs::write(&temporary, bytes)?;
-    fs::rename(temporary, dir.join(RECORD_FILE))
+    write_atomically(&dir.join(RECORD_FILE), &bytes)
+}
+
+/// Write `bytes` to a temporary file of its own next to `path`, then rename
+/// it into place, so a reader never sees half a file.
+fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+    let temporary = path.with_file_name(name);
+    let written = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
+    if written.is_err() {
+        if let Err(error) = fs::remove_file(&temporary) {
+            if error.kind() != io::ErrorKind::NotFound {
+                tracing::warn!(%error, path = %temporary.display(), "could not remove a temporary file");
+            }
+        }
+    }
+    written
 }
 
 #[cfg(test)]
