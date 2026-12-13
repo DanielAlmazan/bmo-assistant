@@ -1,5 +1,20 @@
 # CHANGELOG — BMO Home AI Assistant
 
+## 2026-12-13 — «BMO cree: nada» for false person detections
+
+- The detector sometimes takes a plug or a coat for a person. Person
+  detections now have their own gallery, built from the owner's «Persona» /
+  «Nada» reviews of them: a task (`people.rs`) checks new ones every minute
+  with the same DINOv2 embeddings as the cat identifier, and when it is sure
+  nobody is there the event becomes plain movement until the owner reviews
+  it. Eventos shows it as «BMO cree: nada», with «Sí, no hay nadie» / «No».
+  Nothing is hidden or dropped. The cat identifier and the litter-box log
+  leave person detections alone.
+- Eventos › «Re-evaluar pendientes» (`POST /api/events/reidentify`) asks
+  both identifiers again about every unreviewed event, so labels given
+  since an event was archived count for it. One run at a time; it says what
+  changed («reconozco a alguien en …», «creo que en … no hay nadie»).
+
 ## 2026-12-12 — Shorter YI stalls
 
 - The 10 s RTSP timeout never fires when the YI stalls: it keeps sending

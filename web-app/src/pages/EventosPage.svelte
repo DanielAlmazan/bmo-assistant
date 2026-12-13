@@ -16,13 +16,14 @@
   interface Crop { file: string; bbox: Box; confidence: number }
   interface Tag { name: string; source: { by: 'owner' | 'identifier'; confident?: boolean } }
   interface CamEvent {
-    id: string; camera_id: string; started_at: string; ended_at?: string; crops: Crop[];
+    id: string; event_id: string; camera_id: string; started_at: string; ended_at?: string; crops: Crop[];
     trigger: 'detector' | 'motion'; kind: Kind; tags: Tag[]; review?: { at: string };
   }
   interface Subject { name: string; kind: 'pet' | 'person' }
   interface ListView { subjects: Subject[]; sightings: CamEvent[] }
   interface CatDay { visits: number; minutes: number }
   interface LitterView { camera_id: string | null; camera_name: string | null; names: string[]; days: { date: string; cats: Record<string, CatDay>; unknown: number }[] }
+  interface Reidentified { checked: number; guessed: number; recognised: number; nobody: number }
   interface GuessView { guesses: ({ name: string | null; confident: boolean } | null)[]; reason?: string }
 
   const KINDS: [Kind, string][] = [['pet', 'Mascota'], ['person', 'Persona'], ['movement', 'Nada']];
@@ -40,6 +41,9 @@
   let error = $state('');
   let saving = $state('');
   let litter = $state<LitterView | null>(null);
+  // «Re-evaluar pendientes»: running, and what the last run found.
+  let reidentifying = $state(false);
+  let reidentified = $state('');
 
   // The event being reviewed and the answer being composed for it.
   let open = $state<CamEvent | null>(null);
@@ -59,6 +63,11 @@
   /** Who BMO is sure is in an event nobody reviewed yet. */
   const proposal = (e: CamEvent) => (e.review || e.kind !== 'pet' ? [] : e.tags.filter((t) => t.source.by === 'identifier' && t.source.confident).map((t) => t.name));
 
+  /** Whether the detector opened the event because it saw a person. */
+  const personDetection = (e: CamEvent) => e.trigger === 'detector' && e.event_id.startsWith('person-');
+  /** A person detection BMO is sure shows nobody (it learnt that from your «Nada»). */
+  const nobody = (e: CamEvent) => !e.review && personDetection(e) && e.kind === 'movement';
+
   /** One line saying what an event is, as far as anyone knows. */
   function what(e: CamEvent): string {
     const names = e.tags.map((t) => t.name);
@@ -69,11 +78,14 @@
     }
     const sure = proposal(e);
     if (sure.length) return `BMO cree: ${list(sure)}`;
+    if (nobody(e)) return 'BMO cree: nada';
+    if (e.kind === 'person') return 'Una persona';
     return e.trigger === 'motion' ? 'Algo se movió' : 'Un gato sin identificar';
   }
 
   async function load() {
     loading = true;
+    reidentified = '';
     try {
       const query = new URLSearchParams({ limit: '120' });
       if (all) query.set('all', '1');
@@ -148,8 +160,13 @@
     const event = open;
     guess = '';
     if (!event || !event.crops.length) return;
-    // A person the detector saw: the cat identifier has nothing to add.
-    if (event.kind === 'person' && !event.review) { guess = ''; return; }
+    // A person the detector saw: the cat identifier has nothing to add. The
+    // person identifier already answered on the event itself.
+    if (personDetection(event) && !event.review) {
+      guess = nobody(event) ? '🔎 BMO cree que no hay nadie.' : 'Si no hay nadie, marca «Nada»: así BMO aprende a reconocerlo.';
+      return;
+    }
+    if (event.kind === 'person' && !event.review) return;
     guess = 'Pensando…';
     get<GuessView>(`/api/events/${encodeURIComponent(event.id)}/guess`).then((view) => {
       if (open?.id !== event.id) return;
@@ -190,6 +207,32 @@
       toast.show(e instanceof Error ? e.message : 'No se pudo guardar', true);
     } finally {
       saving = '';
+    }
+  }
+
+  const eventos = (n: number) => (n === 1 ? '1 evento' : `${n} eventos`);
+  /** The identifier looks at every unreviewed event again, so the labels
+      given since each was archived count for it. */
+  async function reidentify() {
+    reidentifying = true;
+    try {
+      const done = await api<Reidentified>('POST', '/api/events/reidentify');
+      await load();
+      if (!done.checked) reidentified = 'No hay ningún evento por revisar con fotos que mirar.';
+      else if (!done.guessed) reidentified = 'Aún no sé distinguirlos: necesito al menos 3 fotos revisadas de cada uno.';
+      else if (done.recognised || done.nobody) {
+        const n = (count: number) => (count === 1 ? 'uno' : String(count));
+        const found = [
+          done.recognised ? `reconozco a alguien en ${n(done.recognised)}` : '',
+          done.nobody ? `creo que en ${n(done.nobody)} no hay nadie` : '',
+        ].filter(Boolean).join(' y ');
+        reidentified = `He vuelto a mirar ${eventos(done.checked)}. Ahora ${found}: ${done.recognised + done.nobody === 1 ? 'confírmalo' : 'confírmalos'} abajo.`;
+      } else reidentified = `He vuelto a mirar ${eventos(done.checked)}, pero no he cambiado de opinión en ninguno.`;
+      if (done.recognised) get<LitterView>('/api/litter?days=7').then((view) => { litter = view; }).catch(() => {});
+    } catch (e) {
+      toast.show(e instanceof Error ? e.message : 'No se pudieron re-evaluar', true);
+    } finally {
+      reidentifying = false;
     }
   }
 
@@ -264,6 +307,21 @@
     {/if}
   </section>
 
+  {#if !all && (events.length || reidentified)}
+    <section class="reidentify" aria-live="polite">
+      <button type="button" class="tonal" disabled={reidentifying} onclick={reidentify}>
+        {#if reidentifying}<span class="spinner" aria-hidden="true"></span>Re-evaluando eventos…{:else}<Icon name="search" size={20} />Re-evaluar pendientes{/if}
+      </button>
+      {#if reidentified}
+        <p class="notice ok"><Icon name="check" size={20} />{reidentified}</p>
+      {:else}
+        <small class="meta">{reidentifying
+          ? 'Puede tardar un poco: tiene que mirar cada foto. Puedes seguir usando la app.'
+          : 'BMO vuelve a mirar las fotos sin revisar con todo lo que ha aprendido desde entonces.'}</small>
+      {/if}
+    </section>
+  {/if}
+
   {#if error}<p class="notice error">{error}</p>{/if}
 
   {#if loading && !events.length}
@@ -284,6 +342,9 @@
           <div class="choices">
             {#if sure.length}
               <button type="button" class="small tonal" disabled={saving === event.id} onclick={() => save(event, 'pet', sure)}>Sí, {sure.length > 1 ? 'son ellos' : `es ${sure[0]}`}</button>
+              <button type="button" class="small" disabled={saving === event.id} onclick={() => review(event)}>No</button>
+            {:else if nobody(event)}
+              <button type="button" class="small tonal" disabled={saving === event.id} onclick={() => save(event, 'movement', [])}>Sí, no hay nadie</button>
               <button type="button" class="small" disabled={saving === event.id} onclick={() => review(event)}>No</button>
             {:else}
               <button type="button" class="small" disabled={saving === event.id} onclick={() => review(event)}>{event.review ? 'Cambiar' : 'Revisar'}</button>
@@ -426,6 +487,14 @@
   .step .check + .check { border-top: 1px solid var(--bmo-line); }
   .check.sub { padding-left: 32px; font-weight: 400; }
   .catalogue { align-self: center; }
+  .reidentify { display: flex; flex-direction: column; gap: 8px; }
+  .reidentify button { width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+  .reidentify button:disabled { opacity: 1; background: var(--bmo-surface-2); color: var(--bmo-muted); }
+  .reidentify .notice { display: flex; gap: 10px; align-items: flex-start; margin: 0; }
+  .spinner { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid transparent; border-top-color: var(--bmo-primary);
+    border-right-color: var(--bmo-primary); animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
   .frame { position: relative; border-radius: 12px; overflow: hidden; line-height: 0; }
   .frame img { width: 100%; }
   .box { position: absolute; border: 2px solid #ffd600; border-radius: 4px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5); pointer-events: none; }

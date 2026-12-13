@@ -11,6 +11,8 @@
 //! catalogue, and a pet needs at least one). Reviews from the web are
 //! stored with user id 0. `GET /api/events/{id}/guess` asks the identifier
 //! (see [`crate::cat_id::identify`]) what it thinks each crop is.
+//! `POST /api/events/reidentify` asks it again for every event nobody
+//! reviewed, so labels given since then count (one run at a time).
 //! `GET`/`PUT /api/subjects` read and replace the catalogue of pets and
 //! people ([`crate::cat_id::subjects`]).
 //!
@@ -19,7 +21,10 @@
 //! (`{"choice":"c:<name>"|"a"|"n"}`).
 //! `GET /api/litter?days=N` is the litter-box log of the last N days.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use axum::{
     Json, Router,
@@ -49,6 +54,7 @@ type ApiError = (StatusCode, String);
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/events", get(list))
+        .route("/api/events/reidentify", post(reidentify))
         .route("/api/events/{id}/review", post(review))
         .route("/api/events/{id}/guess", get(guess))
         .route("/api/events/{id}/{file}", get(image))
@@ -368,7 +374,7 @@ async fn guess(
                 guess.map(|guess| CropGuess {
                     name: match guess.class {
                         Class::Cat(name) => Some(name),
-                        Class::NotACat => None,
+                        Class::NotACat | Class::Person => None,
                     },
                     score: guess.score,
                     margin: guess.margin,
@@ -378,6 +384,45 @@ async fn guess(
             .collect(),
         reason,
     }))
+}
+
+/// Set while a re-identification runs, so a second tap doesn't start another.
+static REIDENTIFYING: AtomicBool = AtomicBool::new(false);
+
+/// Clears [`REIDENTIFYING`] however the run ends.
+struct RunningGuard;
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        REIDENTIFYING.store(false, Ordering::Release);
+    }
+}
+
+async fn reidentify(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<crate::cat_id::identify::Reidentified>, ApiError> {
+    let embedder = state.cat_embedder.clone();
+    if !embedder.available() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "el identificador no está instalado".to_string(),
+        ));
+    }
+    if REIDENTIFYING.swap(true, Ordering::AcqRel) {
+        return Err((
+            StatusCode::CONFLICT,
+            "ya estoy volviendo a mirar los eventos".to_string(),
+        ));
+    }
+    let guard = RunningGuard;
+    let done = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        crate::cat_id::identify::reidentify_pending(&CatArchive::from_env(), &embedder)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    Ok(Json(done))
 }
 
 #[derive(Deserialize)]

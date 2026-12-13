@@ -991,7 +991,8 @@ impl PersonWatch {
                 // The gate only enters on a frame with a person.
                 if let Some(person) = person {
                     let now = Utc::now();
-                    let event_id = format!("person-{}", now.timestamp_millis());
+                    let event_id =
+                        format!("{}{}", crate::cat_id::archive::PERSON_EVENT_PREFIX, now.timestamp_millis());
                     self.open = archive_event(
                         archive,
                         crop_jpegs,

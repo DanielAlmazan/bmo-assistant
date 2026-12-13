@@ -33,6 +33,10 @@ pub const DEFAULT_ROOT: &str = "data/cat-id";
 /// Days an unlabelled sighting is kept. Labelled ones are kept for good.
 pub const UNLABELLED_RETENTION_DAYS: i64 = 30;
 
+/// Start of the event id of the person events the vision loop opens when
+/// the detector sees a person on the whole frame.
+pub const PERSON_EVENT_PREFIX: &str = "person-";
+
 const RECORD_FILE: &str = "sighting.json";
 const FRAME_FILE: &str = "frame.jpg";
 const MAX_RECORD_BYTES: u64 = 1024 * 1024;
@@ -318,6 +322,10 @@ impl Event {
     /// plain movement when it is sure there is none) and an unsure one
     /// leaves the trigger's default.
     pub fn apply_guess(&mut self, guess: &StoredGuess) {
+        // The person identifier answers for these ([`Self::apply_person_guess`]).
+        if self.is_person_detection() {
+            return;
+        }
         self.identified_at = Some(guess.at);
         // The detector saw a person: the cat identifier has no say in that.
         if self.review.is_some() || self.kind == EventType::Person {
@@ -339,6 +347,26 @@ impl Event {
             (true, true) => EventType::Movement,
             (false, _) => self.trigger.default_kind(),
         };
+    }
+}
+
+impl Event {
+    /// Whether the detector opened this event because it saw a person on
+    /// the whole frame (as opposed to a cat, or a motion).
+    pub fn is_person_detection(&self) -> bool {
+        self.trigger == Trigger::Detector && self.event_id.starts_with(PERSON_EVENT_PREFIX)
+    }
+
+    /// Record whether the person identifier is sure nobody is there (the
+    /// detector mistook something for a person): the event becomes plain
+    /// movement until the owner says otherwise, and a person again when the
+    /// identifier changes its mind. Only for unreviewed person detections.
+    pub fn apply_person_guess(&mut self, nobody: bool, at: DateTime<Utc>) {
+        if self.review.is_some() || !self.is_person_detection() {
+            return;
+        }
+        self.identified_at = Some(at);
+        self.kind = if nobody { EventType::Movement } else { EventType::Person };
     }
 }
 
@@ -569,6 +597,15 @@ impl CatArchive {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
+    }
+
+    /// Store the person identifier's answer for event `id`
+    /// ([`Event::apply_person_guess`]).
+    pub fn set_person_guess(&self, id: &str, nobody: bool, at: DateTime<Utc>) -> io::Result<()> {
+        let dir = self.sighting_dir(id)?;
+        let Some(mut event) = read_record(&dir)? else { return Ok(()) };
+        event.apply_person_guess(nobody, at);
+        write_record(&dir, &event)
     }
 
     /// Store the identifier's answer for sighting `id`.

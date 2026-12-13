@@ -4,6 +4,7 @@ mod cameras;
 mod cat_id;
 mod health;
 mod litter;
+mod people;
 mod config;
 mod display;
 mod domotics;
@@ -351,6 +352,9 @@ async fn main() -> anyhow::Result<()> {
         std::env::var("BMO_TELEGRAM_TOKEN").ok(),
     ));
 
+    // Person detections that show nobody: proposed as «BMO cree: nada».
+    let people_task = tokio::spawn(people::run(app_state.clone()));
+
     // Run telegram bot in background
     let telegram_task = tokio::spawn(async move {
         if let Err(e) = telegram.run().await {
@@ -365,6 +369,7 @@ async fn main() -> anyhow::Result<()> {
     orchestrator_task.abort();
     health_task.abort();
     litter_task.abort();
+    people_task.abort();
     telegram_task.abort();
     #[cfg(feature = "hailo-vision")]
     {
